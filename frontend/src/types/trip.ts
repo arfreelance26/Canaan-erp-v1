@@ -104,6 +104,36 @@ export type Trip = {
 
   // Commercial Manager inputs at assignment
   approxKm?: string;
+  /** Where the Approx KM came from — shown on the Booking Sheet. */
+  approxKmSource?: "" | "route" | "recalculated" | "facility" | "typed";
+  /** Who typed it (set by the server from the login). */
+  approxKmBy?: string;
+  /** Typed places (Custom Input, Shifting, Export origin): each end's state, its
+   * map pin when picked from the place list, and whether it was used as typed. */
+  originState?: string;
+  destinationState?: string;
+  originLat?: string;
+  originLon?: string;
+  destinationLat?: string;
+  destinationLon?: string;
+  originTyped?: boolean | null;
+  destinationTyped?: boolean | null;
+  /** RETURN TRIP only: the trip it comes back after (db id) — the truck's last
+   * Outstation trip, or the Return Trip before it — and that trip's code / drop. */
+  returnOfTripId?: string | null;
+  returnOfTripCode?: string;
+  returnOfDestination?: string;
+  returnOfOrigin?: string;
+  returnOfCategory?: string;
+  /** OUTSTATION: confirmed as having no Return Trip (the truck came back empty) —
+   * when the truck's next Outstation trip was booked. */
+  noReturnConfirmedBy?: string;
+  noReturnConfirmedAt?: string;
+  /** The empty run from that trip's drop to this trip's pickup (km). */
+  emptyKmBefore?: string;
+  emptyKmSource?: "" | "map" | "same" | "typed" | "back" | "direct" | "via_base";
+  /** Who typed it (set by the server from the login). */
+  emptyKmBy?: string;
   approxTripDistance?: string;
   liftOnAmount?: string;
   liftOnRemarks?: string;
@@ -140,6 +170,11 @@ export type Trip = {
   tripSheetCollectedAt: string | null;
   tripSheetReceived: boolean;
   tripSheetReceivedAt: string | null;
+  /** Reconciliation → Reject Sheet: sent back to Sheet Collection with a reason (cleared when delivered again). */
+  tripSheetRejected?: boolean;
+  tripSheetRejectReason?: string | null;
+  tripSheetRejectedBy?: string | null;
+  tripSheetRejectedAt?: string | null;
   tripSheetDate: string | null;
   verificationStatus: "pending" | "verified" | "flagged" | "rejected";
   verificationRejectionReason: string | null;

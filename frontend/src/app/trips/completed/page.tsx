@@ -14,6 +14,7 @@ import { useAutoRefresh } from "@/hooks/useAutoRefresh";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { showSuccess, showError } from "@/lib/feedback";
+import { confirmJourneyBreak } from "@/lib/journey";
 import { ReportViewButton } from "@/components/ui/ReportViewButton";
 import type { ResourceReport } from "@/lib/resource-report-pdf";
 import { TRIP_CATEGORY_LABEL } from "@/components/trips/TripCategoryTag";
@@ -135,6 +136,7 @@ export default function CompletedTripsPage() {
   }
 
   async function handleDeleteSubmit(trip: Trip, reason: string) {
+    if (!(await confirmJourneyBreak(trip.id, "Delete"))) return;
     try {
       if (isAdmin) {
         await tripsApi.remove(trip.id, reason);

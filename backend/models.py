@@ -474,6 +474,8 @@ class CustomerPricing(Base):
     customer_destination = Column(String(200))
     rate = Column(Numeric(10, 2))
     commission_amount = Column(Numeric(10, 2), nullable=True)
+    # A note on this price (what it covers, who agreed it...), typed on Edit Customer Pricing.
+    remarks = Column(String(500), nullable=True)
     status = Column(Enum("ACTIVE", "INACTIVE", "BLACKLISTED"), default="ACTIVE")
 
     customer = relationship("Customer", back_populates="pricing")
@@ -607,6 +609,17 @@ class Trip(Base):
     # Route Information
     origin = Column(String(200))
     destination = Column(String(200))
+    # Typed places (Custom Input, Shifting, Export origin): the state each end is
+    # in, its map pin when picked from the place list (places.py), and whether
+    # it was used as typed instead (not from the list). None on route trips.
+    origin_state = Column(String(100), nullable=True)
+    destination_state = Column(String(100), nullable=True)
+    origin_lat = Column(Numeric(9, 6), nullable=True)
+    origin_lon = Column(Numeric(9, 6), nullable=True)
+    destination_lat = Column(Numeric(9, 6), nullable=True)
+    destination_lon = Column(Numeric(9, 6), nullable=True)
+    origin_typed = Column(Boolean, nullable=True)
+    destination_typed = Column(Boolean, nullable=True)
     # Shipping Information
     shipping_line = Column(String(200))
     vessel_name = Column(String(200))
@@ -648,6 +661,31 @@ class Trip(Base):
     transport_commission_amount = Column(Numeric(10, 2), nullable=True)
     # Commercial Manager inputs at assignment
     approx_km = Column(Numeric(10, 2), nullable=True)
+    # Where this trip's Approx KM came from: "route" (fetched from the customer
+    # route), "recalculated" (measured from the map for this trip), "facility"
+    # (between the CFS / yard pins) or "typed" - and, when typed, who typed it
+    # (set by the server from the login). Shown on the Booking Sheet.
+    approx_km_source = Column(String(20), nullable=True)
+    approx_km_by = Column(String(120), nullable=True)
+    # RETURN TRIP only: the trip it comes back after (trips.id) - the truck's last
+    # Outstation trip, or the Return Trip before it in a chain - attached on the
+    # Assign Trip form. empty_km_before: the empty run from that trip's drop to
+    # this trip's pickup; source "map" (measured), "same" (same place, 0) or
+    # "typed" (empty_km_by from the login).
+    return_of_trip_id = Column(Integer, nullable=True, index=True)
+    empty_km_before = Column(Numeric(10, 2), nullable=True)
+    empty_km_source = Column(String(20), nullable=True)
+    empty_km_by = Column(String(120), nullable=True)
+    # OUTSTATION: someone booking the truck's next Outstation trip confirmed this
+    # one has no Return Trip (the truck came back empty) - who and when.
+    # OUTSTATION heading a journey: the last empty run that closes it - from the
+    # last Return Trip's drop back to base (this trip's origin), or to the next
+    # Outstation trip's pickup - measured once on the map (journey.py).
+    journey_home_from = Column(String(200), nullable=True)
+    journey_home_to = Column(String(200), nullable=True)
+    journey_home_km = Column(Numeric(10, 2), nullable=True)
+    no_return_confirmed_by = Column(String(120), nullable=True)
+    no_return_confirmed_at = Column(DateTime, nullable=True)
     approx_trip_distance = Column(Numeric(8, 2), nullable=True)
     lift_on_amount = Column(Numeric(10, 2), nullable=True)
     lift_on_remarks = Column(Text, nullable=True)
@@ -711,6 +749,10 @@ class Trip(Base):
     is_invoiced = Column(Boolean, default=False)
     invoice_required = Column(Boolean, default=True, nullable=False)
     invoice_waived = Column(Boolean, default=False, nullable=False, server_default="0")
+    # Why the invoice was waived (typed on Waive Invoice, or the automatic reason), by whom, when.
+    invoice_waived_reason = Column(Text, nullable=True)
+    invoice_waived_by = Column(String(100), nullable=True)
+    invoice_waived_at = Column(DateTime, nullable=True)
     # Soft delete — set when a trip is deleted (directly by Admin, or via an approved
     # deletion request). The row and all its related data (closure/sheet/invoice) are
     # kept intact so it can be restored from the "Deleted Trips" page; a NULL row is
@@ -719,8 +761,29 @@ class Trip(Base):
     deleted_at = Column(DateTime, nullable=True)
     trip_sheet_collected = Column(Boolean, default=False, nullable=False)
     trip_sheet_collected_at = Column(DateTime, nullable=True)
+    trip_sheet_collected_by = Column(String(100), nullable=True)
+    # Update In-Trip Repair Record → "No In-Trip Repair": checked, nothing was
+    # repaired on this trip (Admin / Maintenance). Cleared if a repair is added.
+    no_in_trip_repair = Column(Boolean, default=False, nullable=False)
+    no_in_trip_repair_by = Column(String(100), nullable=True)
+    no_in_trip_repair_at = Column(DateTime, nullable=True)
+    # "Mark as Complete": the trip's in-trip repairs go for verification as one set.
+    # None (open) | "complete" (waiting for verification) | "verified" | "returned" (sent back)
+    in_trip_state = Column(String(12), nullable=True)
+    in_trip_completed_by = Column(String(100), nullable=True)
+    in_trip_completed_at = Column(DateTime, nullable=True)
+    in_trip_decided_by = Column(String(100), nullable=True)
+    in_trip_decided_at = Column(DateTime, nullable=True)
+    in_trip_return_reason = Column(Text, nullable=True)
     trip_sheet_received = Column(Boolean, default=False, nullable=False)
     trip_sheet_received_at = Column(DateTime, nullable=True)
+    trip_sheet_received_by = Column(String(100), nullable=True)
+    # Reconciliation → Reject Sheet: the delivered sheet is sent back to Sheet
+    # Collection with a reason. Cleared when it's delivered again.
+    trip_sheet_rejected = Column(Boolean, default=False, nullable=False)
+    trip_sheet_reject_reason = Column(Text, nullable=True)
+    trip_sheet_rejected_by = Column(String(100), nullable=True)
+    trip_sheet_rejected_at = Column(DateTime, nullable=True)
     # Lorry Receipt / Consignment Note
     lr_consignor = Column(Text, nullable=True)
     lr_consignee = Column(Text, nullable=True)
@@ -872,6 +935,9 @@ class TripSheet(Base):
     # or "two_way" (the truck comes back empty: End KM back at base). Required on
     # those sheets; a Return Trip leaves it empty (trip_km.expected_km).
     km_basis = Column(String(10), nullable=True)
+    # Trip Sheet → Auto Calculate: which km were filled in, not read off the
+    # odometer — "start", "end" or "both" (None: typed). Shown under the fields.
+    km_auto = Column(String(10), nullable=True)
     # Toll
     toll_charges = Column(Numeric(10, 2), default=0)
     toll_count = Column(Integer, default=0)
@@ -1227,6 +1293,11 @@ class MaintenanceRequest(Base):
     reject_reason = Column(Text, nullable=True)
     record_id = Column(Integer, ForeignKey("maintenance_records.id", ondelete="SET NULL"), nullable=True)
     requester_seen_at = Column(DateTime, nullable=True)             # decision shown to the submitter
+    # "IN-TRIP REPAIR" (recorded straight away, shown to Admin / Accounts as a
+    # notice they can reject) | "NORMAL MAINTENANCE" / None (approved first).
+    kind = Column(String(20), nullable=True)
+    seen_at = Column(DateTime, nullable=True)                       # an in-trip repair's notice checked
+    seen_by_name = Column(String(100), nullable=True)
     # Rejected, then fixed and sent back by its submitter (Maintenance
     # Requests → Submit for Re-Verification): how often, the last rejection's
     # reason (shown to the approver) and when it came back.
@@ -1796,6 +1867,39 @@ class MaintenanceCategoryEditEvent(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
+class CfsYardEditEvent(Base):
+    """Our Facilities → Edit History: every add / edit / delete / restore of a
+    CFS or yard. The name and type are kept on the row, so the history stays
+    readable after an entry is permanently deleted (the link is then cleared)."""
+    __tablename__ = "cfs_yard_edit_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    entry_id = Column(Integer, ForeignKey("cfs_yard_entries.id", ondelete="SET NULL"), nullable=True)
+    kind = Column(String(10), nullable=False)                 # CFS / YARD
+    name = Column(String(200), nullable=False)                # the name at the time
+    event = Column(Enum("Created", "Edited", "Deleted", "Restored", "Permanently Deleted"), nullable=False)
+    detail = Column(String(300), nullable=True)               # e.g. "Renamed from X"
+    actor_name = Column(String(100), nullable=False)
+    actor_role = Column(String(50), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class Place(Base):
+    """A place Admin added to the Assign Trip place list (places.py) - the
+    India Post list itself is a file, not rows here."""
+    __tablename__ = "places"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(200), nullable=False)
+    district = Column(String(120), nullable=True)
+    state = Column(String(100), nullable=False, index=True)
+    pincode = Column(String(10), nullable=True)
+    lat = Column(Numeric(9, 6), nullable=True)
+    lon = Column(Numeric(9, 6), nullable=True)
+    added_by = Column(String(120), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
 class CfsYardEntry(Base):
     """A known Tuticorin CFS depot or container yard — the directory behind
     TripFormDialog's "View All CFS" / "View All Yard" (seeded once from the
@@ -1809,6 +1913,11 @@ class CfsYardEntry(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     kind = Column(Enum("CFS", "YARD"), nullable=False)
     name = Column(String(200), nullable=False)
+    address = Column(String(500), nullable=True)      # Our Facilities: optional street address
+    lat = Column(Numeric(9, 6), nullable=True)         # Our Facilities: optional map pin (both or neither)
+    # What the map calls the pinned spot (Geoapify, looked up once when the pin is set).
+    pin_label = Column(String(300), nullable=True)
+    lon = Column(Numeric(9, 6), nullable=True)
     version = Column(Integer, default=1, nullable=False)
     deleted_at = Column(DateTime, nullable=True)
 
@@ -2106,7 +2215,7 @@ class EditApprovalRequest(Base):
     staff_db_id = Column(Integer, nullable=False)        # staff.id (numeric)
     staff_name = Column(String(100), nullable=False)
     staff_code = Column(String(20))                      # STF-1001
-    resource_type = Column(Enum("Customer", "Vendor", "BookingSheet", "TripSheet", "TripData", "Trip", "FuelLog", "Driver", "Truck", "MaintenanceRecord", "AdBlueLog"), nullable=False)
+    resource_type = Column(Enum("Customer", "Vendor", "BookingSheet", "TripSheet", "TripData", "Trip", "FuelLog", "Driver", "Truck", "MaintenanceRecord", "AdBlueLog", "CfsYardEntry"), nullable=False)
     resource_id = Column(Integer, nullable=False)
     resource_name = Column(String(200), nullable=False)
     action = Column(Enum("Edit", "Delete"), nullable=False)
@@ -2164,6 +2273,17 @@ class Notification(Base):
     # Python-side UTC default (not func.now()): the DB server clock may be in any
     # timezone, but the API serializer stamps naive datetimes as UTC — they must match.
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class BellHidden(Base):
+    """One person removed one item from their bell (the × or "Clear"). Bell only:
+    the item itself, and the Notifications page, are untouched. key names the
+    item, e.g. "maint-req-12"; reader_key as in NotificationRead."""
+    __tablename__ = "bell_hidden"
+
+    reader_key = Column(String(120), primary_key=True)
+    key = Column(String(160), primary_key=True)
+    hidden_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True)
 
 
 class NotificationRead(Base):
@@ -2295,6 +2415,9 @@ class TripEditEvent(Base):
     # Why, when the save needed one — e.g. Admin saving a trip sheet over an
     # earlier closed trip that has no sheet yet (trip_km.missing_sheets).
     remark = Column(String(300), nullable=True)
+    # The fields this save changed: [{"field", "old", "new"}] (Trip Overview Report).
+    # Empty on saves made before it was recorded.
+    changes = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
 

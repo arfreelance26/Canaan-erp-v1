@@ -13,6 +13,7 @@ import { useAutoRefresh } from "@/hooks/useAutoRefresh";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { showSuccess, showError, confirmAction } from "@/lib/feedback";
+import { confirmJourneyBreak } from "@/lib/journey";
 import { useAuth } from "@/context/AuthContext";
 import { ReportViewButton } from "@/components/ui/ReportViewButton";
 import type { ResourceReport } from "@/lib/resource-report-pdf";
@@ -70,6 +71,7 @@ export default function CurrentTripsPage() {
   }
 
   async function handleCancel(id: string) {
+    if (!(await confirmJourneyBreak(id, "Cancel"))) return;
     const trip = allTrips.find((t) => t.id === id);
     const res = await confirmAction(
       "Cancel this trip?",
@@ -87,6 +89,7 @@ export default function CurrentTripsPage() {
   }
 
   async function handleDeleteSubmit(trip: Trip, reason: string) {
+    if (!(await confirmJourneyBreak(trip.id, "Delete"))) return;
     try {
       if (isAdmin) {
         await tripsApi.remove(trip.id, reason);

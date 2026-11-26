@@ -38,6 +38,7 @@ from openpyxl.utils import get_column_letter
 from sqlalchemy.orm import Session
 
 import models
+import pl_km
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -257,6 +258,7 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
     summary = Sheet(wb, "Summary")
     trip_s = Sheet(wb, "Trips")
     exp_s = Sheet(wb, "Trip Expenses")
+    empty_s = Sheet(wb, "Empty Running")
     truck_s = Sheet(wb, "Trucks")
     rate_s = Sheet(wb, "Rates")
 
@@ -324,10 +326,10 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
 
     # ── Trips ────────────────────────────────────────────────────────────────
     trip_s.groups(1, [(1, 8, "TRIP", "trip"), (9, 9, "MONEY IN", "in"), (10, 16, "MONEY OUT", "out"),
-                      (17, 17, "RESULT", "result"), (18, 19, "INFO", "info")])
+                      (17, 17, "RESULT", "result"), (18, 20, "INFO", "info")])
     trip_s.header(2, ["Trip ID", "Completed Date", "Truck ID", "Registration", "Customer", "Route", "Container No", "KM",
                       "Hire (₹)", "Trip Expenses (₹)", "Diesel (₹)", "AdBlue (₹)", "EMI (₹)", "Tyres (₹)",
-                      "Maintenance (₹)", "Documents (₹)", "Profit after all costs (₹)", "Status", "Notes"])
+                      "Maintenance (₹)", "Documents (₹)", "Profit after all costs (₹)", "Status", "Notes", "KM from"])
     # The list starts right under the headings; TOTAL sits below it after a
     # blank row, so sorting / filtering the list never moves the totals.
     first, last = 3, 2 + len(trips)
@@ -344,6 +346,9 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         notes = []
         if not counted:
             notes.append(f"Under audit review{': ' + t['flagged_remark'] if t.get('flagged_remark') else ''}")
+        ign = t.get("km_ignored")
+        if ign:
+            notes.append(f"Its {ign['what']} ({float(ign['km']):,.0f} km) can't be right ({ign['why']}) - fix it on the booking")
         grey = None if counted else "808080"
         trip_s.put(r, 1, t.get("trip_code") or "—", bold=True, color=grey)
         trip_s.put(r, 2, _date(t.get("trip_date")), fmt=DATE, color=grey)
@@ -410,8 +415,12 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
             notes.append(f"Not included yet: {', '.join(missing)}")
         trip_s.put(r, 18, "Counted" if counted else "Under review", color=grey)
         trip_s.put(r, 19, "; ".join(notes), color=grey)
+        # Where the KM came from (pl_km.py): the trip's Approx KM, else its route's, else its sheet's.
+        trip_s.put(r, 20, ("Route (Approx KM ignored)" if t.get("km_source") == "route" else "Trip sheet (Approx KM ignored)") if ign
+                   else {"approx": "Approx KM", "route": "Route"}.get(t.get("km_source"), "Trip sheet"),
+                   color="C00000" if ign else grey)
         if not counted:
-            for col in range(1, 20):
+            for col in range(1, 21):
                 trip_s.ws.cell(row=r, column=col).fill = _fill(FILL["review"])
         # The worked example: a counted trip with the most rates set (then the
         # most profitable) — a rate that isn't set shows as "counted as 0".
@@ -422,7 +431,7 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
 
     # Totals (below the list) — counted trips only, as on the page.
     trip_s.put(tr_total, 1, "TOTAL (counted trips)", bold=True, fill=FILL["total"])
-    for col in range(2, 20):
+    for col in range(2, 21):
         trip_s.ws.cell(row=tr_total, column=col).fill = _fill(FILL["total"])
     counted_rows = [first + i for i, t in enumerate(trips) if not t.get("excluded_from_totals")]
     for col, fmt in ((8, KM), *((c, MONEY) for c in range(9, 18))):
@@ -430,10 +439,10 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         total = sum(trip_s.value(rr, col) for rr in counted_rows)
         trip_s.put(tr_total, col, total, formula=f'=SUMIF($R${first}:$R${last},"Counted",{L}{first}:{L}{last})' if trips else None,
                    fmt=fmt, bold=True, fill=FILL["total"])
-    trip_s.widths([11, 11, 11, 14, 24, 32, 26, 8, 13, 13, 12, 12, 12, 12, 13, 12, 17, 13, 55])
+    trip_s.widths([11, 11, 11, 14, 24, 32, 26, 8, 13, 13, 12, 12, 12, 12, 13, 12, 17, 13, 55, 16])
     trip_s.ws.freeze_panes = "B3"
     if trips:
-        trip_s.ws.auto_filter.ref = f"A2:S{last}"
+        trip_s.ws.auto_filter.ref = f"A2:T{last}"
         rng = f"Q{first}:Q{last}"
         trip_s.ws.conditional_formatting.add(rng, FormulaRule(formula=[f'AND(ISNUMBER(Q{first}),Q{first}>=0)'], fill=_fill("E2EFDA"), font=Font(color="00612E", bold=True)))
         trip_s.ws.conditional_formatting.add(rng, CellIsRule(operator="lessThan", formula=["0"], fill=_fill("FDE2E1"), font=Font(color="C00000", bold=True)))
@@ -479,15 +488,73 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         exp_s.ws.conditional_formatting.add(chk, CellIsRule(operator="equal", formula=['"OK"'], font=Font(color="00873C", bold=True)))
         exp_s.ws.conditional_formatting.add(chk, CellIsRule(operator="equal", formula=['"MISMATCH"'], fill=_fill("FDE2E1"), font=Font(color="C00000", bold=True)))
 
+    # ── Empty Running ────────────────────────────────────────────────────────
+    # The km each sheet ran beyond its trips' loaded km (pl_km.py), costed at
+    # the truck's per-km rates: no hire, no trip expenses.
+    empties = res["empties"]
+    if q:
+        empties = [x for x in empties if pl_compute._matches(q, x["trip_code"], " ".join(x["trips"]), x["truck_id"],
+                                                             x["registration_number"], x["from"], x["to"])]
+    empty_s.header(1, ["Sheet of", "Completed Date", "Truck ID", "Registration", "Trips on the sheet", "Route",
+                       "Sheet KM", "Trips' KM (Approx KM)", "Empty KM", "Diesel (₹)", "Other running costs (₹)",
+                       "Empty running cost (₹)", "Status"])
+    # One line per leg, as the page shows it: a sheet's empty run split by where
+    # it was run (pl_km.split_legs). Sheet KM / Trips' KM sit on its first line only.
+    x_first = 2
+    lines = [(x, p, j) for x in empties for j, p in enumerate(pl_km.split_legs(x))]
+    for i, (x, p, j) in enumerate(lines):
+        r = x_first + i
+        ok = not x.get("excluded_from_totals")
+        grey = None if ok else "808080"
+        split = len(x.get("legs") or []) > 1 and x.get("kind") != "between"
+        between = x.get("kind") == "between"
+        empty_s.put(r, 1, f"Before {x['trips'][1]}" if between else x["trip_code"], bold=True, color=grey)
+        empty_s.put(r, 2, _date(x.get("trip_date")), fmt=DATE, color=grey)
+        empty_s.put(r, 3, x["truck_id"], color=grey)
+        empty_s.put(r, 4, _reg(x["registration_number"]), color=grey)
+        empty_s.put(r, 5, f"Between sheets: {x['trips'][0]} → {x['trips'][1]}" if between else ", ".join(x["trips"]), color=grey)
+        empty_s.put(r, 6, f"{x['from'] or '?'} → {x['to'] or '?'}" if between
+                    else pl_km.leg_text(p["leg"]) if p["leg"] else f"{x['to'] or '?'} → back / next pickup", color=grey)
+        if j == 0:
+            empty_s.put(r, 7, float(x["sheet_km"]), fmt=KM, color=grey)
+            empty_s.put(r, 8, float(x["loaded_km"]), fmt=KM, color=grey)
+        # A leg's km is its share of the sheet's (G - H on the sheet's first line).
+        empty_s.put(r, 9, float(p["km"]), formula=None if split else f"=G{r}-H{r}", fmt=KM, color=grey)
+        empty_s.put(r, 10, p["diesel"] or 0.0, fmt=MONEY, color=grey)
+        empty_s.put(r, 11, p["truck_expenses"] or 0.0, fmt=MONEY, color=grey)
+        cost = -p["final_profit"] if p["final_profit"] is not None else None
+        empty_s.put(r, 12, cost, formula=f"=J{r}+K{r}" if cost is not None else None, fmt=MONEY, bold=True, color=grey)
+        empty_s.put(r, 13, ("Counted" if cost is not None else "No rates") if ok else "Under review", color=grey)
+    x_last = x_first + len(lines) - 1
+    x_total = max(x_last, x_first - 1) + 2
+    empty_s.put(x_total, 1, "TOTAL (counted)", bold=True, fill=FILL["total"])
+    for col in range(2, 14):
+        empty_s.ws.cell(row=x_total, column=col).fill = _fill(FILL["total"])
+    for col, fmt in ((9, KM), (10, MONEY), (11, MONEY), (12, MONEY)):
+        L = get_column_letter(col)
+        rows_ok = [x_first + i for i, (x, p, _) in enumerate(lines) if not x.get("excluded_from_totals")
+                   and p["final_profit"] is not None]
+        empty_s.put(x_total, col, sum(empty_s.value(rr, col) for rr in rows_ok),
+                    formula=f'=SUMIF($M${x_first}:$M${x_last},"Counted",{L}{x_first}:{L}{x_last})' if lines else None,
+                    fmt=fmt, bold=True, fill=FILL["total"])
+    empty_s.widths([14, 11, 11, 14, 30, 40, 10, 12, 10, 12, 14, 15, 12])
+    empty_s.ws.freeze_panes = "B2"
+    if lines:
+        empty_s.ws.auto_filter.ref = f"A1:M{x_last}"
+
     # ── Trucks ───────────────────────────────────────────────────────────────
     n_docs = len(DOCS)
     truck_s.groups(1, [(1, 5, "TRUCK", "trip"), (6, 6, "MONEY IN", "in"), (7, 13, "MONEY OUT", "out"),
                        (14, 14, "RESULT", "result"), (15, 15, "EMI", "info"),
                        (16, 15 + n_docs, "DOCUMENTS — BREAKDOWN", "docs"),
-                       (16 + n_docs, 16 + n_docs, "INFO", "info")])
+                       (16 + n_docs, 16 + n_docs, "INFO", "info"),
+                       (17 + n_docs, 22 + n_docs, "KM AND DIESEL CHECK", "trip")])
     truck_s.header(2, ["Truck ID", "Registration", "Status", "Trips", "KM", "Hire (₹)", "Trip Expenses (₹)",
                        "Diesel (₹)", "AdBlue (₹)", "Tyres (₹)", "Maintenance bills (₹)", "EMI counted (₹)", "Documents (₹)",
-                       "Profit after all costs (₹)", "EMI full instalments (₹)", *[f"{l} (₹)" for _, l in DOCS], "Notes"])
+                       "Profit after all costs (₹)", "EMI full instalments (₹)", *[f"{l} (₹)" for _, l in DOCS], "Notes",
+                       "Loaded KM (trips' own)", "Empty KM on the sheets", "KM between sheets", "Without a load (%)",
+                       "Diesel bought (₹)", "Bought vs estimate (%)"])
+    K0 = 17 + n_docs                                 # first KM / diesel check column
     D1, Dn = get_column_letter(16), get_column_letter(15 + n_docs)
     t_first, t_last = 3, 2 + len(trucks)
     t_total = t_last + 2
@@ -509,6 +576,11 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
             notes.append("No tyre rate (counted as 0)")
         if int(e.get("flagged_trip_count") or 0):
             notes.append(f"{e['flagged_trip_count']} trip(s) under audit review — not counted")
+        kp = m.get("km_parts") or {}
+        fc = m.get("fuel_check") or {}
+        if fc.get("off"):
+            notes.append(f"Diesel bought is {fc['diff_pct']:+.1f}% off the estimate from its km - check the fuel entries, "
+                         "the mileage or the trip sheets' km")
         # Less than the full EMI counted: how much isn't, and why (as on the page).
         emi_full = sum(float(d.get("full_for_period") or 0) for d in e.get("emi_details") or [])
         for d in e.get("emi_details") or []:
@@ -536,21 +608,35 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         for j, (k, _) in enumerate(DOCS):
             truck_s.put(r, 16 + j, docs[k] or None, fmt=MONEY)
         truck_s.put(r, 16 + n_docs, "; ".join(notes))
+        truck_s.put(r, K0, float(kp.get("loaded") or 0), fmt=KM)
+        truck_s.put(r, K0 + 1, float(kp.get("empty") or 0), fmt=KM)
+        truck_s.put(r, K0 + 2, float(kp.get("between") or 0), fmt=KM)
+        E1, E2 = get_column_letter(K0 + 1), get_column_letter(K0 + 2)
+        truck_s.put(r, K0 + 3, kp.get("empty_pct"), formula=f"=IF(E{r}>0,({E1}{r}+{E2}{r})/E{r}*100,\"\")" if km > 0 else None,
+                    fmt="0.0")
+        truck_s.put(r, K0 + 4, float(fc.get("bought") or 0) or None, fmt=MONEY)
+        truck_s.put(r, K0 + 5, fc.get("diff_pct"), fmt="+0.0;-0.0;0.0",
+                    color="C00000" if fc.get("off") else None, bold=bool(fc.get("off")))
     truck_s.put(t_total, 1, "TOTAL", bold=True, fill=FILL["total"])
-    for col in range(2, 17 + n_docs):
+    for col in range(2, K0 + 6):
         truck_s.ws.cell(row=t_total, column=col).fill = _fill(FILL["total"])
-    for col in [4, 5, *range(6, 16 + n_docs)]:
+    for col in [4, 5, *range(6, 16 + n_docs), K0, K0 + 1, K0 + 2, K0 + 4]:
         L = get_column_letter(col)
-        fmt = None if col == 4 else KM if col == 5 else MONEY
-        truck_s.put(t_total, col, sum(truck_s.value(rr, col) for rr in range(t_first, t_last + 1)),
+        fmt = None if col == 4 else KM if col in (5, K0, K0 + 1, K0 + 2) else MONEY
+        truck_s.put(t_total, col, sum(truck_s.value(rr, col) for rr in range(t_first, t_last + 1) if (rr, col) in truck_s.values),
                     formula=f"=SUM({L}{t_first}:{L}{t_last})" if trucks else None, fmt=fmt, bold=True, fill=FILL["total"])
+    E1, E2 = get_column_letter(K0 + 1), get_column_letter(K0 + 2)
+    km_all = truck_s.value(t_total, 5)
+    truck_s.put(t_total, K0 + 3, (truck_s.value(t_total, K0 + 1) + truck_s.value(t_total, K0 + 2)) / km_all * 100 if km_all else None,
+                formula=f"=IF(E{t_total}>0,({E1}{t_total}+{E2}{t_total})/E{t_total}*100,\"\")" if trucks else None,
+                fmt="0.0", bold=True, fill=FILL["total"])
     if part_of_truck:
         truck_s.put(t_total + 2, 1, "Each truck's figures are for the whole period, including trips not matching "
                                     "the search — bills, EMI and documents can't be split by trip.", color="808080")
-    truck_s.widths([11, 15, 9, 7, 9, 14, 14, 13, 12, 12, 14, 13, 12, 17, 15, *[12] * n_docs, 60])
+    truck_s.widths([11, 15, 9, 7, 9, 14, 14, 13, 12, 12, 14, 13, 12, 17, 15, *[12] * n_docs, 60, 12, 12, 12, 11, 13, 12])
     truck_s.ws.freeze_panes = "C3"
     if trucks:
-        truck_s.ws.auto_filter.ref = f"A2:{get_column_letter(16 + n_docs)}{t_last}"
+        truck_s.ws.auto_filter.ref = f"A2:{get_column_letter(K0 + 5)}{t_last}"
         rng = f"N{t_first}:N{t_last}"
         truck_s.ws.conditional_formatting.add(rng, CellIsRule(operator="greaterThanOrEqual", formula=["0"], fill=_fill("E2EFDA"), font=Font(color="00612E", bold=True)))
         truck_s.ws.conditional_formatting.add(rng, CellIsRule(operator="lessThan", formula=["0"], fill=_fill("FDE2E1"), font=Font(color="C00000", bold=True)))
@@ -581,6 +667,10 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         ("AdBlue (₹)", tot(12), f"=Trips!L{tr_total}", MONEY),
         ("Running costs — EMI + Tyres + Maintenance + Documents (₹)", running, f"=SUM(Trips!M{tr_total}:P{tr_total})", MONEY),
         ("Profit after all costs (₹)", tot(17), f"=Trips!Q{tr_total}", MONEY),
+        (f"− Empty running: km with no load, on the sheets beyond the trips' own and between sheets ({empty_s.value(x_total, 9):,.0f} km) (₹)",
+         empty_s.value(x_total, 12), f"='Empty Running'!L{x_total}", MONEY),
+        ("Final profit after empty running (₹)", tot(17) - empty_s.value(x_total, 12),
+         f"=Trips!Q{tr_total}-'Empty Running'!L{x_total}", MONEY),
         ("Trips that made a loss", losses, f'=COUNTIFS(Trips!$Q${first}:$Q${last},"<0",Trips!$R${first}:$R${last},"Counted")', None),
     ]
     if show_trips:
@@ -588,7 +678,7 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         s.put(r, 2, "", fill=NAVY)
         for j, (label, v, f, fmt) in enumerate(big):
             rr = r + 1 + j
-            is_profit = label.startswith("Profit")
+            is_profit = label.startswith("Profit") or label.startswith("Final profit")
             s.put(rr, 1, label, bold=is_profit)
             s.put(rr, 2, v, formula=f if trips else None, fmt=fmt, bold=True,
                   color=("00612E" if (v or 0) >= 0 else "C00000") if is_profit else None)
@@ -697,6 +787,9 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         idle = why["idle_trucks"]
         lines = [
             ("Trips: profit after all costs, at steady costs per km (₹)", why["trips_final"]),
+            ("+ Empty running — the km the sheets ran beyond the trips' own, at the same rates (₹)", why["empty_running"]),
+            ("+ Km between sheets — run between one trip sheet's End KM and the next one's Start KM, "
+             "on no sheet, at the same rates (Empty run rows on the Trips side) (₹)", why.get("between_sheets", 0)),
             ("+ EMI — trips' steady share minus the instalments really due "
              f"(negative: EMI for idle days and quiet months{f'; {idle} truck(s) had no trips' if idle else ''}) (₹)", why["emi"]),
             ("+ Maintenance — trips' normal share minus this period's real bills "
@@ -728,6 +821,27 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
     if dh.get("no_km_trips"):
         worth.append(f"{dh['no_km_trips']} trip(s) have no km on their trip sheet, so they can't be judged on Trips "
                      "(Trucks still counts their hire). Add the km on the trip sheets.")
+    if dh.get("sheet_km_trips"):
+        worth.append(f"{dh['sheet_km_trips']} trip(s) have no Approx KM and no km on their customer route, so they're "
+                     "charged their trip sheet's km (Notes say which). Fill in the routes' Approx Distance.")
+    if dh.get("short_sheets"):
+        worth.append(f"{dh['short_sheets']} trip sheet(s) ran fewer km than their trips' Approx KM, so no empty running is "
+                     "counted for them. Check their Start / End KM or the Approx KM.")
+    if dh.get("sheet_gaps"):
+        big = dh["sheet_gap_list"][0]
+        worth.append(f"{dh['sheet_gaps']} gap(s) of over {dh['sheet_gap_min_km']:,.0f} km between one trip sheet's End KM and the "
+                     f"truck's next Start KM - {dh['sheet_gap_km']:,.0f} km in all - are on no sheet: they are Empty run rows on the "
+                     f"Empty Running sheet, charged to the trip after them (up to {dh.get('sheet_gap_max_km', 1500):,.0f} km each) (largest: {big['truck_id']}, {big['from_trip']} -> {big['to_trip']}, {big['km']:,.0f} km). "
+                     "Check those sheets' Start / End KM.")
+    if dh.get("km_ignored"):
+        big = ", ".join(f"{x['trip_code']} ({x['km']:,.0f} km)" for x in dh["km_ignored_list"])
+        worth.append(f"{dh['km_ignored']} trip(s) have an Approx KM that can't be right (over 3,000 km, or over 3 x what the "
+                     f"trip sheet ran - often the hire typed into Approx KM), so they're charged the sheet's km instead "
+                     f"(largest: {big}). Fix the Approx KM on the bookings.")
+    if dh.get("fuel_off_trucks"):
+        lst = ", ".join(f"{x['truck_id']} ({x['diff_pct']:+.1f}%)" for x in dh["fuel_off_list"] if x.get("diff_pct") is not None)
+        worth.append(f"{dh['fuel_off_trucks']} truck(s) bought more than {dh['fuel_off_pct']}% more or less diesel than "
+                     f"estimated from their km ({lst}). Check the fuel entries, the mileage or the trip sheets' km.")
     if dh.get("no_diesel_trips"):
         worth.append(f"{dh['no_diesel_trips']} trip(s) on {dh['no_diesel_trucks']} truck(s) can't be judged: no diesel cost per km "
                      "(the truck needs at least 2 fuel fills).")
@@ -754,7 +868,13 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         ("AdBlue", "Like diesel: the truck's AdBlue km per litre (from Truck's AdBlue History) and its "
                    "manufacturer's AdBlue price. ₹0 until a truck has at least 2 AdBlue fills."),
         ("Trip Expenses", "Every expense line of each trip sheet. Check says OK when they add up."),
-        ("Trucks", "One row per truck for the whole period: the real bills — maintenance on the date the work was done, "
+        ("KM", "A trip's KM is its own loaded distance: its Approx KM, else its customer route's Approx Distance, "
+               "else its trip sheet's km."),
+        ("Empty Running", "What each trip sheet ran beyond its trips' KM (back to base, to the next pickup): "
+                          "costed at the truck's per-km rates and taken off the trips' profit."),
+        ("Trucks", "One row per truck for the whole period. Its KM are the odometer's: the km on its trip sheets plus "
+                   "the km between them (one sheet's End KM to the next one's Start KM; Notes say how many). "
+                   "Then the real bills — maintenance on the date the work was done, "
                    "one EMI instalment per month (a month cut by the dates, today, a loan's start/end or a sale is split "
                    "by days; Notes say what isn't counted and why), documents spread over the days they're valid."),
         ("Maintenance", "Every approved repair bill in the period, per truck — they add up to the Trucks sheet's maintenance."),
@@ -835,9 +955,9 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
     emi_s.widths([11, 15, 26, 20, 15, 17, 14, 15, 70])
     emi_s.ws.freeze_panes = "C2"
 
-    for sh in (trip_s, exp_s, truck_s, rate_s, maint_s, emi_s):
+    for sh in (trip_s, exp_s, empty_s, truck_s, rate_s, maint_s, emi_s):
         sh.ws.sheet_view.zoomScale = 90
-    dropped = {"trips": (truck_s, maint_s, emi_s), "trucks": (trip_s, exp_s)}.get(half, ())
+    dropped = {"trips": (truck_s, maint_s, emi_s), "trucks": (trip_s, exp_s, empty_s)}.get(half, ())
     for sh in dropped:
         wb.remove(sh.ws)
     wb.calculation.fullCalcOnLoad = True
@@ -850,7 +970,7 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
     filename = f"{prefix}_{_d(start.isoformat())}_to_{_d(end.isoformat())}_{mode}{'_' + tag if tag else ''}.xlsx"
     preview = [summary.preview("Summary")]
     if show_trips:
-        preview += [trip_s.preview("Trips", first_row=2), exp_s.preview("Trip Expenses")]
+        preview += [trip_s.preview("Trips", first_row=2), exp_s.preview("Trip Expenses"), empty_s.preview("Empty Running")]
     if show_trucks:
         preview.append(truck_s.preview("Trucks", first_row=2))
     preview.append(rate_s.preview("Rates"))

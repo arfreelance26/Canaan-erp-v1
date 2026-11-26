@@ -100,7 +100,9 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
   const [pendingMaintenanceApprovals, setPendingMaintenanceApprovals] = useState(0);
   const refreshPendingMaintenanceApprovals = useCallback(() => {
     if (!canSeeMaintenanceApprovals) return;
-    maintenanceRequestsApi.list({ status: "Pending" }).then((r) => setPendingMaintenanceApprovals(r.length)).catch(() => {});
+    // Waiting for approval + trips of in-trip repairs marked complete, to verify.
+    Promise.all([maintenanceRequestsApi.list({ status: "Pending" }), maintenanceRequestsApi.inTripSets().catch(() => [])])
+      .then(([p, t]) => setPendingMaintenanceApprovals(p.length + t.length)).catch(() => {});
   }, [canSeeMaintenanceApprovals]);
   useEffect(() => { refreshPendingMaintenanceApprovals(); }, [refreshPendingMaintenanceApprovals]);
   useWebSocketEvent("maintenance_request_updated", refreshPendingMaintenanceApprovals);

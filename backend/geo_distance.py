@@ -37,6 +37,14 @@ class GeoError(Exception):
     """A plain-language reason the distance couldn't be worked out (shown in the form)."""
 
 
+class NoRoadNear(GeoError):
+    """A point isn't near any road (a rough pin out at sea or in a field)."""
+
+
+NO_ROAD = "Couldn't find a road near one of these places. Pick the place again, or type the km."
+TRY_LATER = "The map couldn't work out this distance just now. Try again in a minute, or type the km."
+
+
 def _key() -> str:
     key = (os.getenv("GEOAPIFY_API_KEY") or "").strip()
     if not key:
@@ -55,10 +63,17 @@ def _get_json(url: str, params: dict) -> dict:
         if e.code in (401, 403):
             raise GeoError("The Geoapify key was refused. Check GEOAPIFY_API_KEY on the server.") from e
         if e.code == 429:
-            raise GeoError("Today's free Geoapify limit is used up. Try again tomorrow, or enter the km by hand.") from e
-        raise GeoError(f"The distance service answered with an error ({e.code}). Try again in a moment.") from e
+            raise GeoError("Today's free map limit is used up. Try again tomorrow, or type the km.") from e
+        try:
+            message = str(json.loads(e.read().decode("utf-8", "replace")).get("message") or "")
+        except Exception:
+            message = ""
+        # "No suitable edges near location": a point with no road near it.
+        if e.code == 400 and ("edge" in message.lower() or "location" in message.lower()):
+            raise NoRoadNear(NO_ROAD) from e
+        raise GeoError(TRY_LATER) from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise GeoError("Couldn't reach the distance service. Check the internet connection and try again.") from e
+        raise GeoError("Couldn't reach the map service. Check the internet connection and try again.") from e
 
 
 _KIND = {GEOCODE_URL: "geocode", ROUTING_URL: "route"}
@@ -148,11 +163,23 @@ def road_distance(origin_address: str | None, origin_state: str | None,
     matched, anything worth double-checking, and the path for the map."""
     origin = pinned(*origin_pin, origin_address) if origin_pin else geocode(origin_address or "", origin_state)
     dest = pinned(*destination_pin, destination_address) if destination_pin else geocode(destination_address or "", destination_state)
-    data = _call(ROUTING_URL, {
-        "waypoints": f"{origin['lat']},{origin['lon']}|{dest['lat']},{dest['lon']}",
+    route = lambda o, d: _call(ROUTING_URL, {
+        "waypoints": f"{o['lat']},{o['lon']}|{d['lat']},{d['lon']}",
         "mode": "truck",
         "apiKey": _key(),
     })
+    off_road = False
+    try:
+        data = route(origin, dest)
+    except NoRoadNear:
+        # A pin with no road near it (some place-list pins are rough): look the
+        # pinned ends up by name instead and try once more.
+        o2 = geocode(origin_address or "", origin_state) if origin_pin and _clean(origin_address) else origin
+        d2 = geocode(destination_address or "", destination_state) if destination_pin and _clean(destination_address) else dest
+        if o2 is origin and d2 is dest:
+            raise
+        origin, dest, off_road = o2, d2, True
+        data = route(origin, dest)
     features = data.get("features") or []
     props = (features[0].get("properties") or {}) if features else {}
     if props.get("distance") is None:
@@ -168,6 +195,8 @@ def road_distance(origin_address: str | None, origin_state: str | None,
             warnings.append(f"{label} was matched in {p['state']}, not {_clean(wanted).title()}. Check the address.")
     if km < 1:
         warnings.append("Both ends are almost the same spot. Check the addresses or the pins.")
+    if off_road:
+        warnings.append("A place's map pin wasn't near a road, so it was found by its name instead.")
 
     return {
         "km": km,

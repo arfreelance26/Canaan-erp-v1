@@ -13,6 +13,7 @@ Built with PyMuPDF. Pages are A4 portrait; text is HTML (insert_htmlbox), so
 from __future__ import annotations
 
 import html
+import re
 from datetime import datetime
 from typing import Callable, Iterable, Optional
 
@@ -287,4 +288,8 @@ def _unreadable(doc, i, n, it, file_line, why: str) -> str:
 def order(items: Iterable[dict], categories: list[str]) -> list[dict]:
     """Pack order: by type (the page's order), then oldest first."""
     rank = {c: k for k, c in enumerate(categories)}
-    return sorted(items, key=lambda d: (rank.get(d["category"], 99), (d["date"] or d.get("uploaded_at") or "")[:10], d["key"]))
+
+    def natural(key: str) -> tuple:
+        # "mp-99" before "mp-100": numbers compared as numbers, not as text.
+        return tuple(int(p) if p.isdigit() else p for p in re.split(r"(\d+)", key or ""))
+    return sorted(items, key=lambda d: (rank.get(d["category"], 99), (d["date"] or d.get("uploaded_at") or "")[:10], natural(d["key"])))

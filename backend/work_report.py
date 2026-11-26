@@ -49,11 +49,13 @@ WORK = {
     "POST /trips/{trip_id}/close": Work("Booking sheet completed", "Trips", "trip"),
     "POST /drivers/assignments": Work("Driver assigned", "Trips", field="driver_id"),
     "POST /cfs-yard": Work("CFS yard entry added", "Trips"),
+    "POST /places": Work("Place added to the place list", "Trips"),
     "PUT /cfs-yard/{entry_id}": Work("CFS yard entry edited", "Trips"),
     # Trip sheets
     "POST /trips/{trip_id}/collect-sheet": Work("Trip sheet collected", "Trip Sheets", "trip"),
     "POST /trips/{trip_id}/flag-sheet-missing": Work("Trip sheet flagged missing", "Trip Sheets", "trip"),
     "POST /trips/{trip_id}/receive-sheet": Work("Trip sheet received", "Trip Sheets", "trip"),
+    "POST /trips/{trip_id}/reject-sheet": Work("Trip sheet rejected", "Trip Sheets", "trip"),
     "POST /trips/{trip_id}/sheet": Work("Trip sheet entered", "Trip Sheets", "trip"),
     "PATCH /trips/{trip_id}/lr": Work("LR details entered", "Trip Sheets", "trip"),
     # Driver attendance
@@ -88,6 +90,13 @@ WORK = {
     "POST /payment-requests/{message_id}/decision": Work("Payment request decided", "Approvals"),
     "PUT /maintenance-requests/{request_id}/approve": Work("Maintenance request approved", "Approvals"),
     "PUT /maintenance-requests/{request_id}/reject": Work("Maintenance request rejected", "Approvals"),
+    "PUT /maintenance-requests/{request_id}/seen": Work("In-trip repair checked", "Approvals"),
+    "PUT /maintenance-requests/trips/{trip_id}/no-in-trip-repair": Work("Trip marked no in-trip repair", "Maintenance"),
+    "DELETE /maintenance-requests/trips/{trip_id}/no-in-trip-repair": Work("No in-trip repair mark undone", "Maintenance"),
+    "PUT /maintenance-requests/trips/{trip_id}/in-trip-complete": Work("In-trip repairs marked complete", "Maintenance"),
+    "DELETE /maintenance-requests/trips/{trip_id}/in-trip-complete": Work("In-trip repairs complete mark undone", "Maintenance"),
+    "PUT /maintenance-requests/trips/{trip_id}/in-trip-verify": Work("In-trip repairs verified", "Approvals"),
+    "PUT /maintenance-requests/trips/{trip_id}/in-trip-return": Work("In-trip repairs sent back", "Approvals"),
     "PATCH /edit-approvals/{request_id}/approve": Work("Edit request approved", "Approvals"),
     "PATCH /edit-approvals/{request_id}/reject": Work("Edit request rejected", "Approvals"),
     "PUT /deletion-approvals/{req_id}/approve": Work("Deletion request approved", "Approvals"),
@@ -173,7 +182,13 @@ NOT_WORK = frozenset({
     "DELETE /chat/messages/{message_id}",
     "PATCH /chat/messages/{message_id}",
     "PUT /chat/messages/{message_id}/reaction",
+    "POST /customers/routes/{dest_id}/distance",   # Assign Trip: a route's km (a lookup, saved on the route)
+    "POST /trips/after-outstation-km",              # Assign Trip: the empty run after an Outstation trip (a lookup)
+    "POST /trips/empty-run-km",                     # Assign Trip: a Return Trip's empty run (a lookup)
+    "POST /pl-summary/journeys/{trip_id}/measure",  # Journey Profitability: a route's one-way km (a lookup)
     "POST /customers/route-distance",   # a distance lookup (Calculate / Pick on map); the route save is the work
+    "POST /cfs-yard/{entry_id}/pin-label",   # Our Facilities: names an old pin once (a lookup)
+    "POST /cfs-yard/distance",          # Assign Trip: km between two pinned CFS / yards (a lookup)
     "DELETE /party-halt/{trip_id}/paid",
     "POST /chat/messages/{message_id}/payment-status",
     "POST /chat/owner-view/change-password",
@@ -236,6 +251,7 @@ NOT_WORK = frozenset({
     "PUT /notices/{notice_id}/reactions",
     "POST /notices/seen",
     "POST /notifications/read-all",
+    "POST /notifications/bell-hidden",
     "POST /notifications/{notification_id}/read",
     "POST /repair-types",
     "DELETE /repair-types/{repair_type_id}",

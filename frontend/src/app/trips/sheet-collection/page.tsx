@@ -13,6 +13,7 @@ import { formatDate, formatDateTime } from "@/lib/format-date";
 import { stageRowClass, type StageColor } from "@/lib/stage-colors";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { showSuccess, showError } from "@/lib/feedback";
+import { confirmJourneyBreak } from "@/lib/journey";
 import { DateRangePill } from "@/components/ui/DateRangePill";
 import { PillSearch } from "@/components/ui/PillSearch";
 import { ReportViewButton } from "@/components/ui/ReportViewButton";
@@ -80,7 +81,7 @@ export default function SheetCollectionPage() {
   // Trip Category — stays set when the sheet status changes.
   const [category, setCategory] = useState<TripCategoryChoice>("");
   useGlobalSearchQuery(setSearchQuery);
-  const [statusFilter, setStatusFilter] = useState<"All" | "Pending" | "Delivered" | "Overdue">("All");
+  const [statusFilter, setStatusFilter] = useState<"All" | "Pending" | "Delivered" | "Overdue" | "Rejected">("All");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [toggling, setToggling] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -103,7 +104,7 @@ export default function SheetCollectionPage() {
       .catch(() => {})
       .finally(() => setEditHistoryLoading(false));
   }
-  const [modalStatusFilter, setModalStatusFilter] = useState<"All" | "Pending" | "Delivered" | "Overdue">("All");
+  const [modalStatusFilter, setModalStatusFilter] = useState<"All" | "Pending" | "Delivered" | "Overdue" | "Rejected">("All");
   // Advance verification panel state
   const [advanceOpen, setAdvanceOpen] = useState<string | null>(null); // trip.id
   const [advanceRemark, setAdvanceRemark] = useState("");
@@ -208,10 +209,12 @@ export default function SheetCollectionPage() {
 
   // Note: the date range (from/to) intentionally does NOT filter the table —
   // it only scopes the "Download PDF" export below.
+  const rejectedCount = trips.filter((t) => t.tripSheetRejected).length;
   const statusTrips = filtered.filter((t) => {
     if (statusFilter === "Pending" && t.tripSheetCollected) return false;
     if (statusFilter === "Delivered" && !t.tripSheetCollected) return false;
     if (statusFilter === "Overdue" && !overdueIds.has(t.id)) return false;
+    if (statusFilter === "Rejected" && !t.tripSheetRejected) return false;
     return true;
   });
   // The category counts come from statusTrips, so each matches what picking it shows.
@@ -293,6 +296,7 @@ export default function SheetCollectionPage() {
   }
 
   async function handleDeleteSubmit(trip: Trip, reason: string) {
+    if (!(await confirmJourneyBreak(trip.id, "Delete"))) return;
     try {
       if (isAdmin) {
         await tripsApi.remove(trip.id, reason);
@@ -406,6 +410,7 @@ export default function SheetCollectionPage() {
               { value: "Pending", label: "Pending" },
               { value: "Delivered", label: "Delivered" },
               { value: "Overdue", label: "Entry Overdue" },
+              { value: "Rejected", label: "Rejected" },
             ]}
           />
         </div>
@@ -434,8 +439,33 @@ export default function SheetCollectionPage() {
         </div>
       </div>
 
+      {/* Rejected in Reconciliation — stays until each sheet is delivered again. */}
+      {rejectedCount > 0 && (
+        <div className="flex flex-col gap-1.5 rounded-xl border border-purple-border bg-purple-surface px-4 py-3">
+          <p className="flex items-center gap-1.5 text-body-semibold text-purple-text">
+            <XCircle className="h-4 w-4" />
+            {rejectedCount} trip sheet{rejectedCount === 1 ? " was" : "s were"} rejected in Reconciliation. Fix {rejectedCount === 1 ? "it" : "them"} and mark as delivered again.
+          </p>
+          <ul className="flex flex-col gap-0.5 pl-6 text-caption-1-medium text-purple-text">
+            {trips.filter((t) => t.tripSheetRejected).slice(0, 5).map((t) => (
+              <li key={t.id}>
+                <span className="font-semibold">{t.tripId}</span>{t.vehicleId ? ` · ${t.vehicleId}` : ""} · &ldquo;{t.tripSheetRejectReason}&rdquo;
+                {t.tripSheetRejectedBy ? ` · by ${t.tripSheetRejectedBy}` : ""}
+              </li>
+            ))}
+            {rejectedCount > 5 && (
+              <li>
+                <button type="button" onClick={() => { setStatusFilter("Rejected"); setPage(1); }} className="font-semibold underline">
+                  +{rejectedCount - 5} more — show all
+                </button>
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
+
       {/* Stats row */}
-      <div data-tour="sheet-stats" className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+      <div data-tour="sheet-stats" className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
         <button
           type="button"
           onClick={() => { setStatusFilter("All"); setPage(1); }}
@@ -472,6 +502,16 @@ export default function SheetCollectionPage() {
           </div>
           <p className="mt-1 text-title-1-semibold text-danger-text">{overdueIds.size}</p>
           <p className="mt-0.5 text-[11px] text-danger-text">Received &gt; 1 day, not entered</p>
+        </button>
+        {/* Reconciliation → Reject Sheet: back here with the reason, until delivered again. */}
+        <button
+          type="button"
+          onClick={() => { setStatusFilter("Rejected"); setPage(1); }}
+          className={`rounded-xl border px-5 py-4 text-left transition focus:outline-none focus:ring-2 focus:ring-purple-border-strong ${statusFilter === "Rejected" ? "border-purple-border-strong bg-purple-surface-strong ring-2 ring-purple-border-strong" : "border-purple-border bg-purple-surface hover:border-purple-border-strong hover:bg-purple-surface-strong/70"}`}
+        >
+          <p className="text-caption-1-semibold text-purple-text">Rejected</p>
+          <p className="mt-1 text-title-1-semibold text-purple-text">{rejectedCount}</p>
+          <p className="mt-0.5 text-[11px] text-purple-text">Sent back from Reconciliation</p>
         </button>
       </div>
 
@@ -768,6 +808,18 @@ export default function SheetCollectionPage() {
                               Pending
                             </span>
                           )}
+                          {!isCollected && trip.tripSheetRejected && (
+                            <div className="flex max-w-[220px] flex-col gap-0.5">
+                              <span className="inline-flex w-fit items-center gap-1 rounded-full bg-purple-surface-strong px-2.5 py-0.5 text-caption-1-semibold text-purple-text">
+                                <XCircle className="h-3 w-3" />
+                                Rejected
+                              </span>
+                              <span className="text-[11px] leading-snug text-purple-text">
+                                &ldquo;{trip.tripSheetRejectReason}&rdquo;
+                                {trip.tripSheetRejectedBy ? <> · by {trip.tripSheetRejectedBy}</> : null}
+                              </span>
+                            </div>
+                          )}
                           {isOverdue && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-danger-surface-strong px-2.5 py-0.5 text-caption-1-semibold text-danger-text">
                               <AlertTriangle className="h-3 w-3" />
@@ -922,6 +974,7 @@ export default function SheetCollectionPage() {
           if (modalStatusFilter === "Pending" && t.tripSheetCollected) return false;
           if (modalStatusFilter === "Delivered" && !t.tripSheetCollected) return false;
           if (modalStatusFilter === "Overdue" && !overdueIds.has(t.id)) return false;
+          if (modalStatusFilter === "Rejected" && !t.tripSheetRejected) return false;
           // Date filter reference depends on status:
           //  - Delivered sheets  → filter by tripSheetCollectedAt (when the sheet was collected)
           //  - Pending sheets    → filter by scheduledDate (the trip date), since there is no collection date yet
@@ -964,6 +1017,7 @@ export default function SheetCollectionPage() {
                       { value: "Pending", label: "Pending" },
                       { value: "Delivered", label: "Delivered" },
                       { value: "Overdue", label: "Entry Overdue" },
+                      { value: "Rejected", label: "Rejected" },
                     ]}
                     className="w-44"
                   />

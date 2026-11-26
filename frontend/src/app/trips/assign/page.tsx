@@ -11,6 +11,7 @@ import type { Trip } from "@/types/trip";
 import type { Driver } from "@/types/driver";
 import type { Truck } from "@/types/truck";
 import { confirmAction, showError, showSuccess } from "@/lib/feedback";
+import { confirmJourneyBreak } from "@/lib/journey";
 import type { Customer } from "@/types/customer";
 import type { DriverAssignment } from "@/types/driver-assignment";
 import { useAutoRefresh } from "@/hooks/useAutoRefresh";
@@ -193,6 +194,7 @@ export default function AssignTripsPage() {
   }
 
   async function handleCancel(tripId: string) {
+    if (!(await confirmJourneyBreak(tripId, "Cancel"))) return;
     const result = await confirmAction("Cancel this trip?", "The status will be changed to Cancelled.", "Yes, cancel trip");
     if (!result.isConfirmed) return;
     try {
@@ -205,6 +207,7 @@ export default function AssignTripsPage() {
   }
 
   async function handleDeleteSubmit(trip: Trip, reason: string) {
+    if (!(await confirmJourneyBreak(trip.id, "Delete"))) return;
     try {
       if (isAdmin) {
         await tripsApi.remove(trip.id, reason);

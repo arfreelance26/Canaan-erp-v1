@@ -181,6 +181,37 @@ def get_pl_summary(
         for t in db.query(models.Trip).filter(models.Trip.id.in_(list(all_trip_ids))).all():
             trips_meta[t.id] = t
 
+    # Each trip's km for P&L (its Approx KM / route km) and the empty running
+    # left on each sheet (pl_km.py).
+    import pl_km
+    km_plan = pl_km.build(db, [s for ss in sheets_by_vehicle.values() for s in ss], trips_meta)
+    empties_by_sheet = {e["sheet_id"]: e for e in km_plan.empties}
+    # Km between each sheet and the truck's sheet before it (trip_km.gaps_by_trip):
+    # the odometer ran them, no sheet holds them - the truck counts them.
+    import trip_km
+    # Each gap belongs to the trip AFTER it - the empty run to that trip's pickup,
+    # dated on its day (decided 2026-11-26) - with the two places it ran between.
+    sheet_gap_of = {g["to_id"]: g for g in trip_km.gaps_by_trip(db, [v for v in sheets_by_vehicle if v]).values()}
+    _place_ids = {i for g in sheet_gap_of.values() for i in (g["from_id"], g["to_id"])} - set(trips_meta)
+    _places = {t.id: t for t in db.query(models.Trip).filter(models.Trip.id.in_(list(_place_ids) or [0])).all()}
+    for g in sheet_gap_of.values():
+        a = trips_meta.get(g["from_id"]) or _places.get(g["from_id"])
+        b = trips_meta.get(g["to_id"]) or _places.get(g["to_id"])
+        g["from_place"] = ((a.sheet.to_location if a is not None and a.sheet is not None else None)
+                           or (a.destination if a is not None else "") or "")
+        g["to_place"] = ((b.sheet.from_location if b is not None and b.sheet is not None else None)
+                         or (b.origin if b is not None else "") or "")
+    # Diesel bought in the period (Fuel History), per truck - checked against the estimate.
+    fuel_bought: dict[int, dict] = {}
+    for tid, amount, litres, fills in (
+        db.query(models.FuelLog.truck_id,
+                 func.sum(func.coalesce(models.FuelLog.total_cost, models.FuelLog.litres * models.FuelLog.price_per_litre)),
+                 func.sum(models.FuelLog.litres), func.count(models.FuelLog.id))
+        .filter(models.FuelLog.date >= start_date, models.FuelLog.date <= end_date)
+        .group_by(models.FuelLog.truck_id).all()
+    ):
+        fuel_bought[tid] = {"amount": float(amount or 0), "litres": float(litres or 0), "fills": int(fills or 0)}
+
     # Batch-load Customer names for those trips
     cust_ids = {t.customer_id for t in trips_meta.values() if t.customer_id}
     customers_meta: dict = {}
@@ -276,7 +307,21 @@ def get_pl_summary(
         flagged_trip_count = len(truck_sheets_sorted) - len(counted_sheets)
         hire_total = round(sum(_net_hire(s, trips_meta.get(s.trip_id) if s.trip_id else None) for s in counted_sheets), 2)
         trip_expense_total = round(sum(float(s.total_expense or 0) for s in counted_sheets), 2)
-        total_km = round(sum(float(s.total_km or 0) for s in counted_sheets), 1)
+        # The truck's real km: its sheets' odometer km (trips' loaded km + empty
+        # running) + the km between its sheets (up to SHEET_GAP_MAX_KM each).
+        sheet_km_total = round(sum(float(s.total_km or 0) for s in counted_sheets), 1)
+        gap_rows, overlap_rows = [], []
+        for s in counted_sheets:
+            g = sheet_gap_of.get(s.trip_id)
+            if g is None or abs(g["km"]) < 0.5:
+                continue
+            row = {**g, "trip_id": s.trip_id, "trip_date": trip_days[s.id].isoformat(), "excluded_from_totals": False}
+            if g["km"] < 0:
+                overlap_rows.append(row)
+            elif g["km"] <= trip_km.SHEET_GAP_MAX_KM:
+                gap_rows.append(row)
+        gap_km = round(sum(g["km"] for g in gap_rows), 1)
+        total_km = round(sheet_km_total + gap_km, 1)
 
         total_cost = round(trip_expense_total + maintenance_total + emi_total + total_doc_share, 2)
         net_pl = round(hire_total - total_cost, 2)
@@ -317,7 +362,14 @@ def get_pl_summary(
                 # Every line that makes up total_expense (the trip sheet's own
                 # sum) — Profitability's Excel lists them for audit.
                 "expense_lines": {k: float(getattr(s, k) or 0) for k in TRIP_EXPENSE_LINES},
-                "total_km":                 float(s.total_km or 0),
+                # The km this trip is charged for: its loaded distance (Approx
+                # KM, else the route's, else - "sheet" - the sheet's own km).
+                # What the sheet ran beyond that is in empty_rows (pl_km.py).
+                "total_km":                 km_plan.trips.get(s.trip_id, {}).get("km", float(s.total_km or 0)),
+                "km_source":                km_plan.trips.get(s.trip_id, {}).get("source", "sheet"),
+                # An Approx KM / route km not trusted (a typo: pl_km.distrust).
+                "km_ignored":               km_plan.ignored.get(s.trip_id),
+                "sheet_km":                 float(s.total_km or 0),
                 # Under review by an Auditor (Booking Sheet / Trip Sheet data
                 # suspected incorrect) — shown here for context, but its
                 # hire/expense/km figures above are NOT included in this
@@ -332,6 +384,15 @@ def get_pl_summary(
                 "container_specification":  container_spec,
                 "container_numbers":        _container_numbers(trip_meta, s),
             })
+
+        # Empty running on this truck's sheets: the sheet's km beyond its trips'
+        # loaded km, costed on its own line (dated as the sheet).
+        empty_rows = []
+        for s in truck_sheets_sorted:
+            e = empties_by_sheet.get(s.id)
+            if e is None or (e["km"] <= 0 and not e["short"]):
+                continue
+            empty_rows.append({**e, "trip_date": trip_days[s.id].isoformat(), "excluded_from_totals": _is_flagged(s)})
 
         # Maintenance detail rows
         maint_rows = [
@@ -363,9 +424,15 @@ def get_pl_summary(
             "total_cost":          total_cost,
             "net_pl":              net_pl,
             "total_km":            total_km,
+            "sheet_km":            sheet_km_total,
+            "gap_km":              gap_km,
+            "gap_rows":            gap_rows,
+            "overlap_rows":        overlap_rows,
+            "fuel_bought":         fuel_bought.get(truck.id, {"amount": 0.0, "litres": 0.0, "fills": 0}),
             "revenue_per_km":      round(hire_total / total_km, 2) if total_km > 0 else 0,
             "maintenance_count":   len(maint_rows),
             "trip_rows":           trip_rows,
+            "empty_rows":          empty_rows,
             "maintenance_rows":    maint_rows,
         })
 
@@ -416,6 +483,7 @@ def get_trip_breakdown(trip_id: int, db: Session = Depends(get_db)):
         items.append({"label": "Other (as saved on the trip sheet)", "amount": diff})
 
     customer = db.get(models.Customer, trip.customer_id) if trip.customer_id else None
+    plk = _pl_km(db, trip, s)
     return {
         "trip_id": trip.id,
         "trip_code": trip.trip_id,
@@ -427,8 +495,12 @@ def get_trip_breakdown(trip_id: int, db: Session = Depends(get_db)):
         "to_location": s.to_location or "",
         "hire": {"gross": gross_hire, "commission": commission, "net": gross_hire - commission},
         "expenses": {"total": total_expense, "items": items},
+        # total: the km P&L charges this trip (its Approx KM / route km, else
+        # the sheet's); sheet: what the sheet's odometer ran (pl_km.py).
         "km": {
-            "start": float(s.start_km or 0), "end": float(s.end_km or 0), "total": float(s.total_km or 0),
+            "start": float(s.start_km or 0), "end": float(s.end_km or 0),
+            "total": plk["km"], "source": plk["source"],
+            "sheet": float(s.total_km or 0),
         },
         "flagged_for_recheck": bool(trip.flagged_for_recheck),
         "flagged_remark": trip.flagged_remark if trip.flagged_for_recheck else None,
@@ -440,6 +512,11 @@ def get_trip_breakdown(trip_id: int, db: Session = Depends(get_db)):
         # its tyres then — what Basic / Advanced charge this trip's diesel and tyres at.
         "running_month": _trip_running_month(db, s),
     }
+
+
+def _pl_km(db: Session, trip, sheet) -> dict:
+    import pl_km
+    return pl_km.loaded_km(db, [trip.id]).get(trip.id) or {"km": float(sheet.total_km or 0), "source": "sheet"}
 
 
 def _trip_day(db: Session, sheet):
@@ -483,6 +560,36 @@ def get_pl_computed(
     the profitable / loss counts (after all costs). The page only displays them."""
     import pl_compute
     return pl_compute.compute(db, start_date, end_date, mode, search)
+
+
+@router.get("/journeys")
+def get_journey_profitability(
+    start_date: date_type = Query(...),
+    end_date: date_type = Query(...),
+    mode: ExportMode = Query("Advanced"),
+    search: str = Query("", max_length=100),
+    only_journeys: bool = Query(False, description="Only Outstation trips with Return Trips"),
+    db: Session = Depends(get_db),
+):
+    """Journey Profitability: an Outstation trip and its Return Trips as one
+    row, every other trip as a journey of one (journey_pl.py). Counted in the
+    period the head trip was completed in; the same money as Profitability."""
+    import journey_pl
+    return journey_pl.compute(db, start_date, end_date, mode, search, only_journeys=only_journeys)
+
+
+@router.post("/journeys/{trip_id}/measure")
+def measure_journey_trip(trip_id: int, db: Session = Depends(get_db)):
+    """An Outstation trip with no Return Trip whose route km aren't known yet:
+    measure the one-way km on the map (kept on the customer's route when sure)
+    and split its sheet km into the trip + the empty run after it."""
+    import journey_pl
+    from fastapi import HTTPException
+    trip = db.get(models.Trip, trip_id)
+    if trip is None or trip.deleted_at is not None:
+        raise HTTPException(404, "Trip not found")
+    km = float(trip.sheet.total_km or 0) if trip.sheet is not None else 0.0
+    return {"alone": journey_pl.split_alone(db, trip, km, allow_geo=True)}
 
 
 def _container_numbers(trip, sheet) -> str:

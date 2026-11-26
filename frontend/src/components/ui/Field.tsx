@@ -14,15 +14,35 @@ type FieldProps = {
   children: React.ReactNode;
   className?: string;
   required?: boolean;
+  /**
+   * A set of buttons (route cards, Yes / No, a file's Remove …) rather than one
+   * input. Without it the field is a <label>, which browsers tie to its FIRST
+   * control: hovering anywhere in the field shows that button hovered, and
+   * clicking the field's name or a gap presses it (e.g. silently picks the first
+   * route). With `group` it's a labelled group instead. `npm run check:fields`
+   * fails when a field starts with a button and doesn't say `group`.
+   */
+  group?: boolean;
 };
 
-export function Field({ label, children, className, required }: FieldProps) {
+export function Field({ label, children, className, required, group }: FieldProps) {
+  const heading = (
+    <span className="text-body-medium text-text-primary">
+      {label}
+      {required && <span className="text-danger-text ml-1">*</span>}
+    </span>
+  );
+  if (group) {
+    return (
+      <div role="group" aria-label={label} className={cn("flex flex-col gap-1.5", className)}>
+        {heading}
+        {children}
+      </div>
+    );
+  }
   return (
     <label className={cn("flex flex-col gap-1.5", className)}>
-      <span className="text-body-medium text-text-primary">
-        {label}
-        {required && <span className="text-danger-text ml-1">*</span>}
-      </span>
+      {heading}
       {children}
     </label>
   );

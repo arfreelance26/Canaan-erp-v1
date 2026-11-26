@@ -7,6 +7,11 @@ import type { MaintenanceReport } from "@/lib/maintenance-report-pdf";
 import type { FuelReport } from "@/lib/fuel-report-pdf";
 import { PeriodFields, ALL_TIME } from "@/components/reports/PeriodFields";
 import { OnlyTheseField } from "@/components/reports/OnlyTheseField";
+import { Segmented } from "@/components/ui/Segmented";
+import { Field, inputClass } from "@/components/ui/Field";
+
+/** Truck Maintenance Report: which records — like View Record's two tabs. */
+type RecordChoice = "all" | "maintenance" | "in-trip";
 
 /**
  * The truck-wise reports from Reports Center — Truck Maintenance and Truck
@@ -48,6 +53,10 @@ export function TruckReportDialog({ kind, onClose }: { kind: TruckReportKind; on
   const [period, setPeriod] = useState({ start: "", end: "", preset: ALL_TIME });
   const [search, setSearch] = useState("");
   const term = search.trim();
+  const [records, setRecords] = useState<RecordChoice>("all");
+  const [tripNo, setTripNo] = useState("");
+  const trip = records === "in-trip" ? tripNo.trim().toUpperCase() : "";
+  const recordsLabel = records === "maintenance" ? "Maintenance Record" : records === "in-trip" ? `In-Trip Repairs${trip ? ` · ${trip}` : ""}` : "";
   const { start, end } = period;
   const backwards = !!start && !!end && start > end;
 
@@ -65,6 +74,34 @@ export function TruckReportDialog({ kind, onClose }: { kind: TruckReportKind; on
           hint="Type a full registration for just one truck, or part of one (e.g. TN69) for every truck that matches."
         />
 
+        {kind === "maintenance" && (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <p className="text-caption-1-semibold text-text-secondary">Records</p>
+              <Segmented<RecordChoice>
+                value={records}
+                onChange={setRecords}
+                label="Records"
+                options={[
+                  { value: "all", label: "All" },
+                  { value: "maintenance", label: "Maintenance Record" },
+                  { value: "in-trip", label: "In-Trip Repairs" },
+                ]}
+              />
+            </div>
+            {records === "in-trip" && (
+              <Field label="One trip only (optional)">
+                <input
+                  className={inputClass}
+                  value={tripNo}
+                  onChange={(e) => setTripNo(e.target.value)}
+                  placeholder="e.g. TRP-2610 — leave empty for every trip"
+                />
+              </Field>
+            )}
+          </div>
+        )}
+
         <p className="text-caption-1-regular text-text-tertiary">{r.about}</p>
 
         <div className="flex items-center justify-end gap-2 border-t border-separator-border pt-4">
@@ -80,12 +117,16 @@ export function TruckReportDialog({ kind, onClose }: { kind: TruckReportKind; on
           ) : (
             <ReportViewButton
               path={r.path}
-              filename={r.filename}
-              title={`${r.title} — ${span}${term ? ` — "${term}"` : ""}`}
+              filename={kind === "maintenance" && records !== "all"
+                ? `${records === "in-trip" ? "In_Trip_Repairs" : "Maintenance_Record"}${trip ? `_${trip}` : ""}.xlsx`
+                : r.filename}
+              title={`${r.title}${recordsLabel ? ` — ${recordsLabel}` : ""} — ${span}${term ? ` — "${term}"` : ""}`}
               params={{
                 ...(start ? { from_date: start } : {}),
                 ...(end ? { to_date: end } : {}),
                 ...(term ? { search: term } : {}),
+                ...(kind === "maintenance" && records !== "all" ? { kind: records } : {}),
+                ...(trip ? { trip_no: trip } : {}),
               }}
               pdf={r.pdf}
             />

@@ -22,8 +22,11 @@ type Props<T> = {
   filename: string;
   /** Heading for the preview. */
   title: string;
-  /** Draws and saves the PDF from the report figures. */
-  pdf: (report: T, filename: string) => Promise<void>;
+  /** Draws and saves the PDF from the report figures (option: pdfOption's tick box). */
+  pdf: (report: T, filename: string, option: boolean) => Promise<void>;
+  /** What the PDF is (the preview's footer), and an optional tick box for it. */
+  pdfNote?: string;
+  pdfOption?: { label: string; defaultOn: boolean };
   className?: string;
 };
 
@@ -31,7 +34,7 @@ const SLOW_AFTER_MS = 15_000;
 const VIEW_CLASS =
   "flex h-10 items-center gap-2 whitespace-nowrap rounded-full bg-accent-solid px-5 text-body-medium text-on-solid shadow-sm transition duration-300 hover:bg-accent-solid-hover hover:shadow-md disabled:cursor-not-allowed disabled:opacity-50";
 
-export function ReportViewButton<T>({ path, params, filename, title, pdf, className }: Props<T>) {
+export function ReportViewButton<T>({ path, params, filename, title, pdf, pdfNote, pdfOption, className }: Props<T>) {
   const [loading, setLoading] = useState(false);
   const [slow, setSlow] = useState(false);
   const [open, setOpen] = useState<{ blob: Blob; filename: string; sheets: PreviewSheet[]; report: T } | null>(null);
@@ -75,7 +78,9 @@ export function ReportViewButton<T>({ path, params, filename, title, pdf, classN
           blob={open.blob}
           sheets={open.sheets}
           onClose={() => setOpen(null)}
-          onPdf={() => pdf(open.report, open.filename)}
+          onPdf={(option) => pdf(open.report, open.filename, option)}
+          pdfNote={pdfNote}
+          pdfOption={pdfOption}
         />
       )}
     </>

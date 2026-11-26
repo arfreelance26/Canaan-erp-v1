@@ -92,6 +92,8 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
       { target: "reports-center-work-report", title: "Staff Work Report", text: "One person's work, or everyone's, for a single day or a date range. Press Open report, pick who and when, preview it, then save it as a PDF or Excel file.", expression: "determined", side: "bottom", align: "start" },
       { target: "reports-center-trips", title: "Trips", text: "Reports on the trips themselves.", expression: "calm", side: "top", align: "start" },
       { target: "reports-center-trip-history", title: "Trip History Report", text: "The same report as View on Trip History. Pick a period, a stage and a trip category, preview it, then save it as PDF or Excel.", expression: "focused", side: "top", align: "start" },
+      { target: "reports-center-trip-overview", title: "Trip Overview Report", text: "Pick one trip and get everything about it in one PDF: who booked, entered and changed each field, the map km, repairs, verification, invoice, profit, and its documents.", expression: "focused", side: "top", align: "start" },
+      { target: "reports-center-journey-overview", title: "Journey Overview Report", text: "Pick any trip of a journey and get the whole journey in one PDF: the route as it was run, loaded and empty, the odometer, each trip's paperwork, the profit part by part and every trip's documents.", expression: "focused", side: "top", align: "start" },
       { target: "reports-center-trip-management", title: "Trip Management", text: "One report per Trip and Driver Management page. Pick a period, the page's stage and a trip category — each shows how many trips it holds — or type a Trip ID for just one trip.", expression: "determined", side: "top", align: "start" },
       { target: "reports-center-profitability", title: "Profitability", text: "Reports on what the trips and trucks earned.", expression: "curious", side: "top", align: "start" },
       { target: "reports-center-profit-report", title: "Profitability Report", text: "The same report as View on the Profitability page: choose Trip Profitability, Truck Profitability or both, then a period and the Cost/KM mode, preview it and save it as Excel or PDF.", expression: "focused", side: "top", align: "start" },
@@ -412,6 +414,17 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
       { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every truck record created, edited, removed or restored, and by whom.", expression: "curious", side: "bottom", align: "end" },
     ],
   },
+  "/resources/facilities": {
+    title: "Our Facilities",
+    about: "The CFS and yards the Assign Trip form picks from.",
+    tabs: "CFS and Yards.",
+    tour: [
+      { target: "facilities-header", title: "Our Facilities", text: "The CFS and yards live here. The Assign Trip form picks from these lists.", expression: "happy", side: "bottom", align: "start" },
+      { target: "facilities-tabs", title: "CFS or Yards", text: "Switch between the two lists. The numbers show how many each has.", expression: "curious", side: "bottom", align: "start" },
+      { target: "facilities-add", title: "Add a new one", text: "Add a CFS or yard straight away. Renaming needs an approved edit request unless you are Admin, and deleting goes through Deletion Approvals.", expression: "happy", side: "bottom", align: "end" },
+      { target: "facilities-view", title: "Cards or Map", text: "Switch to Map to see every pinned CFS or yard on one map. Pin one from its Edit form.", expression: "curious", side: "bottom", align: "start" },
+    ],
+  },
   "/resources/customers": {
     title: "Our Customers",
     about: "Customers, the places you deliver to for them, and what you charge.",
@@ -483,7 +496,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     steps: [
       { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every maintenance record added, edited or deleted, and by whom.", expression: "curious", side: "bottom", align: "end" },
     ],
-    table: "One truck per card (or row: switch with Cards / List), with its photo, record count and last service. Update Record adds a repair or service; it goes to Maintenance Approvals and joins the truck's record once Admin or Accounts approves it. Scheduled holds jobs saved before their cost was known (the number shows how many wait), View Record its history, and Full Status its overall condition.",
+    table: "One truck per card (or row: switch with Cards / List), with its photo, record count and last service. Update Maintenance Record adds a repair or service; it goes to Maintenance Approvals and joins the truck's record once Admin or Accounts approves it. Update In-Trip Repair Record is for a repair during a trip: pick the trip, and it joins the record straight away (Admin or Accounts can still reject it); Add & Mark as Complete also closes the trip's repairs for verification. A red number on it counts trips whose repairs were sent back: fix them (the pencil in View Record saves straight away) and mark them complete again. Scheduled holds jobs saved before their cost was known (the number shows how many wait), View Record its history, and Full Status its overall condition.",
   },
   "/maintenance/compliance": {
     title: "Compliance & Renewals",
@@ -817,6 +830,16 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     ],
     search: "Find a truck by registration.",
   },
+  "/insights/journey-profitability": {
+    title: "Journey Profitability",
+    about: "Profit and loss for each journey: an Outstation trip and the Return Trips attached to it, together.",
+    expression: "curious",
+    steps: [
+      { selector: "h1", title: "Journey Profitability", text: "One row per journey: the Outstation trip and its Return Trips, counted together. Every other trip is a journey of one.", expression: "sparkle", side: "bottom", align: "start" },
+      { title: "Same money as Profitability", text: "Each trip's hire, expenses and costs per km are Profitability's own, added up per journey. A journey counts in the month its Outstation trip was completed.", expression: "focused" },
+      { title: "Open a journey", text: "Click a row to see its trips and empty runs as cards. Click a trip card for how its numbers are worked out.", expression: "happy" },
+    ],
+  },
   "/insights/trip-planner": {
     title: "Trip Planner",
     about: "Pick a customer and route to see which truck and driver the Assign Trip form would suggest, before you book.",
@@ -875,13 +898,6 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
       { label: "Add Repair Type", text: "Add a repair type under a category." },
     ],
     steps: [{ button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every category and repair type added, edited or deleted, and by whom.", expression: "curious", side: "bottom", align: "end" }],
-  },
-  "/admin/repairs": {
-    title: "Repairs Management",
-    about: "Repair types offered as quick picks when major repairs are logged on a trip sheet.",
-    search: "Find a repair type.",
-    actions: [{ label: "Add Repair Type", text: "Add a repair to the quick picks." }],
-    steps: [{ button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every repair type added, edited or deleted, and by whom.", expression: "curious", side: "bottom", align: "end" }],
   },
   "/admin/sac-codes": {
     title: "SAC Code Management",

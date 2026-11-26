@@ -1,0 +1,84 @@
+
+Auto Calculate test ACE0 (canaan on localhost)
+----------------------------------------------
+   Truck A: CGI-T070 (TN99FTACE01), driver Flow Test Driver A ACE0 (CGI-D084)
+   Truck B: CGI-T071 (TN99FTACE02), driver Flow Test Driver B ACE0 (CGI-D085)
+   Truck C: CGI-T072 (TN99FTACE03), driver Flow Test Driver C ACE0 (CGI-D086)
+   Truck D: CGI-T073 (TN99FTACE04), driver Flow Test Driver D ACE0 (CGI-D087)
+   Truck E: CGI-T074 (TN99FTACE05), driver Flow Test Driver E ACE0 (CGI-D088)
+   Truck F: CGI-T075 (TN99FTACE06), driver Flow Test Driver F ACE0 (CGI-D089)
+   Truck G: CGI-T076 (TN99FTACE07), driver Flow Test Driver G ACE0 (CGI-D090)
+   Running costs (Manual mode) copied from CGI-T0042 - view Profitability in Manual mode.
+
+Case 1 - two Outstation trips, Return Trips booked out of order (truck A)
+-------------------------------------------------------------------------
+   Opening sheet FLOW-ACE0-01 (typed by hand): 10,000 -> 10,020
+ [PASS] FLOW-ACE0-03 (out2) before out1's sheet: refused - "Can't auto calculate yet: FLOW-ACE0-02 has no sheet"
+ [PASS] FLOW-ACE0-02 (out1, journey 373 + 373 back): Start 10,020, End 10,766  (from FLOW-ACE0-01's End KM; End = Start + 373 + 0 empty + 373 (FLOW-ACE0-05))
+ [PASS] FLOW-ACE0-02 (out1, journey 373 + 373 back): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] FLOW-ACE0-05 (out1's Return Trip): no Auto Calculate button (its km are on the Outstation sheet)
+ [PASS] FLOW-ACE0-03 (out2, journey 600 + 600 back): Start 10,766, End 11,966  (from FLOW-ACE0-02's End KM; End = Start + 600 + 0 empty + 600 (FLOW-ACE0-04))
+ [PASS] FLOW-ACE0-03 (out2, journey 600 + 600 back): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] FLOW-ACE0-04 (out2's Return Trip): no Auto Calculate button (its km are on the Outstation sheet)
+
+Case 2 - no Return Trip (truck B)
+---------------------------------
+   Opening sheet FLOW-ACE0-06 (typed by hand): 20,000 -> 20,020
+ [PASS] FLOW-ACE0-07 (Tuticorin -> Namakkal, nothing booked after: 330 there + 330 back): Start 20,020, End 20,680  (from FLOW-ACE0-06's End KM; End = Start + 330 there + 330 back to base)
+ [PASS] FLOW-ACE0-07 (Tuticorin -> Namakkal, nothing booked after: 330 there + 330 back): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] Booking the Coimbatore pickup after a Coimbatore drop: empty run 0 ('same place')
+ [PASS] FLOW-ACE0-08 (Tuticorin -> Coimbatore, next trip picks up there: 373 + 0): Start 20,680, End 21,053  (from FLOW-ACE0-07's End KM; End = Start + 373 + 0 empty (to FLOW-ACE0-09's pickup))
+ [PASS] FLOW-ACE0-08 (Tuticorin -> Coimbatore, next trip picks up there: 373 + 0): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] FLOW-ACE0-09 (Coimbatore -> Madurai, nothing after: 215 + 215 back to Coimbatore): Start 21,053, End 21,483  (from FLOW-ACE0-08's End KM; End = Start + 215 there + 215 back to base)
+ [PASS] FLOW-ACE0-09 (Coimbatore -> Madurai, nothing after: 215 + 215 back to Coimbatore): pressed again on the saved sheet - same numbers (no 'Replace?')
+      Note: the truck really drives Madurai -> Tuticorin (145 km), not back to Coimbatore (215) - see findings.
+
+Case 3 - Tuticorin -> Coimbatore, Return load Tiruppur -> Madurai (truck C)
+---------------------------------------------------------------------------
+   Opening sheet FLOW-ACE0-10 (typed by hand): 30,000 -> 30,020
+ [PASS] FLOW-ACE0-11 (journey 373 + 55 empty + 172 + 145 empty home): Start 30,020, End 30,765  (from FLOW-ACE0-10's End KM; End = Start + 373 + 55 empty + 172 (FLOW-ACE0-12) + 145 empty back to base)
+ [PASS] FLOW-ACE0-11 (journey 373 + 55 empty + 172 + 145 empty home): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] FLOW-ACE0-12 (Tiruppur -> Madurai): no Auto Calculate button (its km are on the Outstation sheet)
+ [PASS] FLOW-ACE0-13 (next trip, a Local one: starts where the journey ended): Start 30,765, End 30,795  (from FLOW-ACE0-11's End KM; End = Start + Approx KM 30)
+ [PASS] FLOW-ACE0-13 (next trip, a Local one: starts where the journey ended): pressed again on the saved sheet - same numbers (no 'Replace?')
+
+Case 3b - the Outstation sheet was saved BEFORE the Return Trip was booked (truck E)
+------------------------------------------------------------------------------------
+   Opening sheet FLOW-ACE0-14 (typed by hand): 50,000 -> 50,020
+ [PASS] FLOW-ACE0-15 (no Return Trip yet: 373 + 373 back): Start 50,020, End 50,766  (from FLOW-ACE0-14's End KM; End = Start + 373 there + 373 back to base)
+ [PASS] FLOW-ACE0-15 (no Return Trip yet: 373 + 373 back): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] Attaching the Return Trip afterwards: no 'journey changed' warning - the sheet (746) is within 15% of the new plan
+      Plan now: 373 + 55 empty + 172 (FLOW-ACE0-16) + 145 empty back to base = 745 km.
+ [PASS] FLOW-ACE0-16 (its km count as on the Outstation sheet): no Auto Calculate button (its km are on the Outstation sheet)
+
+Case 3c - Outstation sheet typed one way only, Return Trip carries its own km (truck F)
+---------------------------------------------------------------------------------------
+   Opening sheet FLOW-ACE0-17 (typed by hand): 60,000 -> 60,020
+   FLOW-ACE0-18 sheet typed by hand: 60,020 -> 60,393 (Tuticorin -> Coimbatore only)
+ [PASS] FLOW-ACE0-19 (Return Trip: 60,393 + 55 empty to Tiruppur, then + 172): Start 60,448, End 60,620  (from FLOW-ACE0-18's End KM + 55 empty; End = Start + Approx KM 172)
+ [PASS] FLOW-ACE0-19 (Return Trip: 60,393 + 55 empty to Tiruppur, then + 172): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] FLOW-ACE0-20 (next trip): Start 60,620, End 60,650  (from FLOW-ACE0-19's End KM; End = Start + Approx KM 30)
+ [PASS] FLOW-ACE0-20 (next trip): pressed again on the saved sheet - same numbers (no 'Replace?')
+      Empty running counted in Profitability for this truck: 0 km (the 55 km Coimbatore -> Tiruppur and 145 km Madurai -> home sit between sheets) - see findings.
+
+Case 4 - one Outstation trip, two Return Trips (truck D)
+--------------------------------------------------------
+   Opening sheet FLOW-ACE0-21 (typed by hand): 40,000 -> 40,020
+ [PASS] FLOW-ACE0-22 (journey 373 + 55 + 172 + 0 + 145, already home): Start 40,020, End 40,765  (from FLOW-ACE0-21's End KM; End = Start + 373 + 55 empty + 172 (FLOW-ACE0-23) + 0 empty + 145 (FLOW-ACE0-24))
+ [PASS] FLOW-ACE0-22 (journey 373 + 55 + 172 + 0 + 145, already home): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] FLOW-ACE0-23 (Return 1): no Auto Calculate button (its km are on the Outstation sheet)
+ [PASS] FLOW-ACE0-24 (Return 2): no Auto Calculate button (its km are on the Outstation sheet)
+
+Case 5 - other cases (truck G)
+------------------------------
+ [PASS] FLOW-ACE0-25 (first trip of a brand-new truck): refused - "This truck has no earlier trip sheet with an End KM."
+   FLOW-ACE0-25 typed by hand: 70,000 -> 70,040
+ [PASS] FLOW-ACE0-26 (1st Local trip on the 10th): Start 70,040, End 70,080  (from FLOW-ACE0-25's End KM; End = Start + Approx KM 40)
+ [PASS] FLOW-ACE0-26 (1st Local trip on the 10th): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] FLOW-ACE0-27 (2nd trip the SAME day: should start where the 1st ended): Start 70,080, End 70,110  (from FLOW-ACE0-26's End KM; End = Start + Approx KM 30)
+ [PASS] FLOW-ACE0-27 (2nd trip the SAME day: should start where the 1st ended): pressed again on the saved sheet - same numbers (no 'Replace?')
+ [PASS] FLOW-ACE0-28 (no Approx KM): refused - "This trip has no Approx KM."
+
+Result: 37 passed, 0 failed
+---------------------------
+   In the ERP: search trips FLOW-ACE0, trucks TN99FTACE0.

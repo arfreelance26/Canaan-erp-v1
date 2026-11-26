@@ -5,7 +5,7 @@ import { COST_INPUT_RESOURCES } from "@/lib/api-cache";
 import { PendingCostNotice } from "@/components/maintenance/PendingCostNotice";
 import { RiArrowRightUpLine as TrendingUp, RiArrowRightDownLine as TrendingDown, RiLoader4Line as Loader2, RiBarChartBoxLine as BarChart3, RiArrowRightLine as ArrowRight, RiEyeLine as Eye, RiMoneyDollarCircleLine as DollarSign, RiToolsLine as Wrench, RiBankLine as Landmark, RiErrorWarningLine as AlertCircle, RiCalendar2Line as CalendarDays, RiCloseLine as X, RiShieldCheckLine as ShieldCheck, RiArrowDownSLine as ChevronDown, RiCalculatorLine as Calculator, RiCompass3Line as Compass, RiRouteLine as Route, RiFileTextLine as FileText, RiGasStationLine as Fuel, RiCursorLine as MousePointerClick, RiEqualizerLine as SlidersHorizontal, RiInformationLine as Info, RiErrorWarningLine as WarnIcon } from "@remixicon/react";
 import { problemFromMessage, reportProblem } from "@/lib/connection-problem";
-import { fetchExcel, plSummaryApi, type PlComputed, type PlComputedTrip, type PlComputedTruck, type PlTruckMoney, type TruckPLEntry } from "@/lib/api";
+import { fetchExcel, plSummaryApi, type PlComputed, type PlComputedTrip, type PlComputedTruck, type PlEmptyRun, type PlTruckMoney, type TruckPLEntry } from "@/lib/api";
 import { DateRangePill } from "@/components/ui/DateRangePill";
 import { Segmented } from "@/components/ui/Segmented";
 import { PillSearch } from "@/components/ui/PillSearch";
@@ -18,8 +18,10 @@ import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { downloadPlReportPdf } from "@/lib/pl-report-pdf";
+import { INCLUDE_EMPTY_KEY, emptyLegs, placeEmpties, readIncludeEmpty, splitEmpty, type EmptyPiece } from "@/lib/pl-empty-rows";
 import { ProfitabilityViewMenu, PROFITABILITY_TITLE, type ProfitabilityPart } from "@/components/reports/ProfitabilityViewMenu";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { Dialog } from "@/components/ui/Dialog";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const TripBreakdownDialog = dynamic(() => import("@/components/insights/TripBreakdownDialog").then((m) => m.TripBreakdownDialog));
@@ -541,6 +543,16 @@ function PeriodWarnings({ startDate, endDate, firstTripDate, health, mode, incom
     <>This period runs past today — on Truck Profitability, EMI, documents and maintenance are counted only up to today ({fmtDate(today)}).</>);
   if (health.noKmTrips) lines.push(
     <>{health.noKmTrips} trip{health.noKmTrips === 1 ? " has" : "s have"} no km on {health.noKmTrips === 1 ? "its" : "their"} trip sheet, so Trip Profitability can&apos;t judge {health.noKmTrips === 1 ? "it" : "them"} (Truck Profitability still counts the hire).{fix("/trips/completed", "Add the km")}</>);
+  if (health.sheetKmTrips) lines.push(
+    <>{health.sheetKmTrips} trip{health.sheetKmTrips === 1 ? " has" : "s have"} no Approx KM and no km on {health.sheetKmTrips === 1 ? "its" : "their"} customer route, so {health.sheetKmTrips === 1 ? "it is" : "they are"} charged {health.sheetKmTrips === 1 ? "its" : "their"} trip sheet&apos;s km (marked &ldquo;sheet km&rdquo;).{fix("/customers", "Fill in the routes' Approx Distance")}</>);
+  if (health.shortSheets) lines.push(
+    <>{health.shortSheets} trip sheet{health.shortSheets === 1 ? "" : "s"} ran fewer km than {health.shortSheets === 1 ? "its" : "their"} trips&apos; Approx KM, so no empty running is counted for {health.shortSheets === 1 ? "it" : "them"}. Check the Start / End KM or the Approx KM.{fix("/trips/completed", "Trip sheets")}</>);
+  if (health.sheetGaps) lines.push(
+    <>{health.sheetGaps} gap{health.sheetGaps === 1 ? "" : "s"} of over {health.sheetGapMinKm} km between a trip sheet&apos;s End KM and the truck&apos;s next Start KM ({health.sheetGapKm.toLocaleString("en-IN")} km in all) {health.sheetGaps === 1 ? "is" : "are"} on no trip sheet: they are Empty run rows (&ldquo;Between sheets&rdquo;), charged to the trip after them{health.sheetGapsNotCounted ? ` - except ${health.sheetGapsNotCounted} over ${health.sheetGapMaxKm.toLocaleString("en-IN")} km (${health.sheetGapNotCountedKm.toLocaleString("en-IN")} km), too big to be real: a missing trip or a typo` : ""}. Largest: {health.sheetGapList.map((g) => `${g.truckId} ${g.fromTrip} → ${g.toTrip} (${g.fromEndKm.toLocaleString("en-IN")} → ${g.toStartKm.toLocaleString("en-IN")}, ${g.km.toLocaleString("en-IN")} km)`).join("; ")}{health.sheetGaps > health.sheetGapList.length ? "; …" : ""}. Check those sheets&apos; Start / End KM.{fix("/trips/completed", "Trip sheets")}</>);
+  if (health.kmIgnored) lines.push(
+    <>{health.kmIgnored} trip{health.kmIgnored === 1 ? "'s" : "s'"} Approx KM can&apos;t be right (over 3,000 km, or over 3 × what the trip sheet ran - often the hire typed into Approx KM), so {health.kmIgnored === 1 ? "it is" : "they are"} charged the sheet&apos;s km instead (marked &ldquo;Approx KM ignored&rdquo;). Largest: {health.kmIgnoredList.map((r) => `${r.tripCode} (${r.km.toLocaleString("en-IN")} km)`).join(", ")}{health.kmIgnored > health.kmIgnoredList.length ? ", …" : ""}. Fix the Approx KM on the bookings.{fix("/trips/completed", "Trips")}</>);
+  if (health.fuelOffTrucks) lines.push(
+    <>{health.fuelOffTrucks} truck{health.fuelOffTrucks === 1 ? "" : "s"} bought more than {health.fuelOffPct}% more or less diesel than estimated from {health.fuelOffTrucks === 1 ? "its" : "their"} km: {health.fuelOffList.map((r) => `${r.truckId} (${r.diffPct != null && r.diffPct > 0 ? "+" : ""}${r.diffPct ?? "?"}%)`).join(", ")}{health.fuelOffTrucks > health.fuelOffList.length ? ", …" : ""}. Check the fuel entries, the mileage or the trip sheets&apos; km (open the truck on Truck Profitability).{fix("/maintenance/truck-fuel-record", "Fuel records")}</>);
   if (health.noDieselTrips) lines.push(
     <>{health.noDieselTrips} trip{health.noDieselTrips === 1 ? "" : "s"} on {health.noDieselTrucks} truck{health.noDieselTrucks === 1 ? "" : "s"} can&apos;t be judged: no diesel cost per km (the truck needs at least 2 fuel fills).{fix("/maintenance/truck-fuel-record", "Fuel records")}</>);
   if (incompleteTrucks) lines.push(
@@ -557,15 +569,176 @@ function PeriodWarnings({ startDate, endDate, firstTripDate, health, mode, incom
   );
 }
 
+// ── Empty running ──────────────────────────────────────────────────────────────
+const NO_EMPTY: PlComputed["tripTotals"]["empty"] = { runs: 0, km: 0, diesel: 0, truckExpenses: 0, cost: 0, unjudged: 0, loadedKm: 0 };
+
+/** Trip totals with an Empty running block, even from a server that doesn't
+ *  send one yet (not restarted since the update): then there's none. */
+function withEmpty(t: PlComputed["tripTotals"]): PlComputed["tripTotals"] {
+  return t.empty ? t : { ...t, empty: NO_EMPTY, finalAfterEmpty: t.final };
+}
+/** One line: the period's empty running (the km the trip sheets ran beyond
+ *  the trips' own - back to base, to the next pickup; backend pl_km.py), and
+ *  the "Include empty runs" box that lists them in the trips table. */
+function EmptyRunningBar({ totals, include, onInclude }: {
+  totals: PlComputed["tripTotals"]; include: boolean; onInclude: (v: boolean) => void;
+}) {
+  const e = totals.empty;
+  if (e.km <= 0) return null;
+  const all = e.km + e.loadedKm;
+  const pct = all > 0 ? Math.round((e.km / all) * 100) : 0;
+  return (
+    <div data-tour="pl-empty-running" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-separator-border bg-background-primary-default px-4 py-3 text-sm shadow-sm">
+      <Route className="h-4 w-4 shrink-0 text-warning-text" />
+      <span className="font-semibold text-text-primary">Empty running</span>
+      <span className="text-text-secondary">
+        {e.km.toLocaleString("en-IN")} km ({pct}% of all km) on {e.runs} trip sheet{e.runs === 1 ? "" : "s"} · cost{" "}
+        <b className="text-danger-text" title={fmtFull(e.cost)}>{fmt(e.cost)}</b>
+      </span>
+      <label className="ml-auto flex cursor-pointer items-center gap-2 text-caption-1-medium text-text-secondary">
+        <input type="checkbox" checked={include} onChange={(ev) => onInclude(ev.target.checked)}
+          className="h-4 w-4 rounded border-separator-border-strong accent-accent-solid" />
+        Include empty runs
+      </label>
+    </div>
+  );
+}
+
+/** An empty run as a row of the trips table: no hire, no trip expenses. */
+function EmptyRunRow({ x, onOpen }: { x: PlEmptyRun; onOpen: (x: PlEmptyRun) => void }) {
+  const out = x.excludedFromTotals;
+  const muted = <span className="text-text-tertiary">{fmt(0)}</span>;
+  return (
+    <tr onClick={() => onOpen(x)} title="Click to see how this empty run is worked out"
+      className="cursor-pointer bg-fill-1/70 text-text-secondary transition-colors hover:bg-accent-surface-strong/50">
+      <td className="px-4 py-3 whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-button-default px-2 py-0.5 text-[11px] font-semibold text-text-secondary">
+          <Route className="h-3 w-3" /> Empty run
+        </span>
+      </td>
+      <td className="px-4 py-3 text-xs whitespace-nowrap">{fmtDate(x.tripDate)}</td>
+      <td className="px-4 py-3 text-xs whitespace-nowrap">
+        {x.kind === "between" ? (
+          <>
+            <p className="text-caption-1-medium text-text-primary">Between sheets</p>
+            <p className="text-[11px] text-text-tertiary">after {x.trips[0]}, before {x.trips[1]}</p>
+          </>
+        ) : (
+          <>
+            <p className="text-caption-1-medium text-text-primary">Sheet of {x.tripCode}</p>
+            {x.legs.length === 1 && x.legs[0].before
+              ? <p className="text-[11px] text-text-tertiary">to the pickup of {x.legs[0].before}</p>
+              : x.trips.length > 1 && <p className="text-[11px] text-text-tertiary">{x.trips.join(" + ")}</p>}
+          </>
+        )}
+      </td>
+      <td className="px-4 py-3">
+        <p className="text-caption-1-semibold text-text-primary">{x.truckId}</p>
+        <p className="text-[11px] text-text-tertiary">{x.registrationNumber}</p>
+      </td>
+      <td className="px-4 py-3 text-xs text-text-tertiary">No load</td>
+      <td className="px-4 py-3">
+        {emptyLegs(x).map((l, i) => (
+          <span key={i} className="flex flex-wrap items-center gap-1 text-xs">
+            <span>{l.from || "?"}</span>
+            <ArrowRight className="h-3 w-3 shrink-0 text-text-tertiary" />
+            <span>{l.to || "back to base / not explained"}</span>
+            {emptyLegs(x).length > 1 && <span className="text-text-tertiary">· {l.km.toLocaleString("en-IN")} km</span>}
+          </span>
+        ))}
+        <p className="text-[11px] text-text-tertiary">{x.km.toLocaleString("en-IN")} km empty</p>
+      </td>
+      <td className="px-4 py-3 text-right text-xs">{muted}</td>
+      <td className="px-4 py-3 text-right text-xs">{muted}</td>
+      <td className="px-4 py-3 text-right text-xs text-text-tertiary">—</td>
+      <td className="px-4 py-3 text-right text-xs">{out || x.diesel == null ? "—" : <Amount v={x.diesel} />}</td>
+      <td className="px-4 py-3 text-right">{out || x.diesel == null ? <span className="text-xs text-text-tertiary">—</span> : <PlBadge value={-x.diesel} />}</td>
+      <td className="px-4 py-3 text-right text-xs">{out || x.truckExpenses == null ? "—" : <Amount v={x.truckExpenses} />}</td>
+      <td className="px-4 py-3 text-right">
+        {out ? <span className="text-[11px] text-text-tertiary">Excluded *</span>
+          : x.finalProfit != null ? <PlBadge value={x.finalProfit} /> : <span className="text-xs text-text-tertiary">—</span>}
+      </td>
+    </tr>
+  );
+}
+
+/** How one empty run is worked out: the sheet's km beyond its trips', at the truck's rates per km. */
+function EmptyRunDialog({ x, mode, onClose }: { x: PlEmptyRun | null; mode: Mode; onClose: () => void }) {
+  const k = (v: number) => v.toLocaleString("en-IN");
+  const rate = (v: number | null) => (x && v != null && x.km > 0 ? `₹${(v / x.km).toFixed(2)}` : "—");
+  const row = (label: ReactNode, value: ReactNode, strong = false) => (
+    <div className={cn("flex items-start justify-between gap-4 py-1", strong && "border-t border-separator-border pt-2 font-semibold text-text-primary")}>
+      <span>{label}</span><span className="shrink-0 tabular-nums">{value}</span>
+    </div>
+  );
+  return (
+    <Dialog open={x != null} onClose={onClose}
+      title={x ? (x.kind === "between" ? `Empty run · before ${x.trips[1]}` : `Empty run · sheet of ${x.tripCode}`) : "Empty run"} className="max-w-lg">
+      {x && (
+        <div className="flex flex-col gap-4 text-sm text-text-secondary">
+          {x.kind === "between" ? (
+            <p className="text-xs">
+              {x.truckId} {x.registrationNumber && `· ${x.registrationNumber}`} · {fmtDate(x.tripDate)}. After {x.trips[0]} ended at{" "}
+              {x.from || "its drop"}, the truck ran empty to {x.to || "the next pickup"} for {x.trips[1]}. No trip sheet holds these km:
+              they are the gap between the two sheets&apos; odometer readings.
+            </p>
+          ) : (
+            <p className="text-xs">
+              {x.truckId} {x.registrationNumber && `· ${x.registrationNumber}`} · {fmtDate(x.tripDate)}. Each trip is charged only its own km;
+              what its trip sheet ran beyond that is this empty run.
+            </p>
+          )}
+          <div className="rounded-xl border border-separator-border p-3">
+            <p className="mb-1 text-caption-1-semibold text-text-tertiary">The km</p>
+            {x.kind === "between" ? (
+              <>
+                {row(`${x.trips[1]}'s Start KM − ${x.trips[0]}'s End KM`, `${k(x.km)} km`, true)}
+              </>
+            ) : (
+              <>
+                {row("Km on the trip sheet", `${k(x.sheetKm)} km`)}
+                {row(`− The trips' km (${x.trips.join(" + ")}, their Approx KM)`, `${k(x.loadedKm)} km`)}
+                {row("= Empty km", `${k(x.km)} km`, true)}
+              </>
+            )}
+          </div>
+          {x.kind === "sheet" && x.legs.length > 0 && (
+            <div className="rounded-xl border border-separator-border p-3">
+              <p className="mb-1 text-caption-1-semibold text-text-tertiary">Where it was run</p>
+              {x.legs.map((l, i) => (
+                <div key={i}>
+                  {row(<>{l.from || "?"} → {l.to || "back to base / not explained"}{l.before ? <span className="text-text-tertiary"> (before {l.before}, Assign Trip)</span> : null}</>,
+                    `${k(l.km)} km`)}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="rounded-xl border border-separator-border p-3">
+            <p className="mb-1 text-caption-1-semibold text-text-tertiary">The cost ({mode} mode)</p>
+            {row("Hire and trip expenses", fmtFull(0))}
+            {row(`Diesel: ${k(x.km)} km × ${rate(x.diesel)} per km`, x.diesel != null ? fmtFull(x.diesel) : "—")}
+            {row(`EMI, AdBlue, tyres, maintenance, documents: ${k(x.km)} km × ${rate(x.truckExpenses)} per km`,
+              x.truckExpenses != null ? fmtFull(x.truckExpenses) : "—")}
+            {row("= Cost of this empty run", x.finalProfit != null ? fmtFull(-x.finalProfit) : "—", true)}
+          </div>
+          {x.excludedFromTotals && <p className="text-xs text-warning-text">Its trip is under audit review, so it&apos;s left out of the totals.</p>}
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
 // ── Trip Profitability tab ─────────────────────────────────────────────────────
 function TripProfitabilityTab({
   trips,
   totals,
+  empties,
   mode,
   warnings,
 }: {
   trips: EnrichedTrip[];
   totals: PlComputed["tripTotals"];
+  empties: PlEmptyRun[];
   mode: Mode;
   warnings: ReactNode;
 }) {
@@ -578,6 +751,16 @@ function TripProfitabilityTab({
   const [profitFilter, setProfitFilter] = useState<"all" | "profitable" | "non-profitable" | "unjudged">("all");
   // Row clicked → Trip Breakdown window explaining that trip's numbers.
   const [breakdownTripId, setBreakdownTripId] = useState<number | null>(null);
+  // "Include empty runs": each empty run as a row of the table (remembered here).
+  const [includeEmpty, setIncludeEmpty] = useState(false);
+  useEffect(() => {
+    setIncludeEmpty(readIncludeEmpty());
+  }, []);
+  function setInclude(v: boolean) {
+    setIncludeEmpty(v);
+    try { localStorage.setItem(INCLUDE_EMPTY_KEY, v ? "1" : "0"); } catch { /* no storage */ }
+  }
+  const [emptyOpen, setEmptyOpen] = useState<PlEmptyRun | null>(null);
 
   function toggleSort(col: TripSortKey) {
     if (sortKey === col) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -599,12 +782,42 @@ function TripProfitabilityTab({
       sortKey === "hire" ? t.hireAmount : sortKey === "expense" ? t.totalExpense : sortKey === "pl" ? t.money.tripProfit
         : sortKey === "gross" ? t.money.gross : sortKey === "final" ? t.money.finalProfit : null;
     return [...base].sort((a, b) => {
-      if (sortKey === "date") return sortDir === "asc" ? a.tripDate.localeCompare(b.tripDate) : b.tripDate.localeCompare(a.tripDate);
+      if (sortKey === "date") {
+        const d = a.tripDate.localeCompare(b.tripDate) || (a.tripId ?? 0) - (b.tripId ?? 0);
+        return sortDir === "asc" ? d : -d;
+      }
       const x = nums(a), y = nums(b);
       if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
       return sortDir === "asc" ? x - y : y - x;
     });
   }, [trips, sortKey, sortDir, profitFilter]);
+
+  // With "Include empty runs": by date each sits right under its trip (or the
+  // journey's last Return Trip); by an amount it sorts in among the trips.
+  // Not on a profit filter: those cards count trips only.
+  const showEmpty = includeEmpty && profitFilter === "all" && totals.empty.km > 0;
+  type Row = { kind: "trip"; t: EnrichedTrip } | { kind: "empty"; x: EmptyPiece };
+  const rows = useMemo<Row[]>(() => {
+    const base: Row[] = sorted.map((t) => ({ kind: "trip", t }));
+    if (!showEmpty) return base;
+    if (sortKey === "date") return placeEmpties(sorted, empties, sortDir);
+    const ex = empties.filter((x) => x.km > 0).flatMap(splitEmpty);
+    const val = (r: Row): number | null => {
+      if (r.kind === "trip") {
+        const t = r.t;
+        return sortKey === "hire" ? t.hireAmount : sortKey === "expense" ? t.totalExpense : sortKey === "pl" ? t.money.tripProfit
+          : sortKey === "gross" ? t.money.gross : sortKey === "final" ? t.money.finalProfit : null;
+      }
+      const x = r.x;
+      return sortKey === "hire" || sortKey === "expense" || sortKey === "pl" ? 0
+        : sortKey === "gross" ? (x.diesel != null ? -x.diesel : null) : sortKey === "final" ? x.finalProfit : null;
+    };
+    return [...base, ...ex.map((x): Row => ({ kind: "empty", x }))].sort((a, b) => {
+      const x = val(a), y = val(b);
+      if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
+      return sortDir === "asc" ? x - y : y - x;
+    });
+  }, [sorted, empties, showEmpty, sortKey, sortDir]);
 
   // ── Summary (from the server) ─────────────────────────────────────────────
   // A trip an Auditor has flagged for rechecking still appears in the table
@@ -645,10 +858,17 @@ function TripProfitabilityTab({
             : `No mileage cost set (${mode})`}
           icon={totals.gross >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />}
           color={!totals.grossTrips ? "slate" : (totals.gross >= 0 ? "emerald" : "red")} />
-        <StatCard label="Final Profit" value={totals.final != null ? fmt(totals.final) : "—"} exact={totals.final}
-          sub={totals.final != null ? `After truck expenses · ${totals.finalTrips} of ${totals.counted} trips` : `No cost-per-km set (${mode})`}
-          icon={(totals.final ?? 0) >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />}
-          color={totals.final == null ? "slate" : (totals.final >= 0 ? "emerald" : "red")} />
+        {(() => {
+          const fin = totals.empty.km > 0 ? totals.finalAfterEmpty : totals.final;
+          return (
+            <StatCard label="Final Profit" value={fin != null ? fmt(fin) : "—"} exact={fin}
+              sub={fin == null ? `No cost-per-km set (${mode})`
+                : totals.empty.km > 0 ? `Trips ${fmt(totals.final ?? 0)} − empty running ${fmt(totals.empty.cost)}`
+                : `After truck expenses · ${totals.finalTrips} of ${totals.counted} trips`}
+              icon={(fin ?? 0) >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />}
+              color={fin == null ? "slate" : (fin >= 0 ? "emerald" : "red")} />
+          );
+        })()}
       </div>
 
       {/* Trips that can't be judged: say so, and let them be listed. */}
@@ -659,6 +879,8 @@ function TripProfitabilityTab({
             className="font-semibold text-accent-text underline-offset-2 hover:underline">Show them</button>
         </p>
       )}
+
+      <EmptyRunningBar totals={totals} include={includeEmpty} onInclude={setInclude} />
 
       {warnings}
 
@@ -721,8 +943,9 @@ function TripProfitabilityTab({
                   <SortTh label="Final Profit"   col="final"   current={sortKey} dir={sortDir} onSort={toggleSort} hint="Gross Profit − Truck Expenses: the trip after all costs. A trip with no km or no diesel rate can't be judged." />
                 </tr>
               </thead>
-              <PagedTbody className="divide-y divide-separator-border" items={sorted}>
-                {(t, i) => (
+              <PagedTbody className="divide-y divide-separator-border" items={rows}>
+                {(row, i) => row.kind === "empty" ? <EmptyRunRow key={`e-${row.x.kind}-${row.x.tripId}-${row.x.trips.join("-")}-${row.x.legs.map((l) => l.before ?? "rest").join("-")}`}
+                  x={row.x} onOpen={(x) => setEmptyOpen((x as EmptyPiece).whole ?? x)} /> : ((t: EnrichedTrip) => (
                   <tr
                     key={i}
                     onClick={() => t.tripId != null && setBreakdownTripId(t.tripId)}
@@ -768,7 +991,24 @@ function TripProfitabilityTab({
                         <span className="text-xs text-text-tertiary">—</span>
                       )}
                       {t.totalKm > 0 && (
-                        <p className="text-[11px] text-text-tertiary">{t.totalKm.toLocaleString("en-IN")} km</p>
+                        <p className="text-[11px] text-text-tertiary"
+                          title={t.kmSource === "approx" ? `The trip's Approx KM. Its sheet ran ${t.sheetKm.toLocaleString("en-IN")} km; the rest is Empty running.`
+                            : t.kmSource === "route" ? `No Approx KM on the trip: its customer route's Approx Distance. Its sheet ran ${t.sheetKm.toLocaleString("en-IN")} km.`
+                            : "No Approx KM on the trip or its route: the trip sheet's km."}>
+                          {t.totalKm.toLocaleString("en-IN")} km
+                          {t.kmSource !== "approx" && (
+                            <span className={cn("ml-1 rounded-full px-1.5 py-px text-[9px] font-semibold",
+                              t.kmSource === "sheet" ? "bg-warning-surface-strong text-warning-text" : "bg-fill-2 text-text-secondary")}>
+                              {t.kmSource === "sheet" ? "sheet km" : "route km"}
+                            </span>
+                          )}
+                          {t.kmIgnored && (
+                            <span className="ml-1 rounded-full bg-danger-surface px-1.5 py-px text-[9px] font-semibold text-danger-text"
+                              title={`Its ${t.kmIgnored.what} (${t.kmIgnored.km.toLocaleString("en-IN")} km) can't be right: ${t.kmIgnored.why}. It is charged ${t.kmSource === "route" ? "its route's" : "its sheet's"} km instead. Fix the ${t.kmIgnored.what} on the booking.`}>
+                              {t.kmIgnored.what} ignored
+                            </span>
+                          )}
+                        </p>
                       )}
                     </td>
                     <td className={cn("px-4 py-3 text-right text-body-semibold", t.excludedFromTotals ? "text-text-tertiary" : "text-accent-text")}><Amount v={t.hireAmount} /></td>
@@ -814,34 +1054,56 @@ function TripProfitabilityTab({
                       )}
                     </td>
                   </tr>
-                )}
+                ))(row.t)}
               </PagedTbody>
               <tfoot>
                 <tr className="border-t-2 border-separator-border bg-fill-1">
                   <td colSpan={6} className="px-4 py-3 text-caption-1-semibold text-text-secondary">
-                    Total ({totals.counted} of {totals.trips} trips)
+                    Total ({totals.counted} of {totals.trips} trips{showEmpty ? ` + ${totals.empty.runs} empty run${totals.empty.runs === 1 ? "" : "s"}` : ""})
                   </td>
                   <td className="px-4 py-3 text-right text-body-semibold text-accent-text"><Amount v={totals.hire} /></td>
                   <td className="px-4 py-3 text-right text-caption-1-semibold text-text-primary"><Amount v={totals.tripExpenses} /></td>
                   <td className="px-4 py-3 text-right"><PlBadge value={totals.tripProfit} /></td>
                   <td className="px-4 py-3 text-right text-caption-1-semibold text-text-primary">
-                    {totals.grossTrips ? <Amount v={totals.diesel} /> : <span className="text-text-tertiary">—</span>}
+                    {totals.grossTrips ? <Amount v={totals.diesel + (showEmpty ? totals.empty.diesel : 0)} /> : <span className="text-text-tertiary">—</span>}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    {totals.grossTrips ? <PlBadge value={totals.gross} /> : <span className="text-text-tertiary text-xs">—</span>}
+                    {totals.grossTrips ? <PlBadge value={totals.gross - (showEmpty ? totals.empty.diesel : 0)} /> : <span className="text-text-tertiary text-xs">—</span>}
                   </td>
                   <td className="px-4 py-3 text-right text-caption-1-semibold text-text-primary">
-                    {totals.truckExpenses > 0 ? <Amount v={totals.truckExpenses} /> : <span className="text-text-tertiary">—</span>}
+                    {totals.truckExpenses > 0 ? <Amount v={totals.truckExpenses + (showEmpty ? totals.empty.truckExpenses : 0)} /> : <span className="text-text-tertiary">—</span>}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    {totals.final != null ? <PlBadge value={totals.final} /> : <span className="text-text-tertiary text-xs">—</span>}
+                    {(showEmpty ? totals.finalAfterEmpty : totals.final) != null
+                      ? <PlBadge value={(showEmpty ? totals.finalAfterEmpty : totals.final)!} /> : <span className="text-text-tertiary text-xs">—</span>}
                   </td>
                 </tr>
+                {totals.empty.km > 0 && !showEmpty && (
+                  <>
+                    <tr className="bg-fill-1">
+                      <td colSpan={6} className="px-4 py-2 text-caption-1-semibold text-text-secondary">
+                        − Empty running ({totals.empty.km.toLocaleString("en-IN")} km on {totals.empty.runs} sheet{totals.empty.runs === 1 ? "" : "s"})
+                      </td>
+                      <td colSpan={3} />
+                      <td className="px-4 py-2 text-right text-caption-1-semibold text-text-primary"><Amount v={totals.empty.diesel} /></td>
+                      <td />
+                      <td className="px-4 py-2 text-right text-caption-1-semibold text-text-primary"><Amount v={totals.empty.truckExpenses} /></td>
+                      <td className="px-4 py-2 text-right"><PlBadge value={-totals.empty.cost} /></td>
+                    </tr>
+                    <tr className="border-t border-separator-border bg-fill-1">
+                      <td colSpan={12} className="px-4 py-3 text-caption-1-semibold text-text-primary">= Final Profit after empty running</td>
+                      <td className="px-4 py-3 text-right">
+                        {totals.finalAfterEmpty != null ? <PlBadge value={totals.finalAfterEmpty} /> : <span className="text-text-tertiary text-xs">—</span>}
+                      </td>
+                    </tr>
+                  </>
+                )}
               </tfoot>
             </table>
           </div>
         )}
       </div>
+      <EmptyRunDialog x={emptyOpen} mode={mode} onClose={() => setEmptyOpen(null)} />
       <TripBreakdownDialog
         open={breakdownTripId != null}
         onClose={() => setBreakdownTripId(null)}
@@ -917,6 +1179,16 @@ function TripsReconcile({ money, entry, mode }: { money: TruckMoney; entry: Truc
       ? `No trips in this period — the EMI (${fmt(rc.emiActual)}) is still paid.`
       : `The real instalments for this period: ${fmt(rc.emiActual)} (paid even on days the truck doesn't run). Its trips carry ${fmt(rc.emiOnTrips)} at a steady EMI per km.`,
   });
+  if (Math.abs(rc.emptyRunning) >= 0.01) lines.push({
+    label: "Empty running",
+    value: rc.emptyRunning,
+    detail: `${rc.emptyKm.toLocaleString("en-IN")} km its trip sheets ran beyond the trips' own km (back to base, to the next pickup), at the same rates per km.`,
+  });
+  if (Math.abs(rc.betweenSheets) >= 0.01) lines.push({
+    label: "Km between sheets",
+    value: rc.betweenSheets,
+    detail: `${rc.betweenKm.toLocaleString("en-IN")} km the odometer ran between one trip sheet's End KM and the next one's Start KM - on no sheet; Trip Profitability shows them as Empty run rows ("Between sheets") - at the same rates per km.`,
+  });
   if (Math.abs(rc.maintenance) >= 0.01) lines.push({
     label: "Maintenance: real bills vs normal",
     value: rc.maintenance,
@@ -988,6 +1260,10 @@ function WhyTabsDiffer({ why, truckNet }: { why: NonNullable<PlComputed["truckTo
   if (Math.abs(gap) < 1) return null;
   const signed = (v: number) => `${v < 0 ? "−" : "+"}${fmt(Math.abs(v))}`;
   const lines = [
+    { label: "Empty running", value: why.emptyRunning,
+      detail: "The km the trip sheets ran beyond the trips' own km (back to base, to the next pickup). Trips are judged on their own km; this is its own line." },
+    { label: "Km between sheets", value: why.betweenSheets ?? 0,
+      detail: "The km the trucks ran between one trip sheet and the next (on no sheet). Trip Profitability shows them as Empty run rows (\"Between sheets\"), not in the trips' own profit." },
     { label: "EMI not covered by trips", value: why.emi,
       detail: `EMI for days trucks stood idle or ran less than normal${why.idleTrucks ? ` (${why.idleTrucks} truck${why.idleTrucks === 1 ? "" : "s"} had no trips)` : ""}.` },
     { label: "Repairs above (or below) normal", value: why.maintenance,
@@ -1034,6 +1310,65 @@ function WhyTabsDiffer({ why, truckNet }: { why: NonNullable<PlComputed["truckTo
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Truck panel: where its km went (loaded / empty running / between sheets) and
+ *  the diesel it bought against the diesel estimate. */
+function TruckKmAndFuel({ entry, money }: { entry: TruckPLEntry; money: TruckMoney }) {
+  const k = money.kmParts;
+  const f = money.fuelCheck;
+  if (!k || k.total <= 0) return null;
+  const km = (v: number) => `${v.toLocaleString("en-IN")} km`;
+  const pct = (v: number) => (k.total > 0 ? ` (${((v / k.total) * 100).toFixed(0)}%)` : "");
+  const gapCost = (money.gaps ?? []).reduce((a, g) => a + (g.cost ?? 0), 0);
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="rounded-xl border border-separator-border bg-background-primary-default p-3 text-xs">
+        <p className="mb-1.5 text-caption-1-semibold text-text-tertiary">Where its {km(k.total)} went</p>
+        <div className="flex justify-between gap-3"><span className="text-text-primary">Loaded (its trips&apos; own km)</span><span className="font-semibold tabular-nums">{km(k.loaded)}{pct(k.loaded)}</span></div>
+        <div className="flex justify-between gap-3"><span className="text-text-primary">Empty running (on its sheets)</span><span className="font-semibold tabular-nums">{km(k.empty)}{pct(k.empty)}</span></div>
+        <div className="flex justify-between gap-3"><span className="text-text-primary">Between sheets (on no sheet)</span><span className="font-semibold tabular-nums">{km(k.between)}{pct(k.between)}</span></div>
+        {k.emptyPct != null && (
+          <p className={cn("mt-1.5 text-[11px]", k.emptyPct > 30 ? "text-warning-text" : "text-text-tertiary")}>
+            Ran without a load {k.emptyPct}% of its km.
+          </p>
+        )}
+        {(money.gaps ?? []).length > 0 && (
+          <details className="mt-1.5 text-[11px] text-text-secondary">
+            <summary className="cursor-pointer text-text-tertiary">
+              {money.gaps.length} gap{money.gaps.length === 1 ? "" : "s"} between sheets · {fmt(gapCost)}
+            </summary>
+            <ul className="mt-1 space-y-0.5">
+              {money.gaps.map((g) => (
+                <li key={g.tripId}>
+                  {g.fromTrip} ended at {g.fromEndKm.toLocaleString("en-IN")} → {g.toTrip} started at {g.toStartKm.toLocaleString("en-IN")}: <b>{km(g.km)}</b>{g.cost != null ? ` · ${fmt(g.cost)}` : ""}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+      <div className="rounded-xl border border-separator-border bg-background-primary-default p-3 text-xs">
+        <p className="mb-1.5 text-caption-1-semibold text-text-tertiary">Diesel: estimate vs fuel bought</p>
+        <div className="flex justify-between gap-3"><span className="text-text-primary">Estimate (km × diesel per km)</span><span className="font-semibold tabular-nums">{f?.estimated != null ? fmt(f.estimated) : "—"}</span></div>
+        <div className="flex justify-between gap-3">
+          <span className="text-text-primary">Fuel bought ({f?.fills ?? 0} fill{f?.fills === 1 ? "" : "s"}{f && f.litres > 0 ? `, ${f.litres.toLocaleString("en-IN")} L` : ""})</span>
+          <span className="font-semibold tabular-nums">{f && f.bought > 0 ? fmt(f.bought) : "—"}</span>
+        </div>
+        {f?.diffPct != null ? (
+          <p className={cn("mt-1.5 flex items-start gap-1 text-[11px]", f.off ? "text-warning-text" : "text-text-tertiary")}>
+            {f.off && <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />}
+            Bought {Math.abs(f.diffPct)}% {f.diffPct >= 0 ? "more" : "less"} than the estimate
+            {f.off ? " - check its fuel entries, mileage or km." : ". Fills don't line up with trips exactly, so small differences are normal."}
+          </p>
+        ) : (
+          <p className="mt-1.5 text-[11px] text-text-tertiary">
+            {f && f.bought > 0 ? "No diesel estimate to compare with." : `No fuel bought in this period for ${entry.registrationNumber || entry.truckId} (Fuel History).`}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
@@ -1087,6 +1422,8 @@ function TruckDetailPanel({ entry, money, mode }: { entry: TruckPLEntry; money: 
           </p>
         )}
       </div>
+
+      <TruckKmAndFuel entry={entry} money={money} />
 
       {/* Waterfall */}
       <div>
@@ -1431,7 +1768,14 @@ function TruckProfitabilityTab({
                         )}
                       </td>
                       <td className="px-4 py-3 text-right text-xs text-text-secondary tabular-nums">
-                        {entry.totalKm > 0 ? entry.totalKm.toLocaleString("en-IN") : <span className="text-text-tertiary">—</span>}
+                        {entry.totalKm > 0 ? (
+                          <span title={entry.gapKm > 0
+                            ? `${entry.sheetKm.toLocaleString("en-IN")} km on its trip sheets + ${entry.gapKm.toLocaleString("en-IN")} km between them (on no sheet)`
+                            : "The km on its trip sheets"}>
+                            {entry.totalKm.toLocaleString("en-IN")}
+                            {entry.gapKm > 0 && <span className="block text-[10px] text-text-tertiary">incl. {entry.gapKm.toLocaleString("en-IN")} between sheets</span>}
+                          </span>
+                        ) : <span className="text-text-tertiary">—</span>}
                       </td>
                       <td className="px-4 py-3 text-right font-semibold text-accent-text"><Amount v={entry.totalHireAmount} /></td>
                       <td className="px-4 py-3 text-right text-xs text-text-secondary"><Amount v={entry.tripExpenses} /></td>
@@ -1780,7 +2124,7 @@ export default function PLSummaryPage() {
           )}
 
           {tab === "trips"  && (
-            <TripProfitabilityTab trips={computed.trips} totals={computed.tripTotals} mode={mode}
+            <TripProfitabilityTab trips={computed.trips} totals={withEmpty(computed.tripTotals)} empties={computed.empties ?? []} mode={mode}
               warnings={<PeriodWarnings startDate={startDate} endDate={endDate} firstTripDate={firstTripDate} health={computed.dataHealth} mode={mode} />} />
           )}
           {tab === "trucks" && (

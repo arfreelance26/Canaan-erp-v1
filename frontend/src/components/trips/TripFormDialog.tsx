@@ -1,8 +1,7 @@
 "use client";
 
-import { RiCloseLine as X, RiInformationLine as Info, RiStarLine as Sparkles, RiMapPin2Line as MapPin, RiTruckLine as TruckIcon, RiUserLine as User, RiCheckLine as Check, RiCheckboxCircleLine as CheckCircle2, RiAlertLine as AlertTriangle, RiBuilding2Line as Building2, RiStore2Line as Warehouse, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiAddLine as Plus, RiLoader4Line as Loader2 } from "@remixicon/react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { createPortal } from "react-dom";
+import { RiLoader4Line as Loader2, RiCloseLine as X, RiInformationLine as Info, RiStarLine as Sparkles, RiMapPin2Line as MapPin, RiTruckLine as TruckIcon, RiUserLine as User, RiCheckLine as Check, RiCheckboxCircleLine as CheckCircle2, RiAlertLine as AlertTriangle, RiBuilding2Line as Building2, RiStore2Line as Warehouse } from "@remixicon/react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { Dialog } from "@/components/ui/Dialog";
 import { CustomerInsightsPanel } from "./CustomerInsightsPanel";
@@ -30,15 +29,20 @@ import type { CustomerDestination } from "@/types/customer-destination";
 import type { CustomerPricing } from "@/types/customer-pricing";
 import type { FinalCustomerPricing } from "@/types/final-customer-pricing";
 import type { Branch } from "@/types/branch";
-import { branchesApi, customersApi, defaultBattaApi, tripsApi, trucksApi, cfsYardApi, deletionApprovalsApi, type DefaultBattaRate } from "@/lib/api";
+import { branchesApi, customersApi, defaultBattaApi, tripsApi, trucksApi, cfsYardApi, type DefaultBattaRate, type ReturnOption } from "@/lib/api";
 import type { CfsYardEntry } from "@/types/cfs-yard";
-import { confirmAction, showError, showSuccess } from "@/lib/feedback";
+import { confirm, confirmAction, notify, showError, showSuccess } from "@/lib/feedback";
+import { confirmJourneyBreak } from "@/lib/journey";
 import { todayIst } from "@/lib/format-date";
 import { useFormDraft, clearFormDraft } from "@/hooks/useFormDraft";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { onRevalidated } from "@/lib/api-cache";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { cn } from "@/lib/utils";
+import { approxKmNote, emptyKmNote } from "@/lib/approx-km";
+import { STATE_OPTIONS } from "@/lib/states";
+import { PlaceSearchInput } from "./PlaceSearchInput";
+import type { ListPlace } from "@/lib/api";
 import dynamic from "next/dynamic";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
@@ -65,105 +69,11 @@ const COMPENSATION_TYPE_OPTIONS = ["Normal", "DEFAULT", "CUSTOM"] as const;
 // magnitude, so anything past it is far more likely a typo than a real trip.
 const IMPLAUSIBLE_APPROX_KM = 4000;
 
-// Non-admins can't delete a CFS/Yard entry directly — the backend's
-// DELETE /cfs-yard/{id} is Admin-only (deletion_approvals.py's generic
-// approve/reject flow owns everything else). This files that request, same
-// pattern as MaintenanceRecordHistoryDialog's DeletionReasonDialog.
-function CfsYardDeletionReasonDialog({
-  entry, onClose, onSubmit,
-}: {
-  entry: CfsYardEntry;
-  onClose: () => void;
-  onSubmit: (reason: string) => Promise<void>;
-}) {
-  const [reason, setReason] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+// "View All CFS" / "View All Yard" — pick a CFS or yard as the origin or
+// destination. Pick-only: adding, renaming and deleting live on Our Facilities
+// (resources/facilities), Admin / Commercial Managers, with approvals.
+const FACILITY_ROLES = ["Admin", "Commercial Manager", "Assistant Commercial Manager"];
 
-  useEffect(() => { textareaRef.current?.focus(); }, []);
-
-  async function handleSubmit() {
-    if (!reason.trim()) return;
-    setSubmitting(true);
-    try {
-      await onSubmit(reason.trim());
-      onClose();
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : "Failed to submit deletion request. Please try again.");
-      setSubmitting(false);
-    }
-  }
-
-  return createPortal(
-    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-scrim/60 p-4">
-      <div className="w-full max-w-md rounded-2xl bg-background-primary-default shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-separator-border bg-warning-surface px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-warning-solid text-on-solid">
-              <AlertTriangle className="h-4 w-4" />
-            </div>
-            <div>
-              <p className="text-body-semibold text-text-primary">Request Deletion</p>
-              <p className="text-[11px] text-text-secondary">Admin approval required</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-separator-border p-1.5 text-text-tertiary hover:bg-fill-3 hover:text-text-secondary transition-colors"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="bg-fill-1 border-b border-separator-border px-5 py-3">
-          <p className="text-caption-2-semibold text-text-tertiary mb-1.5">Entry to delete</p>
-          <p className="text-xs text-text-primary">{entry.kind} — {entry.name}</p>
-        </div>
-
-        <div className="px-5 py-5 flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-body-semibold text-text-primary">
-              Reason for deletion <span className="text-danger-text">*</span>
-            </label>
-            <textarea
-              ref={textareaRef}
-              rows={3}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Explain why this entry needs to be deleted…"
-              className="w-full resize-none rounded-xl border border-separator-border bg-fill-1 px-4 py-3 text-sm text-text-primary outline-none transition focus:border-warning-border-strong focus:bg-background-primary-default focus:ring-2 focus:ring-warning-border placeholder-text-placeholder"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-separator-border px-4 py-2 text-body-semibold text-text-secondary hover:bg-fill-2 transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSubmit}
-              disabled={!reason.trim() || submitting}
-              className="rounded-lg bg-warning-solid px-5 py-2 text-body-semibold text-on-solid hover:bg-warning-solid-hover disabled:opacity-50 transition-colors"
-            >
-              {submitting ? "Submitting…" : "Submit Request"}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>,
-    document.body
-  );
-}
-
-// "View All CFS" / "View All Yard" — a self-managed reference directory of
-// known CFS depots / yards in the Tuticorin port area (see routers/cfs_yard.py),
-// Admin-editable here, so whoever's typing the From/To route always has the
-// current list instead of a hardcoded one that drifts out of date.
 function CfsYardListDialog({
   open, onClose, title, icon: Icon, kind, onSetOrigin, onSetDestination,
 }: {
@@ -172,226 +82,92 @@ function CfsYardListDialog({
   title: string;
   icon: typeof Building2;
   kind: CfsYardEntry["kind"];
-  onSetOrigin: (name: string) => void;
-  onSetDestination: (name: string) => void;
+  onSetOrigin: (entry: CfsYardEntry) => void;
+  onSetDestination: (entry: CfsYardEntry) => void;
 }) {
   const [entries, setEntries] = useState<CfsYardEntry[]>([]);
   const [loading, setLoading] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editValue, setEditValue] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [reasonEntry, setReasonEntry] = useState<CfsYardEntry | null>(null);
-  const noun = kind === "CFS" ? "CFS" : "Yard";
+  const [search, setSearch] = useState("");
+  const noun = kind === "CFS" ? "CFS" : "yards";
   const { user } = useAuth();
-  const isAdmin = user?.softwareDesignation === "Admin";
-
-  const refresh = useCallback(() => {
-    setLoading(true);
-    cfsYardApi.list(kind).then(setEntries).catch(() => {}).finally(() => setLoading(false));
-  }, [kind]);
+  const canManage = FACILITY_ROLES.includes(user?.softwareDesignation ?? "");
 
   useEffect(() => {
-    if (open) refresh();
-    else { setEditingId(null); setAdding(false); setNewName(""); }
-  }, [open, refresh]);
+    if (!open) { setSearch(""); return; }
+    setLoading(true);
+    cfsYardApi.list(kind).then(setEntries).catch(() => {}).finally(() => setLoading(false));
+  }, [open, kind]);
 
-  async function handleAdd() {
-    const name = newName.trim();
-    if (!name || saving) return;
-    setSaving(true);
-    try {
-      await cfsYardApi.create(kind, name);
-      setNewName("");
-      setAdding(false);
-      refresh();
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : `Could not add this ${noun}.`);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleSaveEdit(entry: CfsYardEntry) {
-    const name = editValue.trim();
-    if (!name || saving) return;
-    setSaving(true);
-    try {
-      await cfsYardApi.update(entry.id, name, entry.version);
-      setEditingId(null);
-      refresh();
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : `Could not update this ${noun}.`);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleDelete(entry: CfsYardEntry) {
-    const confirmed = await confirmAction(`Delete "${entry.name}"?`, "This can't be undone.");
-    if (!confirmed) return;
-    try {
-      await cfsYardApi.delete(entry.id);
-      refresh();
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : `Could not delete this ${noun}.`);
-    }
-  }
-
-  async function handleRequestDeletion(entry: CfsYardEntry, reason: string) {
-    await deletionApprovalsApi.create({
-      resourceType: "CfsYardEntry",
-      resourceId: Number(entry.id),
-      resourceName: `${entry.kind} — ${entry.name}`,
-      reason,
-    });
-    showSuccess("Deletion request submitted. Awaiting admin approval.");
-  }
+  const q = search.trim().toLowerCase();
+  const shown = q ? entries.filter((e) => `${e.name} ${e.address ?? ""}`.toLowerCase().includes(q)) : entries;
 
   return (
-    <>
     <Dialog open={open} onClose={onClose} title={title}>
+      {entries.length > 6 && (
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={`Search ${noun}…`}
+          aria-label={`Search ${noun}`}
+          className="mb-2 w-full rounded-lg border border-border-button-default px-3 py-2 text-sm"
+        />
+      )}
       <div className="flex max-h-[55vh] flex-col gap-2 overflow-y-auto py-1 pr-1">
         {loading ? (
           <p className="py-6 text-center text-sm text-text-tertiary">Loading…</p>
-        ) : entries.length === 0 ? (
-          <p className="py-6 text-center text-sm text-text-tertiary">Nothing here yet — add one below.</p>
+        ) : shown.length === 0 ? (
+          <p className="py-6 text-center text-sm text-text-tertiary">{entries.length === 0 ? `No ${noun} yet.` : "Nothing matches this search."}</p>
         ) : (
-          entries.map((entry, i) => {
-            const isEditing = editingId === entry.id;
-            return (
-              <div
-                key={entry.id}
-                className="flex flex-col gap-2.5 rounded-xl border border-separator-border bg-fill-1 px-4 py-3"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-background-primary-default text-caption-1-semibold text-text-secondary shadow-sm ring-1 ring-separator-border">
-                    {i + 1}
+          shown.map((entry, i) => (
+            <div key={entry.id} className="flex flex-col gap-2.5 rounded-xl border border-separator-border bg-fill-1 px-4 py-3">
+              <div className="flex items-center gap-3">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-background-primary-default text-caption-1-semibold text-text-secondary shadow-sm ring-1 ring-separator-border">
+                  {i + 1}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-body-medium text-text-primary">{entry.name}</span>
+                  {entry.address && <span className="block truncate text-caption-1-regular text-text-tertiary" title={entry.address}>{entry.address}</span>}
+                </span>
+                {entry.lat != null && entry.lon != null ? (
+                  <span title="Pinned on Our Facilities: the km is worked out automatically" className="flex shrink-0 items-center gap-1 rounded-full bg-success-surface px-2 py-0.5 text-caption-2-semibold text-success-text">
+                    <MapPin className="h-3 w-3" /> Pinned
                   </span>
-                  {isEditing ? (
-                    <input
-                      autoFocus
-                      value={editValue}
-                      onChange={(e) => setEditValue(e.target.value)}
-                      className="min-w-0 flex-1 rounded-lg border border-border-button-default px-2 py-1 text-sm"
-                    />
-                  ) : (
-                    <span className="min-w-0 flex-1 truncate text-body-medium text-text-primary">{entry.name}</span>
-                  )}
-                  {!isEditing && <Icon className="h-4 w-4 shrink-0 text-text-tertiary" />}
-                  {isEditing ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleSaveEdit(entry)}
-                        disabled={saving}
-                        className="shrink-0 rounded-lg bg-accent-solid px-2.5 py-1 text-caption-1-medium text-on-solid hover:bg-accent-solid-hover disabled:opacity-50"
-                      >
-                        {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Save"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingId(null)}
-                        disabled={saving}
-                        className="shrink-0 rounded-lg border border-separator-border px-2.5 py-1 text-caption-1-medium text-text-secondary hover:bg-fill-3"
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        title="Edit"
-                        onClick={() => { setEditingId(entry.id); setEditValue(entry.name); }}
-                        className="shrink-0 rounded-lg border border-separator-border bg-background-primary-default p-1.5 text-text-secondary hover:bg-fill-3 hover:text-text-primary"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title={isAdmin ? "Delete" : "Request deletion"}
-                        onClick={() => (isAdmin ? handleDelete(entry) : setReasonEntry(entry))}
-                        className="shrink-0 rounded-lg border border-danger-border bg-background-primary-default p-1.5 text-danger-text hover:bg-danger-surface-strong"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </>
-                  )}
-                </div>
-                {!isEditing && (
-                  <div className="flex items-center gap-2 pl-10">
-                    <button
-                      type="button"
-                      onClick={() => onSetOrigin(entry.name)}
-                      className="flex items-center gap-1.5 rounded-lg border border-success-border bg-success-surface px-2.5 py-1 text-caption-1-medium text-success-text transition-colors hover:bg-success-surface-strong"
-                    >
-                      Set as Origin
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onSetDestination(entry.name)}
-                      className="flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-surface px-2.5 py-1 text-caption-1-medium text-accent-text transition-colors hover:bg-accent-surface-strong"
-                    >
-                      Set as Destination
-                    </button>
-                  </div>
+                ) : (
+                  <span title="No map pin on Our Facilities: type the km yourself" className="shrink-0 rounded-full bg-fill-2 px-2 py-0.5 text-caption-2-semibold text-text-tertiary">
+                    No pin
+                  </span>
                 )}
+                <Icon className="h-4 w-4 shrink-0 text-text-tertiary" />
               </div>
-            );
-          })
+              <div className="flex items-center gap-2 pl-10">
+                <button
+                  type="button"
+                  onClick={() => onSetOrigin(entry)}
+                  className="flex items-center gap-1.5 rounded-lg border border-success-border bg-success-surface px-2.5 py-1 text-caption-1-medium text-success-text transition-colors hover:bg-success-surface-strong"
+                >
+                  Set as Origin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetDestination(entry)}
+                  className="flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-surface px-2.5 py-1 text-caption-1-medium text-accent-text transition-colors hover:bg-accent-surface-strong"
+                >
+                  Set as Destination
+                </button>
+              </div>
+            </div>
+          ))
         )}
       </div>
-
-      <div className="mt-3 border-t border-separator-border pt-3">
-        {adding ? (
-          <div className="flex items-center gap-2">
-            <input
-              autoFocus
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder={`New ${noun} name`}
-              onKeyDown={(e) => { if (e.key === "Enter") handleAdd(); }}
-              className="min-w-0 flex-1 rounded-lg border border-border-button-default px-3 py-2 text-sm"
-            />
-            <button
-              type="button"
-              onClick={handleAdd}
-              disabled={saving || !newName.trim()}
-              className="shrink-0 rounded-lg bg-accent-solid px-3 py-2 text-body-medium text-on-solid hover:bg-accent-solid-hover disabled:opacity-50"
-            >
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add"}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setAdding(false); setNewName(""); }}
-              disabled={saving}
-              className="shrink-0 rounded-lg border border-separator-border px-3 py-2 text-body-medium text-text-secondary hover:bg-fill-3"
-            >
-              Cancel
-            </button>
-          </div>
+      <p className="mt-3 border-t border-separator-border pt-3 text-center text-caption-1-regular text-text-tertiary">
+        {canManage ? (
+          <>Missing one or spelt wrong? Add or edit CFS and yards on{" "}
+            <a href="/resources/facilities" target="_blank" rel="noopener" className="font-semibold text-accent-text underline-offset-2 hover:underline">Our Facilities</a>.</>
         ) : (
-          <button
-            type="button"
-            onClick={() => setAdding(true)}
-            className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border-button-default px-3 py-2 text-body-medium text-text-secondary transition-colors hover:border-border-button-hover hover:text-text-primary"
-          >
-            <Plus className="h-4 w-4" />
-            Add New {noun}
-          </button>
+          <>Missing one? Ask Admin or the Commercial Manager to add it on Our Facilities.</>
         )}
-      </div>
+      </p>
     </Dialog>
-    {reasonEntry && (
-      <CfsYardDeletionReasonDialog
-        entry={reasonEntry}
-        onClose={() => setReasonEntry(null)}
-        onSubmit={(reason) => handleRequestDeletion(reasonEntry, reason)}
-      />
-    )}
-    </>
   );
 }
 
@@ -469,6 +245,14 @@ const emptyForm: Omit<Trip, "id" | "tripId" | "status" | "vehicleId" | "assigned
   cargoWeight: "",
   origin: "",
   destination: "",
+  originState: "",
+  destinationState: "",
+  originLat: "",
+  originLon: "",
+  destinationLat: "",
+  destinationLon: "",
+  originTyped: null,
+  destinationTyped: null,
   shippingLine: "",
   vesselName: "",
   scheduledDate: "",
@@ -490,6 +274,14 @@ const emptyForm: Omit<Trip, "id" | "tripId" | "status" | "vehicleId" | "assigned
   transportCrossingAmount: "",
   transportCommissionAmount: "",
   approxKm: "",
+  approxKmSource: "",
+  approxKmBy: "",
+  returnOfTripId: null,
+  returnOfTripCode: "",
+  returnOfDestination: "",
+  emptyKmBefore: "",
+  emptyKmSource: "",
+  emptyKmBy: "",
   approxTripDistance: "",
   liftOnAmount: "",
   liftOnRemarks: "",
@@ -530,10 +322,19 @@ export function TripFormDialog({
   unassignedTrucks = [],
 }: TripFormDialogProps) {
   const [form, setForm] = useState(emptyForm);
+  const { user } = useAuth();
+  // Admin / CM / ACM may also update a route's km in Our Customers.
+  const canManage = FACILITY_ROLES.includes(user?.softwareDesignation ?? "");
   // The route the user clicked, by its CustomerDestination id. Route cards are
   // compared by this id, never by their origin/destination labels, because two
   // routes can share both labels and differ only by cargo, container or weight.
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  // Origin Location: the value the form filled in by itself (a route's origin, or
+  // TUTICORIN when Export is picked on an empty origin). A different origin was
+  // typed or picked from View All CFS / Yard — picking another route keeps it,
+  // and `originKept` shows a note with a button to use the route's origin instead.
+  const [autoOrigin, setAutoOrigin] = useState<string | null>(null);
+  const [originKept, setOriginKept] = useState<{ kept: string; routeOrigin: string } | null>(null);
   // What the route list is filtered by. Only the Cargo/Container dropdowns change
   // it, so picking a route (which fills those fields) never narrows the list.
   const [routeListFilter, setRouteListFilter] = useState<{ cargo: string; spec: string }>({ cargo: "", spec: "" });
@@ -560,6 +361,72 @@ export function TripFormDialog({
   const [pendingTripPayload, setPendingTripPayload] = useState<Trip | null>(null);
   // "View All CFS" / "View All Yard" — LOCAL / LOCAL CFS trips only, see CfsYardListDialog.
   const [cfsYardDialog, setCfsYardDialog] = useState<"cfs" | "yard" | null>(null);
+  // The CFS / yards picked as origin and destination there. When both are pinned
+  // on Our Facilities, Approximate KM is the road distance between the pins.
+  const [facilityEnds, setFacilityEnds] = useState<{ origin: CfsYardEntry | null; destination: CfsYardEntry | null }>({ origin: null, destination: null });
+  const [facilityKm, setFacilityKm] = useState<
+    { status: "loading" } | { status: "ok"; km: number; from: string; to: string; rough?: boolean; source: "route" | "recalculated" | "facility"; saved?: boolean } | { status: "note"; text: string } | null
+  >(null);
+  const autoKm = useRef<string | null>(null);   // the km this filled in last (only that gets replaced)
+
+  // Every CFS / yard (loaded once "Use Yard/CFS" is on), to recognise the ends of
+  // a trip reopened for editing, or a restored draft, whose ends weren't picked now.
+  const [facilities, setFacilities] = useState<CfsYardEntry[] | null>(null);
+  const wantFacilities = open && !!form.useYardCfs && facilities === null;
+  useEffect(() => { if (!open) setFacilities(null); }, [open]);   // fresh pins on each opening
+  useEffect(() => {
+    if (!wantFacilities) return;
+    cfsYardApi.listAll().then(setFacilities).catch(() => setFacilities([]));
+  }, [wantFacilities]);
+  const originFacility = useMemo(() => {
+    if (!form.useYardCfs || !form.origin) return null;
+    if (facilityEnds.origin?.name === form.origin) return facilityEnds.origin;
+    return facilities?.find((f) => f.name === form.origin) ?? null;
+  }, [form.useYardCfs, form.origin, facilityEnds.origin, facilities]);
+  const destinationFacility = useMemo(() => {
+    if (!form.useYardCfs || !form.destination) return null;
+    if (facilityEnds.destination?.name === form.destination) return facilityEnds.destination;
+    return facilities?.find((f) => f.name === form.destination) ?? null;
+  }, [form.useYardCfs, form.destination, facilityEnds.destination, facilities]);
+
+  useEffect(() => {
+    if (!form.useYardCfs) return;
+    const o = originFacility, d = destinationFacility;
+    if (!o && !d) {
+      setFacilityKm(null);
+      return;
+    }
+    if (!o || !d) {
+      // One end picked: say what's still needed (the km comes once both are in).
+      setFacilityKm({ status: "note", text: `Pick the ${o ? "destination" : "origin"} too to get the road km.` });
+      return;
+    }
+    if (o.id === d.id) {
+      setFacilityKm({ status: "note", text: "Origin and destination are the same place." });
+      return;
+    }
+    const unpinned = [o, d].filter((e) => e.lat == null || e.lon == null).map((e) => e.name);
+    if (unpinned.length) {
+      setFacilityKm({ status: "note", text: `No map pin for ${unpinned.join(" or ")} — type the km, or pin it on Our Facilities.` });
+      return;
+    }
+    let cancelled = false;
+    setFacilityKm({ status: "loading" });
+    cfsYardApi.distance(o.id, d.id)
+      .then((r) => {
+        if (cancelled) return;
+        const km = String(Math.round(r.km));
+        setFacilityKm({ status: "ok", km: r.km, from: r.from, to: r.to, source: "facility" });
+        // Fill it only when the box is empty or still holds what this filled in before.
+        setForm((prev) => {
+          if (prev.approxKm && prev.approxKm !== autoKm.current) return prev;
+          autoKm.current = km;
+          return { ...prev, approxKm: km, approxKmSource: "facility" };
+        });
+      })
+      .catch((e) => { if (!cancelled) setFacilityKm({ status: "note", text: e instanceof Error ? e.message : "Couldn't work out the km between these two." }); });
+    return () => { cancelled = true; };
+  }, [originFacility, destinationFacility, form.useYardCfs]);
   // Default Batta Management rates for the assigned truck's current branch —
   // refetched whenever the effective branch changes. Compensation Type
   // "DEFAULT" looks amounts up from here by trip category + container type.
@@ -624,6 +491,8 @@ export function TripFormDialog({
       setCommissionConfirmedValue(null);
       setSelectedRouteId(null);
       setRouteListFilter({ cargo: "", spec: "" });
+      setAutoOrigin(null);
+      setOriginKept(null);
       if (initialData) {
         const { id: _id, tripId: _tripId, status: _status, vehicleId: _vehicleId, ...rest } = initialData;
         setForm(rest);
@@ -841,6 +710,26 @@ export function TripFormDialog({
   const isShifting = form.tripCategory === "SHIFTING";
   const isReturnTrip = form.tripCategory === "RETURN TRIP";
   const isExport = form.cargoClassification === "EXPORT";
+  // Which ends are typed (searched in the place list) rather than set by a route card.
+  const originTypedMode = isShifting || isExport || !!form.useCustomRoute;
+  const destTypedMode = isShifting || !!form.useCustomRoute;
+  const isAdmin = user?.softwareDesignation === "Admin";
+  // An end picked from the place list: its name, state and pin. Typed: no pin.
+  function pickPlace(end: "origin" | "destination", h: ListPlace) {
+    setForm((prev) => ({
+      ...prev, [end]: h.name, [`${end}State`]: h.state,
+      [`${end}Lat`]: h.lat != null ? String(h.lat) : "", [`${end}Lon`]: h.lon != null ? String(h.lon) : "",
+      [`${end}Typed`]: false,
+    }));
+  }
+  function typePlace(end: "origin" | "destination", text: string) {
+    setForm((prev) => ({ ...prev, [end]: text, [`${end}Lat`]: "", [`${end}Lon`]: "", [`${end}Typed`]: text.trim() ? true : null }));
+  }
+  function setPlaceState(end: "origin" | "destination", st: string) {
+    // Another state: the place was found in the old one, so it's picked again.
+    setForm((prev) => prev[`${end}State`] === st ? prev
+      : { ...prev, [`${end}State`]: st, [end]: "", [`${end}Lat`]: "", [`${end}Lon`]: "", [`${end}Typed`]: null });
+  }
   const isOpenLoad = form.cargoClassification === "OPEN LOAD" || form.containerSpecification === "OPEN LOAD CARGO";
   const isCoastal = form.cargoClassification === "COASTAL";
   const isTonBased = isOpenLoad && (form.openLoadHireType === "Ton Based" || form.openLoadHireType === "");
@@ -857,7 +746,7 @@ export function TripFormDialog({
   // "Self" customer: CGI is the shipper — billing, advances, and CHA are locked
   // No customer route card in use (custom customer or custom route) means no
   // customer pricing to fill the Hire Amount — so it's typed instead.
-  const hireIsManual = !!form.useCustomCustomer || !!form.useCustomRoute;
+  const hireIsManual = !!form.useCustomCustomer || !!form.useCustomRoute || !!form.useYardCfs;
 
   const isSelf = (() => {
     // A typed customer is never treated as the Self/CGI account.
@@ -982,13 +871,280 @@ export function TripFormDialog({
     form.customerDestinationId && form.destination && availableRoutes.some((r) => r.id === form.customerDestinationId)
       ? form.customerDestinationId
       : null;
-  const activeRouteId = selectedRouteId ?? savedRouteId ?? availableRoutes.find((r) =>
+  // "Use Yard/CFS" on: the ends come from Our Facilities, no customer route is in play.
+  const activeRouteId = form.useYardCfs ? null : selectedRouteId ?? savedRouteId ?? availableRoutes.find((r) =>
     (r.originAddress || r.originState) === form.origin &&
     (r.destLabel || r.destinationState) === form.destination &&
     (!r.cargoClassification || r.cargoClassification === form.cargoClassification) &&
     (!r.containerType || containerTypeToSpec(r.containerType) === form.containerSpecification) &&
     (!r.cargoWeight || r.cargoWeight === form.cargoWeight)
   )?.id ?? null;
+
+  // A customer route picked: the km saved on it in Our Customers ("Fetched from
+  // the Customers table") — no lookup. Calculate / Recalculate measures it from
+  // the map for this trip, and also updates Our Customers when ticked.
+  const activeRoute = activeRouteId ? availableRoutes.find((r) => r.id === activeRouteId) ?? null : null;
+  const routeFrom = activeRoute ? activeRoute.originAddress || activeRoute.originState || "" : "";
+  const routeTo = activeRoute ? activeRoute.destLabel || activeRoute.destinationState || "" : "";
+  const routeKmOff = !!form.useYardCfs || !!form.useCustomRoute || isShifting;
+  const routeKmOn = open && !!activeRoute && !routeKmOff;
+  const savedRouteKm = activeRoute?.approxDistanceKm ? Number(activeRoute.approxDistanceKm) : 0;
+  useEffect(() => {
+    if (form.useYardCfs) return;                 // the CFS / Yard km owns the card then
+    if (!routeKmOn || !(savedRouteKm > 0)) {
+      setFacilityKm(null);
+      return;
+    }
+    setFacilityKm({ status: "ok", km: savedRouteKm, from: routeFrom || "Origin", to: routeTo || "Destination", source: "route" });
+  }, [routeKmOn, savedRouteKm, form.useYardCfs, routeFrom, routeTo]);
+
+  // "Also update Our Customers": ticked by default only when the route has no km
+  // (nothing to overwrite).
+  const [saveRouteKm, setSaveRouteKm] = useState(false);
+  useEffect(() => { setSaveRouteKm(!(savedRouteKm > 0)); }, [activeRouteId, savedRouteKm]);
+
+  // ── Return Trip: attached to the truck's last Outstation trip (or the Return
+  // Trip before it), and the empty run from that trip's drop to this pickup. ──
+  const linkTruckId = assignableDrivers.find((a) => a.driver.driverId === vehicleAssignmentId)?.truck.truckId ?? "";
+  type ReturnCand = ReturnOption;
+  // OUTSTATION after an Outstation trip with no Return Trip: linked to it the same way.
+  const isOutstation = form.tripCategory === "OUTSTATION";
+  const linkable = isReturnTrip || isOutstation;
+  // After an Outstation trip: back to base, or (elsewhere) how the truck reached this pickup.
+  const [afterOut, setAfterOut] = useState<
+    | { status: "loading" }
+    | { status: "note"; text: string }
+    | { status: "ok"; kind: "back" | "same" | "choose"; code: string; start: string; drop: string; pickup: string;
+        km: number; direct: number; back: number; onward: number; via: number; sure: boolean }
+    | null
+  >(null);
+  const [returnCand, setReturnCand] = useState<ReturnCand | null>(null);
+  // A Return Trip: the truck's other trips it may come back after (booked out of order).
+  const [returnOpts, setReturnOpts] = useState<ReturnCand[]>([]);
+  const askedReturn = useRef<Set<string>>(new Set());
+  const [emptyRun, setEmptyRun] = useState<
+    | { status: "loading" }
+    | { status: "ok"; km: number; same: boolean; sure: boolean; warnings: string[]; from: string; to: string }
+    | { status: "note"; text: string }
+    | null
+  >(null);
+  const measuredFor = useRef("");
+  useEffect(() => {
+    if (!open) { setReturnCand(null); setReturnOpts([]); setEmptyRun(null); setAfterOut(null); askedReturn.current.clear(); measuredFor.current = ""; return; }
+    // An edit opens on what was saved: no measuring until the place changes.
+    if (initialData?.returnOfTripId) measuredFor.current = `${initialData.tripCategory}|${initialData.returnOfTripId}|${(initialData.origin || "").trim().toLowerCase()}`;
+  }, [open, initialData]);
+
+  function attachReturn(c: ReturnCand) {
+    setForm((prev) => ({ ...prev, returnOfTripId: c.tripDbId, returnOfTripCode: c.tripCode, returnOfDestination: c.destination,
+      returnOfOrigin: c.origin, returnOfCategory: c.category, emptyKmBefore: "", emptyKmSource: "", emptyKmBy: "" }));
+  }
+  // Outstation after Outstation: "did the truck come back empty?" Yes links them (the
+  // server records "no Return Trip" on the old trip); No leaves this booking blocked.
+  async function askNoReturn(c: ReturnCand) {
+    const yes = await confirm({
+      title: `${c.tripCode} has no Return Trip?`,
+      description: `${c.tripCode} (${c.origin || "?"} \u2192 ${c.destination || "?"}) is this truck's last trip, and it has no Return Trip. Did the truck come back empty? Not known yet (booked ahead)? Say yes for now: a Return Trip booked for it later can still be attached.`,
+      confirmLabel: "Yes, no Return Trip",
+      cancelLabel: "No, book the Return Trip first",
+    });
+    if (yes) attachReturn(c);
+    else notify.info(`Book the Return Trip for ${c.tripCode} first (pick Return Trip as the category), then this Outstation trip.`);
+  }
+  /** A Return Trip picked to come back after c (from the list or the suggestion). */
+  async function pickReturn(c: ReturnCand) {
+    if (c.tripDbId === form.returnOfTripId) return;
+    if (c.adminOnly && !isAdmin) {
+      await showError(`${c.tripCode} was marked "no Return Trip" when ${c.replacesCode} was booked, and its trip sheet is already in. Only an Admin can attach a Return Trip to it now.`, "Admin only");
+      return;
+    }
+    if (c.replacesCode || c.warning) {
+      const res = await confirmAction(
+        `Attach this Return Trip to ${c.tripCode}?`,
+        [c.replacesCode && `${c.tripCode} was marked "no Return Trip" when ${c.replacesCode} was booked. This replaces that: ${c.replacesCode} simply becomes the truck's next trip.`,
+          c.adminOnly && `${c.tripCode}'s trip sheet is already in: fix its End KM so it covers this Return Trip.`,
+          c.warning].filter(Boolean).join(" "),
+        "Attach",
+      );
+      if (!res.isConfirmed) return;
+    }
+    if (initialData?.returnOfTripId && initialData.returnOfTripId === form.returnOfTripId
+        && !(await confirmJourneyBreak(initialData.id, "Detach"))) return;
+    measuredFor.current = "";
+    setEmptyRun(null);
+    attachReturn(c);
+  }
+  // The Detach button: a saved trip whose journey's Outstation sheet holds the km asks first.
+  async function askDetach() {
+    if (initialData?.returnOfTripId && initialData.returnOfTripId === form.returnOfTripId
+        && !(await confirmJourneyBreak(initialData.id, "Detach"))) return;
+    detachReturn();
+  }
+  function detachReturn() {
+    measuredFor.current = "";
+    setEmptyRun(null);
+    setAfterOut(null);
+    setForm((prev) => ({ ...prev, returnOfTripId: null, returnOfTripCode: "", returnOfDestination: "", returnOfOrigin: "", returnOfCategory: "",
+      emptyKmBefore: "", emptyKmSource: "", emptyKmBy: "" }));
+  }
+
+  // The link no longer fits the category (Outstation links only after an Outstation trip).
+  useEffect(() => {
+    if (!open || !form.returnOfTripId) return;
+    if (!linkable || (isOutstation && form.returnOfCategory && form.returnOfCategory !== "OUTSTATION")) detachReturn();
+  }, [open, linkable, isOutstation, form.returnOfTripId, form.returnOfCategory]);
+
+  // A Return Trip on a truck: find the trip it may come back after, and ask once (new trips).
+  useEffect(() => {
+    if (!open || !linkable || !linkTruckId) { setReturnCand(null); return; }
+    let stale = false;
+    const at = { tripDbId: initialData?.id, scheduledDate: form.scheduledDate || undefined };
+    if (isReturnTrip) {
+      tripsApi.returnOptions(linkTruckId, at).then((rows) => { if (!stale) setReturnOpts(rows); })
+        .catch(() => { if (!stale) setReturnOpts([]); });
+    } else setReturnOpts([]);
+    tripsApi.returnCandidate(linkTruckId, at)
+      .then(async (found) => {
+        if (stale) return;
+        // An Outstation trip links only after an Outstation trip with nothing after it.
+        const c = found && (isReturnTrip || (found.category === "OUTSTATION" && !found.replacesCode)) ? found : null;
+        setReturnCand(c);
+        if (!c || initialData || form.returnOfTripId === c.tripDbId) return;
+        const key = `${form.tripCategory}|${linkTruckId}|${c.tripDbId}`;
+        if (askedReturn.current.has(key)) return;
+        askedReturn.current.add(key);
+        if (isOutstation) { await askNoReturn(c); return; }
+        if (c.adminOnly && !isAdmin) return;          // the card says why
+        const res = await confirmAction(
+          `Is this Return Trip after ${c.tripCode}?`,
+          c.replacesCode
+            ? `${c.tripCode} (${c.origin || "?"} \u2192 ${c.destination || "?"}) is this truck's trip just before this date. It was marked "no Return Trip" when ${c.replacesCode} was booked; attaching replaces that, and ${c.replacesCode} simply becomes the truck's next trip.${c.adminOnly ? ` Its trip sheet is already in: fix its End KM so it covers this Return Trip.` : ""}`
+            : `${c.tripCode} (${c.origin || "?"} \u2192 ${c.destination || "?"}) is this truck's last trip. Attach this Return Trip to it, and the empty run from ${c.destination || "its drop"} to this pickup is measured.`,
+          "Attach",
+        );
+        if (!stale && res.isConfirmed) attachReturn(c);
+      })
+      .catch(() => { if (!stale) setReturnCand(null); });
+    return () => { stale = true; };
+  }, [open, linkable, isReturnTrip, linkTruckId, form.scheduledDate]);
+
+  // Another truck picked: the old link goes.
+  const linkTruckRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open) { linkTruckRef.current = null; return; }
+    if (linkTruckRef.current !== null && linkTruckId && linkTruckRef.current !== linkTruckId && form.returnOfTripId) detachReturn();
+    if (linkTruckId) linkTruckRef.current = linkTruckId;
+  }, [open, linkTruckId]);
+
+  async function measureAfterOutstation(force = false) {
+    const fromId = form.returnOfTripId;
+    const origin = (form.origin || "").trim();
+    if (!fromId) return;
+    if (!origin) {
+      measuredFor.current = "";
+      setAfterOut({ status: "note", text: "Fill in the Origin Location to work out the empty run." });
+      setForm((prev) => prev.emptyKmSource === "typed" ? prev : { ...prev, emptyKmBefore: "", emptyKmSource: "", emptyKmBy: "" });
+      return;
+    }
+    const key = `${form.tripCategory}|${fromId}|${origin.toLowerCase()}`;
+    if (!force && (measuredFor.current === key || form.emptyKmSource === "typed")) return;
+    measuredFor.current = key;
+    setAfterOut({ status: "loading" });
+    try {
+      const r = await tripsApi.afterOutstationKm(fromId, origin, activeRouteId,
+        { state: form.originState, lat: form.originLat, lon: form.originLon });
+      const n = (v?: number) => Math.round(v ?? 0);
+      setAfterOut({ status: "ok", kind: r.case, code: r.from_trip_code, start: r.start, drop: r.drop, pickup: r.pickup,
+        km: n(r.km), direct: n(r.direct_km), back: n(r.back_km), onward: n(r.onward_km), via: n(r.via_km), sure: r.sure });
+      setForm((prev) => prev.returnOfTripId !== fromId ? prev
+        : r.case === "choose"
+          // Elsewhere: they pick how the truck came (until then, no km).
+          ? { ...prev, emptyKmBefore: "", emptyKmSource: "", emptyKmBy: "" }
+          : { ...prev, emptyKmBefore: String(n(r.km)), emptyKmSource: r.case === "same" ? "same" : "back", emptyKmBy: "" });
+    } catch (e) {
+      setAfterOut({ status: "note", text: e instanceof Error ? e.message : "Couldn't work out the empty run. Type it." });
+      setForm((prev) => prev.returnOfTripId !== fromId || prev.emptyKmSource === "typed" ? prev
+        : { ...prev, emptyKmBefore: "", emptyKmSource: "", emptyKmBy: "" });
+    }
+  }
+
+  async function measureEmptyRun(force = false) {
+    if (isOutstation) { await measureAfterOutstation(force); return; }
+    const fromId = form.returnOfTripId;
+    const origin = (form.origin || "").trim();
+    if (!fromId) return;
+    if (!origin) {
+      measuredFor.current = "";
+      setEmptyRun({ status: "note", text: "Fill in the Origin Location to measure the empty run." });
+      // A measured km belonged to the old pickup; a typed one stays.
+      setForm((prev) => prev.emptyKmSource === "typed" ? prev : { ...prev, emptyKmBefore: "", emptyKmSource: "", emptyKmBy: "" });
+      return;
+    }
+    const key = `${form.tripCategory}|${fromId}|${origin.toLowerCase()}`;
+    if (!force && (measuredFor.current === key || form.emptyKmSource === "typed")) return;
+    measuredFor.current = key;
+    setEmptyRun({ status: "loading" });
+    try {
+      const r = await tripsApi.emptyRunKm(fromId, origin, activeRouteId,
+        { state: form.originState, lat: form.originLat, lon: form.originLon });
+      setEmptyRun({ status: "ok", km: r.km, same: r.same, sure: r.sure, warnings: r.warnings, from: r.from, to: r.to });
+      setForm((prev) => prev.returnOfTripId !== fromId ? prev
+        : { ...prev, emptyKmBefore: String(Math.round(r.km)), emptyKmSource: r.same ? "same" : "map", emptyKmBy: "" });
+    } catch (e) {
+      setEmptyRun({ status: "note", text: e instanceof Error ? e.message : "Couldn't measure the empty run. Type it." });
+      setForm((prev) => prev.returnOfTripId !== fromId || prev.emptyKmSource === "typed" ? prev
+        : { ...prev, emptyKmBefore: "", emptyKmSource: "", emptyKmBy: "" });
+    }
+  }
+  // Measured when attached and whenever the Origin changes (a short pause for typing).
+  useEffect(() => {
+    if (!open || !form.returnOfTripId) return;
+    const t = setTimeout(() => { void measureEmptyRun(); }, 600);
+    return () => clearTimeout(t);
+  }, [open, form.returnOfTripId, form.origin]);
+
+  // No route card (Custom Input, Shifting, a typed Return Trip): Calculate measures
+  // the typed Origin → Destination on the map, for this trip only.
+  const typedFrom = (form.origin || "").trim();
+  const typedTo = (form.destination || "").trim();
+  const typedKmOn = open && !routeKmOn && !form.useYardCfs && !!typedFrom && !!typedTo;
+  useEffect(() => {
+    // The places changed: an old measurement no longer applies.
+    if (routeKmOn || form.useYardCfs) return;
+    setFacilityKm((prev) => prev?.status === "ok" && (prev.from !== typedFrom || prev.to !== typedTo) ? null : prev);
+  }, [routeKmOn, form.useYardCfs, typedFrom, typedTo]);
+  async function recalcTypedKm() {
+    if (!typedFrom || !typedTo) return;
+    setFacilityKm({ status: "loading" });
+    try {
+      const pinOf = (lat?: string, lon?: string) => lat && lon ? { lat: parseFloat(lat), lon: parseFloat(lon) } : null;
+      const r = await customersApi.routeDistance({
+        originAddress: typedFrom, originState: form.originState ?? "",
+        destinationAddress: typedTo, destinationState: form.destinationState ?? "",
+        originPin: pinOf(form.originLat, form.originLon), destinationPin: pinOf(form.destinationLat, form.destinationLon),
+      });
+      const km = String(Math.round(r.km));
+      setFacilityKm({ status: "ok", km: r.km, from: typedFrom, to: typedTo, rough: !r.sure, source: "recalculated" });
+      autoKm.current = km;
+      setForm((prev) => ({ ...prev, approxKm: km, approxKmSource: "recalculated" }));
+    } catch (e) {
+      setFacilityKm({ status: "note", text: e instanceof Error ? e.message : "Couldn't work out the km. Type it." });
+    }
+  }
+
+  async function recalcRouteKm() {
+    if (!activeRouteId) return;
+    setFacilityKm({ status: "loading" });
+    try {
+      const r = await customersApi.routeKm(activeRouteId, saveRouteKm && canManage);
+      const km = String(Math.round(r.km));
+      setFacilityKm({ status: "ok", km: r.km, from: routeFrom || "Origin", to: routeTo || "Destination", rough: !r.sure, source: "recalculated", saved: r.saved });
+      autoKm.current = km;
+      setForm((prev) => ({ ...prev, approxKm: km, approxKmSource: "recalculated" }));
+    } catch (e) {
+      setFacilityKm({ status: "note", text: e instanceof Error ? e.message : "Couldn't work out this route's km. Type it." });
+    }
+  }
 
   // Keep this customer's routes / pricing / final pricing live while the form
   // is open — an edit on Our Customers otherwise never reached a form that had
@@ -1058,6 +1214,12 @@ export function TripFormDialog({
     customerDestinationId: null,
     origin: "",
     destination: "",
+    originLat: "",
+    originLon: "",
+    destinationLat: "",
+    destinationLon: "",
+    originTyped: null,
+    destinationTyped: null,
     transportHireAmount: "",
     transportCommissionAmount: "",
     approxTripDistance: "",
@@ -1068,6 +1230,35 @@ export function TripFormDialog({
     const hire = parseFloat(hireAmount);
     if (isNaN(hire) || hire <= 0) return "";
     return String(Math.round(hire * (pct / 100)));
+  }
+
+  // "Use Yard/CFS" hides Available Routes. Either way round, the route (or the
+  // picked CFS / yards) and what came with it are cleared, so neither leaks into
+  // the other: the ends, hire, commission and km start fresh.
+  function toggleYardCfs() {
+    const on = !form.useYardCfs;
+    setSelectedRouteId(null);
+    setOriginKept(null);
+    setFacilityEnds({ origin: null, destination: null });
+    autoKm.current = null;
+    setFacilityKm(null);
+    setForm((prev) => ({ ...prev, ...clearedRoute, approxKm: "", approxKmSource: "", useYardCfs: on }));
+  }
+
+  // "Use Custom Input" (Route Information): the same — the route's hire,
+  // commission and km never carry over into typed places, or back.
+  function toggleCustomRoute() {
+    const on = !form.useCustomRoute;
+    setSelectedRouteId(null);
+    setRouteListFilter({ cargo: "", spec: "" });
+    setAutoOrigin(null);
+    setOriginKept(null);
+    autoKm.current = null;
+    setFacilityKm(null);
+    setForm((prev) => ({
+      ...prev, ...clearedRoute, approxKm: "", approxKmSource: "", useCustomRoute: on,
+      ...(prev.driverCompensationType === "Normal" ? { driverAdvanceAmount: "" } : {}),
+    }));
   }
 
   function update<K extends keyof typeof emptyForm>(key: K, value: (typeof emptyForm)[K]) {
@@ -1173,34 +1364,56 @@ export function TripFormDialog({
         cargoWeight: "",
         approxTripDistance: "",
         approxKm: "",
+        approxKmSource: "",
         ...(prev.driverCompensationType === "Normal" ? { driverAdvanceAmount: "" } : {}),
       }));
+      setAutoOrigin(null);
+      setOriginKept(null);
       return;
     }
+    // Origin: the route's own origin (Export routes too — no built-in TUTICORIN),
+    // unless someone typed or picked a different one (View All CFS / Yard): that's
+    // kept, with a note offering the route's origin. An origin counts as "filled in
+    // by the form" when it's empty, the one the form last filled in, or the
+    // previously picked route's own origin (also when editing a saved trip).
+    const prevRoute = availableRoutes.find((r) => r.id === activeRouteId);
+    const prevRouteOrigin = prevRoute ? prevRoute.originAddress || prevRoute.originState : "";
+    const currentOrigin = (form.origin ?? "").trim();
+    const chosenOrigin = currentOrigin !== "" && currentOrigin !== autoOrigin && currentOrigin !== prevRouteOrigin;
+    const nextOrigin = chosenOrigin ? currentOrigin : routeOrigin;
+    setAutoOrigin(chosenOrigin ? autoOrigin : routeOrigin);
+    setOriginKept(chosenOrigin && routeOrigin && currentOrigin !== routeOrigin ? { kept: currentOrigin, routeOrigin } : null);
+    // Values the previous route filled in and the new route doesn't set are cleared
+    // (they'd belong to the old route); values someone chose themselves stay.
+    const prevSpec = prevRoute?.containerType ? containerTypeToSpec(prevRoute.containerType) : "";
+    const fromPrev = <V,>(current: V, prevValue: string | undefined) => (prevValue ? current === prevValue : false);
     const assignment = assignableDrivers.find((a) => a.driver.driverId === vehicleAssignmentId);
     const branch = branches.find((b) => b.name === (assignment ? getTruckBranch(assignment.truck) : ""));
     const pct = branch ? parseFloat(branch.driverHaltDayPercentage || "0") : null;
     const hireBase = getFinalPricingForRoute(route.id, routeDestination)?.accountsHireAmount ?? route.hireAmount;
-    // EXPORT routes keep the origin already on the form (typed, or picked from
-    // View All CFS / Yard), starting at TUTICORIN. For all other types, prefer
-    // the stored address then fall back to state name.
-    const cargo = route.cargoClassification as Trip["cargoClassification"] | undefined;
     const destination = route.destLabel || route.destinationState;
     const containerSpec = route.containerType ? containerTypeToSpec(route.containerType) : "";
     setForm((prev) => ({
       ...prev,
       customerDestinationId: route.id,
-      origin: cargo === "EXPORT" ? (prev.origin || "TUTICORIN") : routeOrigin,
+      origin: nextOrigin,
+      // The route's origin brings its state (the Origin State field is shown only with Use Custom Input).
+      ...(chosenOrigin ? {} : { originState: route.originState || prev.originState }),
       destination,
-      ...(route.hireAmount ? { transportHireAmount: route.hireAmount } : {}),
+      // Each value: the new route's, else cleared when it was the old route's, else kept.
+      ...(route.hireAmount
+        ? { transportHireAmount: route.hireAmount }
+        : fromPrev(prev.transportHireAmount, prevRoute?.hireAmount) ? { transportHireAmount: "" } : {}),
       transportCommissionAmount: route.commissionAmount || "",
       ...(route.cargoClassification
         ? { cargoClassification: route.cargoClassification as Trip["cargoClassification"] }
-        : {}),
+        : fromPrev(prev.cargoClassification, prevRoute?.cargoClassification) ? { cargoClassification: "" as Trip["cargoClassification"] } : {}),
       ...(containerSpec
         ? { containerSpecification: containerSpec as Trip["containerSpecification"] }
-        : {}),
-      ...(route.cargoWeight ? { cargoWeight: route.cargoWeight } : {}),
+        : fromPrev(prev.containerSpecification, prevSpec) ? { containerSpecification: "" as Trip["containerSpecification"] } : {}),
+      ...(route.cargoWeight
+        ? { cargoWeight: route.cargoWeight }
+        : fromPrev(prev.cargoWeight, prevRoute?.cargoWeight) ? { cargoWeight: "" } : {}),
       ...(prev.driverCompensationType === "Normal"
         ? { driverAdvanceAmount: calcCompensation(hireBase, pct) }
         : {}),
@@ -1211,6 +1424,7 @@ export function TripFormDialog({
       // from a previous destination) silently survive onto a route that has
       // no configured distance at all, with nothing to show it was stale.
       approxKm: route.approxDistanceKm,
+      approxKmSource: route.approxDistanceKm ? "route" : "",
     }));
   }
 
@@ -1426,6 +1640,8 @@ export function TripFormDialog({
       await showError(
         form.useCustomRoute
           ? "Please enter both Origin and Destination Location."
+          : form.useYardCfs
+          ? "Please pick the Origin and Destination from View All CFS / View All Yard."
           : "Please select a route from Available Routes.",
         "Route Required"
       );
@@ -1435,9 +1651,26 @@ export function TripFormDialog({
     // Saved by the id of the route card in use, not its text. While the
     // customer's routes haven't loaded yet, keep whatever link the trip had.
     const customerDestinationId =
-      form.useCustomRoute || isShifting || isReturnTrip
+      form.useCustomRoute || form.useYardCfs || isShifting || isReturnTrip
         ? null
         : activeRouteId ?? (customerDestinations.length === 0 ? form.customerDestinationId ?? null : null);
+
+    if (!initialData && isOutstation && returnCand?.category === "OUTSTATION" && !form.returnOfTripId) {
+      await showError(`${returnCand.tripCode} (this truck's last trip) has no Return Trip. Book its Return Trip first, or confirm the truck came back empty (Booking Information).`, "Return Trip?");
+      return;
+    }
+    if (isOutstation && form.returnOfTripId && afterOut?.status === "ok" && afterOut.kind === "choose"
+        && !["direct", "via_base", "typed"].includes(form.emptyKmSource ?? "")) {
+      await showError(`Pick how the truck reached ${afterOut.pickup} after ${afterOut.code} (Route Information).`, "Empty run");
+      return;
+    }
+
+    const noOrigin = !originTypedMode && !form.useYardCfs;
+    const noDest = !destTypedMode && !form.useYardCfs;
+    const placeFields: Partial<Trip> = {
+      ...(noOrigin ? { originState: "", originLat: "", originLon: "", originTyped: null } : {}),
+      ...(noDest ? { destinationState: "", destinationLat: "", destinationLon: "", destinationTyped: null } : {}),
+    };
 
     const tripPayload: Trip = initialData
       ? {
@@ -1447,6 +1680,7 @@ export function TripFormDialog({
           assignedDate: initialData.assignedDate,
           vehicleId: assigned.truck.truckId,
           ...form,
+          ...placeFields,
           customerDestinationId,
         }
       : {
@@ -1456,6 +1690,7 @@ export function TripFormDialog({
           assignedDate: todayIst(),
           vehicleId: assigned.truck.truckId,
           ...form,
+          ...placeFields,
           customerDestinationId,
         };
 
@@ -1487,6 +1722,142 @@ export function TripFormDialog({
       }
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+        {/* Vehicle Information — the truck (and its driver) first */}
+        <section className="flex flex-col gap-5">
+          <p className={sectionHeadingClass}>Vehicle Information</p>
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <Field label="Assigned Vehicle" className="sm:col-span-2">
+              <GlassCombobox
+                value={vehicleAssignmentId}
+                onChange={(val) => {
+                  if (assignableDrivers.some((a) => a.driver.driverId === val)) handleVehicleChange(val);
+                }}
+                options={[
+                  ...assignableDrivers.map(a => ({
+                    value: a.driver.driverId,
+                    label: `${a.truck.registrationNumber} — ${a.driver.name} (${a.truck.truckId})`,
+                    disabled: a.isActive,
+                  })),
+                  // Shown for visibility only; onChange above ignores them.
+                  ...unassignedTrucks.map(t => ({
+                    value: `no-driver:${t.truckId}`,
+                    label: `${t.registrationNumber} (${t.truckId})`,
+                    disabled: true,
+                    badge: "Driver Not Assigned",
+                    badgeTone: "red" as const,
+                  })),
+                ]}
+                placeholder={assignableDrivers.length === 0 ? "No vehicles available" : "Select a vehicle"}
+              />
+              {selectedAssignment && (
+                <div className="mt-2 flex flex-col gap-3 rounded-xl border border-separator-border bg-fill-1 px-4 py-3.5 shadow-sm">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-inverse text-on-solid shadow-sm">
+                      <TruckIcon className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-body-semibold text-text-primary">
+                        {selectedAssignment.truck.registrationNumber}
+                        <span className="ml-1.5 font-normal text-text-tertiary">({selectedAssignment.truck.truckId})</span>
+                      </p>
+                      <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-text-secondary">
+                        <User className="h-3 w-3 shrink-0 text-text-tertiary" />
+                        {selectedAssignment.driver.name}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                      {selectedTruckBranch && (
+                        <span className="rounded-full border border-accent-border bg-accent-surface px-2 py-0.5 text-caption-2-semibold text-accent-text">
+                          {selectedTruckBranch}
+                        </span>
+                      )}
+                      {compensationPct !== null && (
+                        <span className="rounded-full border border-success-border bg-success-surface px-2 py-0.5 text-caption-2-semibold text-success-text">
+                          {compensationPct}% Comp.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Quick branch change — same pattern as Our Fleet's truck cards */}
+                  {branches.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-separator-border pt-3">
+                      <span className="mr-0.5 shrink-0 text-caption-2-semibold text-text-tertiary">
+                        Branch
+                      </span>
+                      {branches.map((branch) => {
+                        const active = selectedTruckBranch === branch.name;
+                        return (
+                          <button
+                            key={branch.id}
+                            type="button"
+                            onClick={() => handleChangeVehicleBranch(selectedAssignment.truck, branch.name)}
+                            className={cn(
+                              "rounded-full border px-2.5 py-1 text-caption-2-semibold transition-colors",
+                              active
+                                ? "border-border-button-hover bg-inverse text-on-solid"
+                                : "border-separator-border bg-fill-1 text-text-secondary hover:border-border-button-default hover:bg-fill-3"
+                            )}
+                          >
+                            {branch.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </Field>
+
+            {vehicleAssignmentId && (
+              <Field label="Vehicle Registration Number">
+                <input
+                  type="text"
+                  readOnly
+                  disabled
+                  value={selectedAssignment?.truck.registrationNumber ?? ""}
+                  className={`${inputClass} cursor-not-allowed bg-fill-1 text-text-secondary`}
+                />
+              </Field>
+            )}
+
+            {/* The truck's own driver comes with it; picking someone else asks for a reason. */}
+            <Field label="Assigned Driver" required>
+              <GlassCombobox
+                value={vehicleAssignmentId ? form.driverId : ""}
+                onChange={(val) => {
+                  update("driverId", val);
+                  if (val === vehicleAssignmentId) update("driverChangeRemark", "");
+                }}
+                options={drivers.map(d => ({ value: d.driverId, label: d.name }))}
+                placeholder={vehicleAssignmentId ? "Select driver" : "Pick a vehicle first"}
+                disabled={!vehicleAssignmentId}
+              />
+            </Field>
+
+            {vehicleAssignmentId && form.driverId && form.driverId !== vehicleAssignmentId && (
+              <Field label="Reason for Driver Change" required className="sm:col-span-2">
+                <textarea
+                  required
+                  rows={3}
+                  value={form.driverChangeRemark}
+                  onChange={(e) => update("driverChangeRemark", e.target.value)}
+                  placeholder="Enter reason for driver change"
+                  className={`${inputClass} resize-none`}
+                />
+              </Field>
+            )}
+
+            <Field label="Scheduled Trip Date" required>
+              <DatePickerInput
+                required
+                value={form.scheduledDate}
+                onChange={(v) => update("scheduledDate", v)}
+              />
+            </Field>
+          </div>
+        </section>
+
         {/* Booking Information */}
         <section className="flex flex-col gap-5">
           <p className={sectionHeadingClass}>Booking Information</p>
@@ -1557,6 +1928,133 @@ export function TripFormDialog({
                 ]}
               />
             </Field>
+            {/* Return Trip: which trip it is attached to (the empty run is in Route Information). */}
+            {linkable && form.returnOfTripId ? (
+              (() => {
+                const outOrigin = form.returnOfOrigin || (returnCand?.tripDbId === form.returnOfTripId ? returnCand.origin : "");
+                const outDest = form.returnOfDestination || (returnCand?.tripDbId === form.returnOfTripId ? returnCand.destination : "");
+                return (
+                  <div className="flex items-center gap-4 rounded-xl border border-success-border bg-success-surface px-4 py-3 sm:col-span-2">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-success-border bg-background-primary-default">
+                      <CheckCircle2 className="h-5 w-5 text-success-text" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-caption-1-semibold uppercase tracking-wide text-success-text">
+                          {isOutstation ? "Comes after" : "Return Trip attached to"}
+                        </span>
+                        {isOutstation && (
+                          <span className="rounded-full bg-background-primary-default px-2 py-0.5 text-caption-1-medium text-text-secondary">No Return Trip · came back empty</span>
+                        )}
+                        <span className="rounded-md border border-success-border bg-background-primary-default px-2 py-0.5 text-caption-1-semibold tabular-nums text-text-primary">
+                          {form.returnOfTripCode || "Last trip"}
+                        </span>
+                      </div>
+                      {/* The outward trip, boarding-pass style: where it started → where it dropped. */}
+                      <div className="mt-2 flex items-center gap-2 text-body-semibold text-text-primary">
+                        {outOrigin && <span className="min-w-0 max-w-[40%] truncate" title={outOrigin}>{outOrigin}</span>}
+                        {outOrigin && (
+                          <span className="flex min-w-6 flex-1 items-center">
+                            <span className="h-0 flex-1 border-t-2 border-dotted border-success-border-strong" />
+                            <TruckIcon className="mx-1 h-4 w-4 shrink-0 text-success-text" />
+                            <span className="h-0 flex-1 border-t-2 border-dotted border-success-border-strong" />
+                          </span>
+                        )}
+                        <span className="flex min-w-0 items-center gap-1" title={outDest || undefined}>
+                          {!outOrigin && <span className="text-caption-1-medium text-text-tertiary">Ended at</span>}
+                          <MapPin className="h-4 w-4 shrink-0 text-success-text" />
+                          <span className="truncate">{outDest || "?"}</span>
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-text-tertiary">The empty run from here to this pickup is under Route Information.</p>
+                      {(() => {
+                        const sel = returnOpts.find((o) => o.tripDbId === form.returnOfTripId)
+                          ?? (returnCand?.tripDbId === form.returnOfTripId ? returnCand : null);
+                        if (!sel || !isReturnTrip) return null;
+                        return (
+                          <>
+                            {sel.replacesCode && (
+                              <p className="mt-1 text-xs text-text-secondary">
+                                Replaces the &quot;no Return Trip&quot; saved when <b>{sel.replacesCode}</b> was booked; {sel.replacesCode} becomes the truck&apos;s next trip.
+                                {sel.adminOnly && <> {sel.tripCode}&apos;s trip sheet is already in: fix its End KM so it covers this Return Trip.</>}
+                              </p>
+                            )}
+                            {sel.warning && (
+                              <p className="mt-1 flex items-start gap-1 text-xs text-warning-text">
+                                <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> {sel.warning}
+                              </p>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { void askDetach(); }}
+                      className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-separator-border bg-background-primary-default px-3 text-caption-1-semibold text-text-secondary transition-colors hover:border-danger-border hover:text-danger-text"
+                    >
+                      <X className="h-3.5 w-3.5" /> Detach
+                    </button>
+                  </div>
+                );
+              })()
+            ) : isOutstation && returnCand ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning-border bg-warning-surface px-4 py-3 sm:col-span-2">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning-text" />
+                  <p className="text-xs text-text-secondary">
+                    This truck&apos;s last trip <b>{returnCand.tripCode}</b> ({returnCand.origin || "?"} → {returnCand.destination || "?"}) has no Return Trip.
+                    Book its Return Trip first, or confirm the truck came back empty.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { void askNoReturn(returnCand); }}
+                  className="flex h-8 items-center gap-1.5 rounded-lg border border-warning-border bg-background-primary-default px-3 text-caption-1-semibold text-warning-text transition-colors hover:bg-warning-surface-strong"
+                >
+                  <Check className="h-4 w-4" /> Confirm no Return Trip
+                </button>
+              </div>
+            ) : isReturnTrip && returnCand ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-separator-border bg-fill-1 px-4 py-3 sm:col-span-2">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <Info className="mt-0.5 h-5 w-5 shrink-0 text-text-tertiary" />
+                  <p className="text-xs text-text-secondary">
+                    Not attached. {returnCand.replacesCode ? <>This truck&apos;s trip just before this date is</> : <>This truck&apos;s last trip is</>} <b>{returnCand.tripCode}</b> ({returnCand.origin || "?"} → {returnCand.destination || "?"}).
+                    {returnCand.replacesCode && <> It was marked &quot;no Return Trip&quot; when {returnCand.replacesCode} was booked.</>}
+                    {returnCand.adminOnly && !isAdmin && <> Its trip sheet is already in: only an Admin can attach a Return Trip to it now.</>}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={returnCand.adminOnly && !isAdmin}
+                  onClick={() => { void pickReturn(returnCand); }}
+                  className="flex h-8 items-center gap-1.5 rounded-lg border border-accent-border bg-accent-surface px-3 text-caption-1-semibold text-accent-text transition-colors hover:bg-accent-surface-strong"
+                >
+                  <TruckIcon className="h-4 w-4" /> Attach
+                </button>
+              </div>
+            ) : null}
+            {isReturnTrip && returnOpts.length > 0 && (returnOpts.length > 1 || !form.returnOfTripId) && (
+              <Field label={form.returnOfTripId ? "Or pick another trip of this truck" : "Comes back after"} className="sm:col-span-2">
+                <GlassSelect
+                  value={form.returnOfTripId ?? ""}
+                  onChange={(val) => {
+                    const c = returnOpts.find((o) => o.tripDbId === val);
+                    if (c) void pickReturn(c);
+                  }}
+                  placeholder="Pick the trip this Return Trip comes back after"
+                  options={returnOpts.map((o) => ({
+                    value: o.tripDbId,
+                    label: `${o.tripCode} · ${o.origin || "?"} → ${o.destination || "?"}${o.date ? ` · ${o.date.split("-").reverse().join("/")}` : ""}`
+                      + (o.replacesCode ? ` · marked no Return Trip` : "")
+                      + (o.adminOnly ? " · sheet in (Admin)" : "")
+                      + (o.suggested ? " · just before this date" : "")
+                      + (o.warning ? " · check the dates" : ""),
+                  }))}
+                />
+              </Field>
+            )}
           </div>
         </section>
 
@@ -1615,6 +2113,15 @@ export function TripFormDialog({
                   value={form.shipperConsignee}
                   onChange={(val) => {
                     const matched = customers.find((c) => c.name.toLowerCase() === val.toLowerCase());
+                    // A real customer picked: load its routes / pricing, like any trip.
+                    if (matched && matched.id !== form.customerId) { handleCustomerChange(matched.id); return; }
+                    if (!matched && form.customerId) {
+                      // Typed away from that customer: its routes no longer apply.
+                      setSelectedRouteId(null);
+                      setCustomerDestinations([]);
+                      setCustomerPricing([]);
+                      setFinalCustomerPricingList([]);
+                    }
                     setForm((prev) => ({
                       ...prev,
                       shipperConsignee: val,
@@ -1760,13 +2267,18 @@ export function TripFormDialog({
                   const keepRoute = routeStillMatches(val, spec);
                   if (!keepRoute) setSelectedRouteId(null);
                   setRouteListFilter({ cargo: val, spec });
+                  // Export on an empty origin starts it at TUTICORIN (most exports leave from
+                  // there); it never overwrites an origin that's already filled in.
+                  const originAfter = keepRoute ? (form.origin ?? "").trim() : "";
+                  const fillExport = val === "EXPORT" && !originAfter;
+                  if (fillExport) setAutoOrigin("TUTICORIN");
+                  if (!keepRoute || wasExport) setOriginKept(null);
                   setForm((prev) => ({
                     ...prev,
                     cargoClassification: val as Trip["cargoClassification"],
                     containerSpecification: spec as Trip["containerSpecification"],
                     ...(keepRoute ? {} : clearedRoute),
-                    // Auto-set origin to TUTICORIN when EXPORT is chosen; clear if switching away from EXPORT
-                    ...(val === "EXPORT" ? { origin: "TUTICORIN" } : wasExport ? { origin: "" } : {}),
+                    ...(fillExport ? { origin: "TUTICORIN", originState: "TAMIL NADU", originLat: "", originLon: "", originTyped: null } : {}),
                   }));
                 }}
                 options={[
@@ -1878,7 +2390,7 @@ export function TripFormDialog({
                   type="button"
                   role="switch"
                   aria-checked={form.useYardCfs}
-                  onClick={() => update("useYardCfs", !form.useYardCfs)}
+                  onClick={toggleYardCfs}
                   className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
                     form.useYardCfs ? "bg-accent-solid" : "bg-fill-4"
                   }`}
@@ -1896,7 +2408,7 @@ export function TripFormDialog({
                   type="button"
                   role="switch"
                   aria-checked={form.useCustomRoute}
-                  onClick={() => update("useCustomRoute", !form.useCustomRoute)}
+                  onClick={toggleCustomRoute}
                   className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
                     form.useCustomRoute ? "bg-accent-solid" : "bg-fill-4"
                   }`}
@@ -1933,9 +2445,9 @@ export function TripFormDialog({
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
 
             {/* Available Routes — hidden for Shifting trips or when Custom Input is on */}
-            {!isShifting && !form.useCustomRoute && (
+            {!isShifting && !form.useCustomRoute && !form.useYardCfs && (
               <div className="sm:col-span-2">
-                <Field label="Available Routes">
+                <Field label="Available Routes" group>
                   {availableRoutes.length === 0 ? (
                     <div className="flex items-start gap-3 rounded-xl border border-dashed border-separator-border bg-fill-1 px-4 py-3.5">
                       <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-background-primary-default shadow-sm ring-1 ring-separator-border">
@@ -2023,16 +2535,47 @@ export function TripFormDialog({
               </div>
             )}
 
-            <Field label="Origin Location" required>
+            {/* The states only with Use Custom Input (or Shifting). An Export trip's origin can be
+                typed without it, but its state then comes from the picked route. */}
+            {(isShifting || !!form.useCustomRoute) && (
+              <>
+                {originTypedMode ? (
+                  <Field label="Origin State">
+                    <GlassCombobox
+                      value={form.originState ?? ""}
+                      onChange={(v) => setPlaceState("origin", v)}
+                      options={STATE_OPTIONS}
+                      strictSelect
+                      placeholder="Select the state"
+                    />
+                  </Field>
+                ) : <div className="hidden sm:block" />}
+                {destTypedMode ? (
+                  <Field label="Destination State">
+                    <GlassCombobox
+                      value={form.destinationState ?? ""}
+                      onChange={(v) => setPlaceState("destination", v)}
+                      options={STATE_OPTIONS}
+                      strictSelect
+                      placeholder="Select the state"
+                    />
+                  </Field>
+                ) : <div className="hidden sm:block" />}
+              </>
+            )}
+
+            <Field label="Origin Location" required group>
               {isShifting || isExport ? (
                 <>
-                  <input
-                    type="text"
+                  <PlaceSearchInput
+                    state={form.originState ?? ""}
+                    value={form.origin ?? ""}
+                    picked={form.originTyped == null ? null : !form.originTyped}
+                    onPick={(h) => pickPlace("origin", h)}
+                    onType={(t) => typePlace("origin", t)}
                     required
-                    value={form.origin}
-                    onChange={(e) => update("origin", e.target.value)}
-                    className={inputClass}
-                    placeholder={isExport ? "e.g. TUTICORIN" : "Enter origin location"}
+                    canAdd={isAdmin}
+                    placeholder={isExport ? "e.g. TUTICORIN" : "Type to search places"}
                   />
                   <span className={`mt-1 text-xs ${isShifting ? "text-warning-text" : "text-accent-text"}`}>
                     {isShifting ? "Shifting trips" : "Export trips"} — enter origin manually or pick one from View All CFS / Yard
@@ -2040,13 +2583,14 @@ export function TripFormDialog({
                 </>
               ) : form.useCustomRoute ? (
                 <>
-                  <input
-                    type="text"
+                  <PlaceSearchInput
+                    state={form.originState ?? ""}
+                    value={form.origin ?? ""}
+                    picked={form.originTyped == null ? null : !form.originTyped}
+                    onPick={(h) => pickPlace("origin", h)}
+                    onType={(t) => typePlace("origin", t)}
                     required
-                    value={form.origin}
-                    onChange={(e) => update("origin", e.target.value)}
-                    className={inputClass}
-                    placeholder="Enter origin location"
+                    canAdd={isAdmin}
                   />
                   <span className="mt-1 text-xs text-accent-text">Custom Input — enter origin manually, no auto-fill from customer</span>
                 </>
@@ -2054,38 +2598,60 @@ export function TripFormDialog({
                 <>
                   <div className={`${inputClass} flex cursor-not-allowed items-center bg-fill-1 text-text-primary`}>
                     <span className={form.origin ? "" : "text-text-tertiary"}>
-                      {form.origin || "Select a route below"}
+                      {form.origin || (form.useYardCfs ? "Pick from View All CFS / Yard" : "Select a route above")}
                     </span>
                   </div>
                   <span className="mt-1 text-xs text-text-tertiary">
-                    Set automatically when you select a route from Available Routes above
+                    {form.useYardCfs ? "Set with \u201cSet as Origin\u201d in View All CFS / View All Yard" : "Set automatically when you select a route from Available Routes above"}
                   </span>
                 </>
               )}
+              {originTypedMode && form.originTyped && form.origin && (
+                <span className="mt-1 text-xs text-warning-text">Not from the place list (typed). The km may be rough.</span>
+              )}
+              {/* A route was picked but the origin someone chose was kept: say so, and offer the route's. */}
+              {originKept && form.origin === originKept.kept && (
+                <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-accent-text">
+                  Origin kept: {originKept.kept} (you chose it).
+                  <button
+                    type="button"
+                    onClick={() => {
+                      update("origin", originKept.routeOrigin);
+                      setAutoOrigin(originKept.routeOrigin);
+                      setOriginKept(null);
+                    }}
+                    className="rounded-md border border-accent-border px-1.5 py-0.5 font-semibold hover:bg-accent-surface-strong"
+                  >
+                    Use the route&apos;s origin ({originKept.routeOrigin})
+                  </button>
+                </span>
+              )}
             </Field>
 
-            <Field label="Destination Location" required>
+            <Field label="Destination Location" required group>
               {isShifting ? (
                 <>
-                  <input
-                    type="text"
+                  <PlaceSearchInput
+                    state={form.destinationState ?? ""}
+                    value={form.destination ?? ""}
+                    picked={form.destinationTyped == null ? null : !form.destinationTyped}
+                    onPick={(h) => pickPlace("destination", h)}
+                    onType={(t) => typePlace("destination", t)}
                     required
-                    value={form.destination}
-                    onChange={(e) => update("destination", e.target.value)}
-                    className={inputClass}
-                    placeholder="Enter destination location"
+                    canAdd={isAdmin}
                   />
                   <span className="mt-1 text-xs text-warning-text">Shifting trips — enter destination manually, no auto-fill from customer</span>
                 </>
               ) : form.useCustomRoute ? (
                 <>
-                  <input
-                    type="text"
+                  <PlaceSearchInput
+                    state={form.destinationState ?? ""}
+                    value={form.destination ?? ""}
+                    picked={form.destinationTyped == null ? null : !form.destinationTyped}
+                    onPick={(h) => pickPlace("destination", h)}
+                    onType={(t) => typePlace("destination", t)}
                     required
-                    value={form.destination}
-                    onChange={(e) => update("destination", e.target.value)}
-                    className={inputClass}
-                    placeholder="Enter destination location"
+                    canAdd={isAdmin}
                   />
                   <span className="mt-1 text-xs text-accent-text">Custom Input — enter destination manually, no auto-fill from customer</span>
                 </>
@@ -2093,36 +2659,321 @@ export function TripFormDialog({
                 <>
                   <div className={`${inputClass} flex cursor-not-allowed items-center bg-fill-1 text-text-primary`}>
                     <span className={form.destination ? "" : "text-text-tertiary"}>
-                      {form.destination || "Select a route below"}
+                      {form.destination || (form.useYardCfs ? "Pick from View All CFS / Yard" : "Select a route above")}
                     </span>
                   </div>
                   <span className="mt-1 text-xs text-text-tertiary">
-                    Set automatically when you select a route from Available Routes above
+                    {form.useYardCfs ? "Set with \u201cSet as Destination\u201d in View All CFS / View All Yard" : "Set automatically when you select a route from Available Routes above"}
                   </span>
                 </>
+              )}
+              {destTypedMode && form.destinationTyped && form.destination && (
+                <span className="mt-1 text-xs text-warning-text">Not from the place list (typed). The km may be rough.</span>
               )}
             </Field>
 
             <Field label="Approximate KM">
-              <DecimalInput
-                type="number"
-                min="0"
-                step="1"
-                value={form.approxKm ?? ""}
-                onChange={(e) => update("approxKm", e.target.value)}
-                onWheel={(e) => e.currentTarget.blur()}
-                className={inputClass}
-                placeholder="Enter approximate KM"
-              />
-              <span className="mt-1 text-xs text-text-tertiary">
-                Auto-fetched from customer destination — editable if needed. Used as baseline for ±10% KM variance check in trip sheet.
-              </span>
+              <div className="relative">
+                <DecimalInput
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={form.approxKm ?? ""}
+                  onChange={(e) => setForm((prev) => ({ ...prev, approxKm: e.target.value, approxKmSource: "typed", approxKmBy: user?.name ?? "" }))}
+                  onWheel={(e) => e.currentTarget.blur()}
+                  className={`${inputClass} pr-12`}
+                  placeholder="0"
+                />
+                <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-body-medium text-text-tertiary">km</span>
+              </div>
+              {/* Where the number comes from: one line, never a paragraph. */}
+              {facilityKm?.status === "loading" ? (
+                <span className="mt-1.5 flex items-center gap-1.5 text-xs text-text-tertiary">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Measuring the road distance…
+                </span>
+              ) : facilityKm?.status === "ok" ? (() => {
+                const km = String(Math.round(facilityKm.km));
+                // "21.00" in the box is the same as 21: compare numbers, not text.
+                const inBox = form.approxKm === "" || form.approxKm == null ? null : Number(form.approxKm);
+                const matches = inBox !== null && Math.round(inBox) === Number(km);
+                const kmText = `${facilityKm.km.toLocaleString("en-IN")} km`;
+                return (
+                  <>
+                    {/* A → B, boarding-pass style: the route line on top, the two names under its ends. */}
+                    <div
+                      className={cn(
+                        "mt-2 flex flex-col justify-center gap-1.5 rounded-xl border px-3.5 py-2.5",
+                        facilityKm.rough ? "border-warning-border bg-warning-surface" : "border-success-border bg-success-surface",
+                      )}
+                      title={`${facilityKm.from} → ${facilityKm.to}: ${kmText} by road, one way${facilityKm.rough ? " (rough)" : ""}`}
+                    >
+                      <div className="flex items-center">
+                        <span className={cn("h-2.5 w-2.5 shrink-0 rounded-full border-2 bg-background-primary-default", facilityKm.rough ? "border-warning-text" : "border-success-text")} />
+                        <span className={cn("mx-1 h-0 flex-1 border-t-2 border-dotted", facilityKm.rough ? "border-warning-border-strong" : "border-success-border-strong")} />
+                        <span className={cn(
+                          "shrink-0 rounded-full border bg-background-primary-default px-2.5 py-0.5 text-caption-1-semibold tabular-nums shadow-sm",
+                          facilityKm.rough ? "border-warning-border text-warning-text" : "border-success-border text-success-text",
+                        )}>
+                          {facilityKm.rough ? `≈ ${kmText}` : kmText}
+                        </span>
+                        <span className={cn("mx-1 h-0 flex-1 border-t-2 border-dotted", facilityKm.rough ? "border-warning-border-strong" : "border-success-border-strong")} />
+                        <MapPin className={cn("h-4 w-4 shrink-0", facilityKm.rough ? "text-warning-text" : "text-success-text")} />
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4 text-caption-1-semibold text-text-primary">
+                        <span className="min-w-0 truncate" title={facilityKm.from}>{facilityKm.from}</span>
+                        <span className="min-w-0 truncate text-right" title={facilityKm.to}>{facilityKm.to}</span>
+                      </div>
+                    </div>
+                    {facilityKm.rough && (
+                      <span className="mt-1.5 flex items-center gap-1.5 text-xs text-warning-text">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> Rough: a place on this route wasn&apos;t found exactly. Check the km, or pin the route on Our Customers{facilityKm.source === "recalculated" && saveRouteKm ? " (so Our Customers wasn’t updated)" : ""}.
+                      </span>
+                    )}
+                    {facilityKm.saved && (
+                      <span className="mt-1.5 flex items-center gap-1.5 text-xs text-success-text">
+                        <Check className="h-3.5 w-3.5 shrink-0" /> Saved to this route in Our Customers.
+                      </span>
+                    )}
+                    {!matches && (
+                      <button
+                        type="button"
+                        onClick={() => { autoKm.current = km; setForm((prev) => ({ ...prev, approxKm: km, approxKmSource: facilityKm.source })); }}
+                        className={cn("mt-1.5 self-start text-xs font-semibold underline-offset-2 hover:underline", facilityKm.rough ? "text-warning-text" : "text-success-text")}
+                      >
+                        Use {km} km{inBox !== null ? ` instead of ${inBox.toLocaleString("en-IN")}` : ""}
+                      </button>
+                    )}
+                  </>
+                );
+              })() : facilityKm?.status === "note" ? (
+                <span className="mt-1.5 flex items-center gap-1.5 text-xs text-text-tertiary">
+                  <Info className="h-3.5 w-3.5 shrink-0" /> {facilityKm.text}
+                </span>
+              ) : routeKmOn && !form.useYardCfs ? null : (
+                <span className="mt-1.5 text-xs text-text-tertiary">
+                  {form.useYardCfs
+                    ? "Fills in from the CFS / yard map pins."
+                    : form.useCustomRoute || isShifting || isReturnTrip
+                      ? "Type it, or Calculate it from the Origin and Destination."
+                      : "Fills in from the customer\u2019s route."} Baseline for the ±10% km check.
+                </span>
+              )}
+              {/* No route card: Calculate from the typed places, for this trip only. */}
+              {typedKmOn && (
+                <button
+                  type="button"
+                  onClick={recalcTypedKm}
+                  disabled={facilityKm?.status === "loading"}
+                  className="mt-2 flex h-8 items-center gap-1.5 self-start rounded-lg border border-accent-border bg-accent-surface px-3 text-caption-1-semibold text-accent-text transition-colors hover:bg-accent-surface-strong disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {facilityKm?.status === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <MapPin className="h-4 w-4" />}
+                  {form.approxKm ? "Recalculate" : "Calculate"}
+                </button>
+              )}
+              {/* Where this trip's km came from — saved with the trip, shown on the Booking Sheet. */}
+              {form.approxKm
+                ? approxKmNote(form.approxKmSource, form.approxKmBy || user?.name) && (
+                  <span className="mt-1.5 flex items-center gap-1.5 text-xs text-text-secondary">
+                    <Info className="h-3.5 w-3.5 shrink-0" /> {approxKmNote(form.approxKmSource, form.approxKmBy || user?.name)}
+                  </span>
+                )
+                : routeKmOn && !form.useYardCfs && !(savedRouteKm > 0) && facilityKm?.status !== "loading" && (
+                  <span className="mt-1.5 flex items-center gap-1.5 text-xs text-warning-text">
+                    <Info className="h-3.5 w-3.5 shrink-0" /> No km saved for this route in Our Customers.
+                  </span>
+                )}
+              {/* Calculate / Recalculate from the map, for this trip — and Our Customers when ticked. */}
+              {routeKmOn && !form.useYardCfs && (
+                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <button
+                    type="button"
+                    onClick={recalcRouteKm}
+                    disabled={facilityKm?.status === "loading"}
+                    className="flex h-8 items-center gap-1.5 rounded-lg border border-accent-border bg-accent-surface px-3 text-caption-1-semibold text-accent-text transition-colors hover:bg-accent-surface-strong disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {facilityKm?.status === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <MapPin className="h-4 w-4" />}
+                    {savedRouteKm > 0 || form.approxKm ? "Recalculate" : "Calculate"}
+                  </button>
+                  {canManage && (
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+                      <input
+                        type="checkbox"
+                        checked={saveRouteKm}
+                        onChange={(e) => setSaveRouteKm(e.target.checked)}
+                        className="h-4 w-4 rounded border-border-button-default accent-accent-solid"
+                      />
+                      Also update Our Customers
+                    </label>
+                  )}
+                </div>
+              )}
               {Number(form.approxKm) > IMPLAUSIBLE_APPROX_KM && (
                 <p className="mt-1 text-xs text-danger-text">
                   {Number(form.approxKm).toLocaleString("en-IN")} km looks unusually high for a single trip — please double-check this wasn&apos;t entered by mistake.
                 </p>
               )}
             </Field>
+
+            {/* Return Trip: the trip it comes back after, and the empty run to this pickup. */}
+            {isOutstation && form.returnOfTripId && (
+              <Field label="Empty run before this trip" group>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent-border bg-accent-surface px-3 py-2 text-xs text-accent-text">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <TruckIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">After <b>{form.returnOfTripCode || "the last trip"}</b>{form.returnOfDestination ? <> · ended at <b>{form.returnOfDestination}</b></> : null}</span>
+                  </span>
+                  <button type="button" onClick={() => { void askDetach(); }} className="font-semibold underline-offset-2 hover:underline">Detach</button>
+                </div>
+                {afterOut?.status === "loading" ? (
+                  <span className="mb-2 flex items-center gap-1.5 text-xs text-text-tertiary">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Working out the empty run…
+                  </span>
+                ) : afterOut?.status === "note" ? (
+                  <span className="mb-2 flex items-center gap-1.5 text-xs text-text-tertiary">
+                    <Info className="h-3.5 w-3.5 shrink-0" /> {afterOut.text}
+                  </span>
+                ) : afterOut?.status === "ok" && afterOut.kind === "choose" ? (
+                  <div className="mb-2 flex flex-col gap-2">
+                    <p className="text-xs text-text-secondary">
+                      {afterOut.code} ended at <b>{afterOut.drop}</b>. How did the truck reach <b>{afterOut.pickup}</b>?
+                    </p>
+                    {([
+                      { src: "direct" as const, km: afterOut.direct, title: `Straight from ${afterOut.drop}`, sub: `${afterOut.drop} \u2192 ${afterOut.pickup}` },
+                      { src: "via_base" as const, km: afterOut.via, title: `Back to ${afterOut.start} first, then to ${afterOut.pickup}`,
+                        sub: `${afterOut.back.toLocaleString("en-IN")} + ${afterOut.onward.toLocaleString("en-IN")} km` },
+                    ]).map((o) => {
+                      const on = form.emptyKmSource === o.src;
+                      return (
+                        <button
+                          key={o.src}
+                          type="button"
+                          onClick={() => setForm((prev) => ({ ...prev, emptyKmBefore: String(o.km), emptyKmSource: o.src, emptyKmBy: "" }))}
+                          className={cn(
+                            "flex items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors",
+                            on ? "border-accent-border-strong bg-accent-surface" : "border-separator-border bg-background-primary-default hover:bg-fill-2",
+                          )}
+                        >
+                          <span className={cn("flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2", on ? "border-accent-solid" : "border-border-button-default")}>
+                            {on && <span className="h-2 w-2 rounded-full bg-accent-solid" />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-caption-1-semibold text-text-primary">{o.title}</span>
+                            <span className="block text-xs text-text-tertiary">{o.sub}</span>
+                          </span>
+                          <span className="shrink-0 text-caption-1-semibold tabular-nums text-text-primary">{afterOut.sure ? "" : "\u2248 "}{o.km.toLocaleString("en-IN")} km</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : afterOut?.status === "ok" ? (
+                  <span className="mb-2 flex items-center gap-1.5 text-xs text-success-text">
+                    <MapPin className="h-3.5 w-3.5 shrink-0" />
+                    {afterOut.kind === "same"
+                      ? `0 km, picks up where ${afterOut.code} dropped.`
+                      : `Back to ${afterOut.start} empty after ${afterOut.code}: ${afterOut.km.toLocaleString("en-IN")} km (${afterOut.drop} \u2192 ${afterOut.start}).`}
+                  </span>
+                ) : null}
+                <div className="relative">
+                  <DecimalInput
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={form.emptyKmBefore ?? ""}
+                    onChange={(e) => setForm((prev) => ({ ...prev, emptyKmBefore: e.target.value, emptyKmSource: "typed", emptyKmBy: user?.name ?? "" }))}
+                    onWheel={(e) => e.currentTarget.blur()}
+                    className={`${inputClass} pr-12`}
+                    placeholder="0"
+                  />
+                  <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-body-medium text-text-tertiary">km</span>
+                </div>
+                {form.emptyKmBefore !== "" && form.emptyKmBefore != null && emptyKmNote(form.emptyKmSource, form.emptyKmBy || user?.name) && (
+                  <span className="mt-1.5 flex items-center gap-1.5 text-xs text-text-secondary">
+                    <Info className="h-3.5 w-3.5 shrink-0" /> {emptyKmNote(form.emptyKmSource, form.emptyKmBy || user?.name)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { void measureAfterOutstation(true); }}
+                  disabled={afterOut?.status === "loading"}
+                  className="mt-2 flex h-8 items-center gap-1.5 self-start rounded-lg border border-accent-border bg-accent-surface px-3 text-caption-1-semibold text-accent-text transition-colors hover:bg-accent-surface-strong disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {afterOut?.status === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <MapPin className="h-4 w-4" />}
+                  Recalculate
+                </button>
+              </Field>
+            )}
+
+            {isReturnTrip && (form.returnOfTripId ? (
+              <Field label="Empty run before this trip" group>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent-border bg-accent-surface px-3 py-2 text-xs text-accent-text">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <TruckIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">Return of <b>{form.returnOfTripCode || "the last trip"}</b>{form.returnOfDestination ? <> · ended at <b>{form.returnOfDestination}</b></> : null}</span>
+                  </span>
+                  <button type="button" onClick={() => { void askDetach(); }} className="font-semibold underline-offset-2 hover:underline">Detach</button>
+                </div>
+                <div className="relative">
+                  <DecimalInput
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={form.emptyKmBefore ?? ""}
+                    onChange={(e) => setForm((prev) => ({ ...prev, emptyKmBefore: e.target.value, emptyKmSource: "typed", emptyKmBy: user?.name ?? "" }))}
+                    onWheel={(e) => e.currentTarget.blur()}
+                    className={`${inputClass} pr-12`}
+                    placeholder="0"
+                  />
+                  <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-body-medium text-text-tertiary">km</span>
+                </div>
+                {emptyRun?.status === "loading" ? (
+                  <span className="mt-1.5 flex items-center gap-1.5 text-xs text-text-tertiary">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Measuring the empty run…
+                  </span>
+                ) : emptyRun?.status === "ok" ? (
+                  <span className={cn("mt-1.5 flex items-center gap-1.5 text-xs", emptyRun.sure ? "text-success-text" : "text-warning-text")}>
+                    <MapPin className="h-3.5 w-3.5 shrink-0" />
+                    {emptyRun.same
+                      ? `0 km, picks up where ${form.returnOfTripCode || "that trip"} dropped.`
+                      : `Empty run from ${form.returnOfTripCode || "that trip"}\u2019s drop (${emptyRun.from}) to this pickup (${emptyRun.to}): ${emptyRun.sure ? "" : "\u2248 "}${Math.round(emptyRun.km).toLocaleString("en-IN")} km.`}
+                  </span>
+                ) : emptyRun?.status === "note" ? (
+                  <span className="mt-1.5 flex items-center gap-1.5 text-xs text-text-tertiary">
+                    <Info className="h-3.5 w-3.5 shrink-0" /> {emptyRun.text}
+                  </span>
+                ) : null}
+                {emptyRun?.status === "ok" && !emptyRun.sure && (
+                  <span className="mt-1 flex items-center gap-1.5 text-xs text-warning-text">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> Rough: a place wasn&apos;t found exactly. Check the km.
+                  </span>
+                )}
+                {form.emptyKmBefore !== "" && form.emptyKmBefore != null && emptyKmNote(form.emptyKmSource, form.emptyKmBy || user?.name) && (
+                  <span className="mt-1.5 flex items-center gap-1.5 text-xs text-text-secondary">
+                    <Info className="h-3.5 w-3.5 shrink-0" /> {emptyKmNote(form.emptyKmSource, form.emptyKmBy || user?.name)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { void measureEmptyRun(true); }}
+                  disabled={emptyRun?.status === "loading"}
+                  className="mt-2 flex h-8 items-center gap-1.5 self-start rounded-lg border border-accent-border bg-accent-surface px-3 text-caption-1-semibold text-accent-text transition-colors hover:bg-accent-surface-strong disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {emptyRun?.status === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <MapPin className="h-4 w-4" />}
+                  {form.emptyKmBefore !== "" && form.emptyKmBefore != null ? "Recalculate" : "Calculate"}
+                </button>
+              </Field>
+            ) : returnCand ? (
+              <Field label="Empty run before this trip" group>
+                <button
+                  type="button"
+                  disabled={returnCand.adminOnly && !isAdmin}
+                  onClick={() => { void pickReturn(returnCand); }}
+                  className="flex h-9 items-center gap-1.5 self-start rounded-lg border border-accent-border bg-accent-surface px-3 text-caption-1-semibold text-accent-text transition-colors hover:bg-accent-surface-strong"
+                >
+                  <TruckIcon className="h-4 w-4" /> Attach to {returnCand.tripCode} ({returnCand.origin || "?"} → {returnCand.destination || "?"})
+                </button>
+                <span className="mt-1 text-xs text-text-tertiary">This truck&apos;s last trip. Attach it to measure the empty run to this pickup.</span>
+              </Field>
+            ) : null)}
 
           </div>
         </section>
@@ -2162,147 +3013,11 @@ export function TripFormDialog({
           </div>
         </section>
 
-        {/* Vehicle & Trip Assignment */}
-        <section className="flex flex-col gap-5">
-          <p className={sectionHeadingClass}>Vehicle &amp; Trip Assignment</p>
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-            <Field label="Scheduled Trip Date" required>
-              <DatePickerInput
-                required
-                value={form.scheduledDate}
-                onChange={(v) => update("scheduledDate", v)}
-              />
-            </Field>
-
-            <Field label="Assigned Vehicle" className="sm:col-span-2">
-              <GlassCombobox
-                value={vehicleAssignmentId}
-                onChange={(val) => {
-                  if (assignableDrivers.some((a) => a.driver.driverId === val)) handleVehicleChange(val);
-                }}
-                options={[
-                  ...assignableDrivers.map(a => ({
-                    value: a.driver.driverId,
-                    label: `${a.truck.registrationNumber} — ${a.driver.name} (${a.truck.truckId})`,
-                    disabled: a.isActive,
-                  })),
-                  // Shown for visibility only; onChange above ignores them.
-                  ...unassignedTrucks.map(t => ({
-                    value: `no-driver:${t.truckId}`,
-                    label: `${t.registrationNumber} (${t.truckId})`,
-                    disabled: true,
-                    badge: "Driver Not Assigned",
-                    badgeTone: "red" as const,
-                  })),
-                ]}
-                placeholder={assignableDrivers.length === 0 ? "No vehicles available" : "Select a vehicle"}
-              />
-              {selectedAssignment && (
-                <div className="mt-2 flex flex-col gap-3 rounded-xl border border-separator-border bg-fill-1 px-4 py-3.5 shadow-sm">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-inverse text-on-solid shadow-sm">
-                      <TruckIcon className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-body-semibold text-text-primary">
-                        {selectedAssignment.truck.registrationNumber}
-                        <span className="ml-1.5 font-normal text-text-tertiary">({selectedAssignment.truck.truckId})</span>
-                      </p>
-                      <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-text-secondary">
-                        <User className="h-3 w-3 shrink-0 text-text-tertiary" />
-                        {selectedAssignment.driver.name}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-                      {selectedTruckBranch && (
-                        <span className="rounded-full border border-accent-border bg-accent-surface px-2 py-0.5 text-caption-2-semibold text-accent-text">
-                          {selectedTruckBranch}
-                        </span>
-                      )}
-                      {compensationPct !== null && (
-                        <span className="rounded-full border border-success-border bg-success-surface px-2 py-0.5 text-caption-2-semibold text-success-text">
-                          {compensationPct}% Comp.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Quick branch change — same pattern as Our Fleet's truck cards */}
-                  {branches.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 border-t border-separator-border pt-3">
-                      <span className="mr-0.5 shrink-0 text-caption-2-semibold text-text-tertiary">
-                        Branch
-                      </span>
-                      {branches.map((branch) => {
-                        const active = selectedTruckBranch === branch.name;
-                        return (
-                          <button
-                            key={branch.id}
-                            type="button"
-                            onClick={() => handleChangeVehicleBranch(selectedAssignment.truck, branch.name)}
-                            className={cn(
-                              "rounded-full border px-2.5 py-1 text-caption-2-semibold transition-colors",
-                              active
-                                ? "border-border-button-hover bg-inverse text-on-solid"
-                                : "border-separator-border bg-fill-1 text-text-secondary hover:border-border-button-default hover:bg-fill-3"
-                            )}
-                          >
-                            {branch.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </Field>
-
-            {vehicleAssignmentId && (
-              <Field label="Vehicle Registration Number">
-                <input
-                  type="text"
-                  readOnly
-                  disabled
-                  value={selectedAssignment?.truck.registrationNumber ?? ""}
-                  className={`${inputClass} cursor-not-allowed bg-fill-1 text-text-secondary`}
-                />
-              </Field>
-            )}
-
-            {vehicleAssignmentId && (
-              <Field label="Driver" required>
-                <GlassCombobox
-                  value={form.driverId}
-                  onChange={(val) => {
-                    update("driverId", val);
-                    if (val === vehicleAssignmentId) update("driverChangeRemark", "");
-                  }}
-                  options={drivers.map(d => ({ value: d.driverId, label: d.name }))}
-                  placeholder="Select driver"
-                />
-              </Field>
-            )}
-
-            {vehicleAssignmentId && form.driverId && form.driverId !== vehicleAssignmentId && (
-              <Field label="Reason for Driver Change" required className="sm:col-span-2">
-                <textarea
-                  required
-                  rows={3}
-                  value={form.driverChangeRemark}
-                  onChange={(e) => update("driverChangeRemark", e.target.value)}
-                  placeholder="Enter reason for driver change"
-                  className={`${inputClass} resize-none`}
-                />
-              </Field>
-            )}
-          </div>
-        </section>
-
         {/* Payment & Advances */}
         <section className="flex flex-col gap-5">
           <p className={sectionHeadingClass}>Payment &amp; Advances</p>
           {isShifting && (
-            <Field label="Is Billing Applicable?">
+            <Field label="Is Billing Applicable?" group>
               <div className="relative flex w-fit rounded-full border border-separator-border bg-fill-2 p-1">
                 <span
                   className={`absolute top-1 bottom-1 left-1 w-20 rounded-full bg-background-primary-default shadow-sm transition-transform duration-200 ease-out ${
@@ -2423,7 +3138,7 @@ export function TripFormDialog({
             </Field>
 
             {isReturnTrip && (
-              <Field label="Is Batta Applicable">
+              <Field label="Is Batta Applicable" group>
                 <div className="relative flex w-fit rounded-full border border-separator-border bg-fill-2 p-1">
                   <span
                     className={`absolute top-1 bottom-1 left-1 w-20 rounded-full bg-background-primary-default shadow-sm transition-transform duration-200 ease-out ${
@@ -2553,7 +3268,11 @@ export function TripFormDialog({
                 </span>
               )}
               {hireIsManual && !isReturnTrip && !isOpenLoad && !isShifting && (
-                <span className="mt-1 text-xs text-warning-text">Custom input — enter the hire amount manually</span>
+                <span className="mt-1 text-xs text-warning-text">
+                  {form.useYardCfs && !form.useCustomRoute && !form.useCustomCustomer
+                    ? "CFS / Yard trip — enter the hire amount"
+                    : "Custom input — enter the hire amount manually"}
+                </span>
               )}
               {isShifting && (
                 <span className="mt-1 text-xs text-warning-text">Shifting trips — enter hire amount manually</span>
@@ -2716,8 +3435,8 @@ export function TripFormDialog({
         title="All CFS"
         icon={Building2}
         kind="CFS"
-        onSetOrigin={(name) => { update("origin", name); setCfsYardDialog(null); }}
-        onSetDestination={(name) => { update("destination", name); setCfsYardDialog(null); }}
+        onSetOrigin={(entry) => { pickPlace("origin", { name: entry.name, district: "", state: "TAMIL NADU", pincode: null, lat: entry.lat, lon: entry.lon, kind: "facility" }); setFacilityEnds((p) => ({ ...p, origin: entry })); setCfsYardDialog(null); }}
+        onSetDestination={(entry) => { pickPlace("destination", { name: entry.name, district: "", state: "TAMIL NADU", pincode: null, lat: entry.lat, lon: entry.lon, kind: "facility" }); setFacilityEnds((p) => ({ ...p, destination: entry })); setCfsYardDialog(null); }}
       />
       <CfsYardListDialog
         open={cfsYardDialog === "yard"}
@@ -2725,8 +3444,8 @@ export function TripFormDialog({
         title="All Yard"
         icon={Warehouse}
         kind="YARD"
-        onSetOrigin={(name) => { update("origin", name); setCfsYardDialog(null); }}
-        onSetDestination={(name) => { update("destination", name); setCfsYardDialog(null); }}
+        onSetOrigin={(entry) => { pickPlace("origin", { name: entry.name, district: "", state: "TAMIL NADU", pincode: null, lat: entry.lat, lon: entry.lon, kind: "facility" }); setFacilityEnds((p) => ({ ...p, origin: entry })); setCfsYardDialog(null); }}
+        onSetDestination={(entry) => { pickPlace("destination", { name: entry.name, district: "", state: "TAMIL NADU", pincode: null, lat: entry.lat, lon: entry.lon, kind: "facility" }); setFacilityEnds((p) => ({ ...p, destination: entry })); setCfsYardDialog(null); }}
       />
     </Dialog>
   );

@@ -42,7 +42,10 @@ export function tripMatchesSearch(trip: Trip, query: string, trucks?: Truck[], d
     (trip.containerNumber1 ?? "").toLowerCase().includes(q) ||
     (trip.containerNumber2 ?? "").toLowerCase().includes(q) ||
     (trip.cargoReference ?? "").toLowerCase().includes(q) ||
-    (customer?.name ?? "").toLowerCase().includes(q)
+    (customer?.name ?? "").toLowerCase().includes(q) ||
+    // A customer typed on the trip ("Use Custom Input"), or the shipper / consignee.
+    (trip.customCustomerName ?? "").toLowerCase().includes(q) ||
+    (trip.shipperConsignee ?? "").toLowerCase().includes(q)
   );
 }
 

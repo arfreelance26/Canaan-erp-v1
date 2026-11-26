@@ -91,3 +91,20 @@ def test_first_sheet_of_a_truck_and_same_day_order(api, api_as, world):
     clerk.post(f"/trips/{d['id']}/sheet", json=_sheet(d, 300, 400), expect=409)
     clerk.post(f"/trips/{c['id']}/sheet", json=_sheet(c, 200, 300))
     clerk.post(f"/trips/{d['id']}/sheet", json=_sheet(d, 300, 400))
+
+
+def test_auto_calculate_on_a_second_trip_the_same_day(api, world):
+    """Auto Calculate (no readings yet): a sheet booked earlier the same day is
+    the previous trip - not the one the day before it."""
+    t0, a, b = _truck_trips(api, world, [3, 1, 1])
+    api.post(f"/trips/{t0['id']}/sheet", json=_sheet(t0, 70000, 70040))
+    api.post(f"/trips/{a['id']}/sheet", json=_sheet(a, 70040, 70080))
+    check = api.post(f"/trips/{b['id']}/sheet/km-check", json={"vehicle_id": b["vehicle_id"]})
+    assert check["previous"]["trip_code"] == a["trip_id"] and check["previous"]["end_km"] == 70080
+    # The first trip of the day still looks back to the day before.
+    check = api.post(f"/trips/{a['id']}/sheet/km-check", json={"vehicle_id": a["vehicle_id"]})
+    assert check["previous"]["trip_code"] == t0["trip_id"]
+    # Readings typed: same-day sheets are still placed by their km.
+    check = api.post(f"/trips/{b['id']}/sheet/km-check",
+                     json={"vehicle_id": b["vehicle_id"], "start_km": 70060, "end_km": 70090})
+    assert any(w["field"] == "start" and a["trip_id"] in w["message"] for w in check["warnings"])

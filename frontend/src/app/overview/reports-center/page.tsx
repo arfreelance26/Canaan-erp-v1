@@ -17,6 +17,8 @@ const AttendanceReportDialog = dynamic(() => import("@/components/reports/Attend
 const TripSummaryReportDialog = dynamic(() => import("@/components/reports/TripSummaryReportDialog").then((m) => m.TripSummaryReportDialog));
 const TruckReportDialog = dynamic(() => import("@/components/reports/TruckReportDialog").then((m) => m.TruckReportDialog));
 const AuditReportDialog = dynamic(() => import("@/components/reports/AuditReportDialog").then((m) => m.AuditReportDialog));
+const TripOverviewReportDialog = dynamic(() => import("@/components/reports/TripOverviewReportDialog").then((m) => m.TripOverviewReportDialog));
+const JourneyOverviewReportDialog = dynamic(() => import("@/components/reports/JourneyOverviewReportDialog").then((m) => m.JourneyOverviewReportDialog));
 const TripHistoryReportDialog = dynamic(() => import("@/components/reports/TripHistoryReportDialog").then((m) => m.TripHistoryReportDialog));
 const ResourceReportDialog = dynamic(() => import("@/components/reports/ResourceReportDialog").then((m) => m.ResourceReportDialog));
 const ApprovalReportDialog = dynamic(() => import("@/components/reports/ApprovalReportDialog").then((m) => m.ApprovalReportDialog));
@@ -34,7 +36,7 @@ type TripPageKind = "trips_assign" | "trips_available" | "trips_current" | "trip
   | "trips_reconciliation" | "trips_verification" | "trips_deleted" | "driver_assign";
 type TyreKind = "tyre_inventory" | "tyre_management" | "tyre_retread" | "tyre_discarded" | "tyre_archive";
 type RecordKind = "driver_record" | "vehicle_record" | "adblue" | "runrecord";
-type Open = `rec-${RecordKind}` | `tyre-${TyreKind}` | `trip-${TripPageKind}` | `res-${ResourceKind}` | `appr-${ApprovalKind}` | `fin-${FinanceKind}` | "work" | "profit" | "customer" | "running" | "proofs" | "att-driver" | "att-staff" | "trips" | "maintenance" | "fuel" | "audit-pending" | "audit-verified" | "audit-flagged" | "trip-history" | null;
+type Open = `rec-${RecordKind}` | `tyre-${TyreKind}` | `trip-${TripPageKind}` | `res-${ResourceKind}` | `appr-${ApprovalKind}` | `fin-${FinanceKind}` | "work" | "profit" | "customer" | "running" | "proofs" | "att-driver" | "att-staff" | "trips" | "maintenance" | "fuel" | "audit-pending" | "audit-verified" | "audit-flagged" | "trip-history" | "trip-overview-report" | "journey-overview-report" | null;
 
 /** Admin only, like Recap Report: the sidebar hides it from other roles, and
  *  this guard sends anyone else who opens the link back home. (Every report
@@ -215,6 +217,24 @@ export default function ReportsCenterPage() {
           text="Trips for a period, a sheet per trip category: every trip with its hire, expenses and Trip Summary, by stage and by customer."
           formats={["PDF", "Excel"]}
           onOpen={() => setOpen("trip-history")}
+        />
+        <ReportCard
+          tour="reports-center-trip-overview"
+          icon={Route}
+          iconCls="border-teal-border bg-teal-surface text-teal-text"
+          title="Trip Overview Report"
+          text="One trip from booking to profit: every field and who entered or changed it, km check, repairs, verification, invoice, P&L, with its Invoice, CAB, DAB and LR attached."
+          formats={["PDF"]}
+          onOpen={() => setOpen("trip-overview-report")}
+        />
+        <ReportCard
+          tour="reports-center-journey-overview"
+          icon={Route}
+          iconCls="border-accent-border bg-accent-surface text-accent-text"
+          title="Journey Overview Report"
+          text="One journey, an Outstation trip and its Return Trips, from booking to profit: the route as run, loaded and empty, the odometer, each trip's paperwork and the profit part by part, with every trip's documents."
+          formats={["PDF"]}
+          onOpen={() => setOpen("journey-overview-report")}
         />
       </ReportSection>
 
@@ -466,11 +486,13 @@ export default function ReportsCenterPage() {
       {open === "audit-verified" && <AuditReportDialog kind="verified" onClose={() => setOpen(null)} />}
       {open === "audit-flagged" && <AuditReportDialog kind="flagged" onClose={() => setOpen(null)} />}
       {open === "trip-history" && <TripHistoryReportDialog onClose={() => setOpen(null)} />}
+      {open === "trip-overview-report" && <TripOverviewReportDialog onClose={() => setOpen(null)} />}
+      {open === "journey-overview-report" && <JourneyOverviewReportDialog onClose={() => setOpen(null)} />}
       {open?.startsWith("res-") && <ResourceReportDialog kind={open.slice(4) as ResourceKind} onClose={() => setOpen(null)} />}
       {open?.startsWith("appr-") && <ApprovalReportDialog kind={open.slice(5) as ApprovalKind} onClose={() => setOpen(null)} />}
       {open?.startsWith("fin-") && <FinanceReportDialog kind={open.slice(4) as FinanceKind} onClose={() => setOpen(null)} />}
       {/* "trip-history" also starts with "trip-": it has its own window above. */}
-      {open?.startsWith("trip-") && open !== "trip-history" && <TripPageReportDialog kind={open.slice(5) as TripPageKind} onClose={() => setOpen(null)} />}
+      {open?.startsWith("trip-") && open !== "trip-history" && open !== "trip-overview-report" && <TripPageReportDialog kind={open.slice(5) as TripPageKind} onClose={() => setOpen(null)} />}
       {open?.startsWith("tyre-") && <TyreReportDialog kind={open.slice(5) as TyreKind} onClose={() => setOpen(null)} />}
       {open?.startsWith("rec-") && <RecordReportDialog kind={open.slice(4) as RecordKind} onClose={() => setOpen(null)} />}
       {open === "proofs" && <ProofPackDialog onClose={() => setOpen(null)} />}

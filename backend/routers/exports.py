@@ -264,13 +264,21 @@ def export_maintenance_report(
     to_date: Optional[str] = Query(None, description="Range end YYYY-MM-DD (inclusive)"),
     search: str = Query("", max_length=100, description="Truck Maintenance's search box (registration or truck ID)"),
     truck_id: Optional[int] = Query(None, description="One truck (trucks.id) — its View Record dialog"),
+    kind: Optional[str] = Query(None, pattern="^(maintenance|in-trip)$", description="View Record's tab"),
+    trip_id: Optional[int] = Query(None, description="One trip's in-trip repairs (trips.id)"),
+    trip_no: Optional[str] = Query(None, max_length=40, description="…or by its trip no. (TRP-2610) — Reports Center"),
     db: Session = Depends(get_db),
 ):
     """Truck Maintenance → View → Excel: the truck-wise report (maintenance_report.py)."""
     from fastapi.responses import Response
     import maintenance_report
     start, end = _report_dates(from_date, to_date)
-    data, filename, _, _ = maintenance_report.build(db, start, end, search, truck_id)
+    if trip_no and not trip_id:
+        t = db.query(models.Trip.id).filter(models.Trip.trip_id == trip_no.strip()).first()
+        if t is None:
+            raise HTTPException(404, f"Trip {trip_no.strip()} not found.")
+        trip_id = t[0]
+    data, filename, _, _ = maintenance_report.build(db, start, end, search, truck_id, kind, trip_id)
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -284,13 +292,21 @@ def preview_maintenance_report(
     to_date: Optional[str] = Query(None),
     search: str = Query("", max_length=100),
     truck_id: Optional[int] = Query(None),
+    kind: Optional[str] = Query(None, pattern="^(maintenance|in-trip)$"),
+    trip_id: Optional[int] = Query(None),
+    trip_no: Optional[str] = Query(None, max_length=40),
     db: Session = Depends(get_db),
 ):
     """The report's sheets for the in-app preview, plus its figures for the PDF
     (lib/maintenance-report-pdf.ts) — so the PDF and the Excel always agree."""
     import maintenance_report
     start, end = _report_dates(from_date, to_date)
-    _, filename, sheets, report = maintenance_report.build(db, start, end, search, truck_id)
+    if trip_no and not trip_id:
+        t = db.query(models.Trip.id).filter(models.Trip.trip_id == trip_no.strip()).first()
+        if t is None:
+            raise HTTPException(404, f"Trip {trip_no.strip()} not found.")
+        trip_id = t[0]
+    _, filename, sheets, report = maintenance_report.build(db, start, end, search, truck_id, kind, trip_id)
     return {"filename": filename, "sheets": sheets, "report": report}
 
 
@@ -586,3 +602,54 @@ def export_vendor_retreads(
     return build_excel_response([("Tyre Retreads", headers, data)], f"vendor_retreads_{name}{suffix}.xlsx")
 
 
+
+
+# ---------------------------------------------------------------------------
+# Trip Overview Report (Reports Center) — one trip, booking to profit
+# ---------------------------------------------------------------------------
+TRIP_OVERVIEW = [Depends(require_roles())]   # Admin only, like the Reports Center
+
+
+@router.get("/trip-overview/search", dependencies=TRIP_OVERVIEW)
+def trip_overview_search(q: str = Query("", max_length=60), db: Session = Depends(get_db)):
+    """Trips to pick from: by trip ID, booking or container number (latest first when empty)."""
+    import trip_overview
+    return trip_overview.search(db, q)
+
+
+@router.get("/trip-overview", dependencies=TRIP_OVERVIEW)
+def trip_overview_report(
+    trip: str = Query(..., min_length=1, max_length=60, description="Trip ID (TRP-1490 or 1490)"),
+    api_km: bool = Query(True, description="Look up the road km with the map service"),
+    db: Session = Depends(get_db),
+    current_user: TokenUser = Depends(get_current_user),
+):
+    import trip_overview
+    t = trip_overview.find(db, trip)
+    if t is None:
+        raise HTTPException(404, f"No trip {trip.strip()} was found.")
+    return trip_overview.collect(db, t, current_user, with_api_km=api_km)
+
+
+# ---------------------------------------------------------------------------
+# Journey Overview Report (Reports Center, Journey Profitability) — a whole
+# journey: the Outstation trip and its Return Trips, booking to profit
+# ---------------------------------------------------------------------------
+@router.get("/journey-overview/search", dependencies=TRIP_OVERVIEW)
+def journey_overview_search(q: str = Query("", max_length=60), db: Session = Depends(get_db)):
+    """Journeys to pick from: any of their trips by trip ID, booking or container number."""
+    import journey_overview
+    return journey_overview.search(db, q)
+
+
+@router.get("/journey-overview", dependencies=TRIP_OVERVIEW)
+def journey_overview_report(
+    trip: str = Query(..., min_length=1, max_length=60, description="Any trip of the journey (TRP-2625 opens TRP-2624's)"),
+    db: Session = Depends(get_db),
+    current_user: TokenUser = Depends(get_current_user),
+):
+    import journey_overview
+    head = journey_overview.find(db, trip)
+    if head is None:
+        raise HTTPException(404, f"{trip.strip()} isn't on a journey: only an Outstation trip and its Return Trips are.")
+    return journey_overview.collect(db, head, current_user)

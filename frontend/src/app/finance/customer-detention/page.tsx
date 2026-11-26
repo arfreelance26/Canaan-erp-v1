@@ -305,7 +305,7 @@ export default function CustomerDetentionPage() {
             <Field label="Note">
               <input value={form.note} maxLength={500} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} className={inputClass} placeholder="e.g. Paid via NEFT" />
             </Field>
-            <Field label="Proof of payment (optional)">
+            <Field label="Proof of payment (optional)" group>
               {form.proof ? (
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-separator-border px-3 py-2 text-sm">
                   <span className="flex min-w-0 items-center gap-2 text-text-primary"><Paperclip className="h-4 w-4 shrink-0" /><span className="truncate">{form.proof.name}</span></span>

@@ -27,6 +27,13 @@ const fmtKm = (v: number) => v.toLocaleString("en-IN", { maximumFractionDigits: 
 const monthName = (ym: string) =>
   new Date(`${ym}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 
+/** Where the km a trip is charged for come from (pl_km.py). */
+const KM_FROM: Record<"approx" | "route" | "sheet", string> = {
+  approx: "Km: this trip's Approx KM (its own loaded distance)",
+  route: "Km: the customer route's Approx Distance (no Approx KM on the trip)",
+  sheet: "Km: the trip sheet's km (no Approx KM on the trip or its route)",
+};
+
 /** Where a steady EMI / documents / maintenance ₹/km comes from, in words. */
 function fixedSource(what: string, cost: number, mode: "Basic" | "Advanced",
   f: { month: string; monthsUsed: number; rates: Record<"Basic" | "Advanced", { km: number }> }): string {
@@ -85,7 +92,7 @@ function dieselMissingReason(mode: Mode, cost: TripBreakdownCost | undefined): s
     : "This truck has no fuel logs in Maintenance → Fuel History to work out its mileage from.";
 }
 
-function Step({
+export function Step({
   label, amount, tone, barPct, emptyText, children, defaultOpen = false,
 }: {
   label: string;
@@ -135,7 +142,7 @@ function Step({
   );
 }
 
-function Line({ label, value, muted }: { label: ReactNode; value: ReactNode; muted?: boolean }) {
+export function Line({ label, value, muted }: { label: ReactNode; value: ReactNode; muted?: boolean }) {
   return (
     <div className="flex items-start justify-between gap-4 py-0.5">
       <span className={muted ? "text-text-tertiary" : ""}>{label}</span>
@@ -144,7 +151,7 @@ function Line({ label, value, muted }: { label: ReactNode; value: ReactNode; mut
   );
 }
 
-function Source({ children }: { children: ReactNode }) {
+export function Source({ children }: { children: ReactNode }) {
   return (
     <p className="mt-1.5 flex items-start gap-1.5 text-[11px] text-text-tertiary">
       <Info className="mt-0.5 h-3 w-3 shrink-0" /> {children}
@@ -339,7 +346,13 @@ export function TripBreakdownDialog({ open, onClose, tripId, mode: pageMode }: P
               {diesel != null && dieselRate != null && (
                 <>
                   <Line label={`${fmtKm(km)} km × ${fmtRate(dieselRate)} per km`} value={fmt(diesel)} />
-                  <Line label={`Km: odometer ${fmtKm(data.km.start)} → ${fmtKm(data.km.end)}`} value={`${fmtKm(km)} km`} muted />
+                  <Line label={KM_FROM[data.km.source]} value={`${fmtKm(km)} km`} muted />
+                  {data.km.source !== "sheet" && (
+                    <Line label={`The sheet ran ${fmtKm(data.km.sheet)} km (odometer ${fmtKm(data.km.start)} → ${fmtKm(data.km.end)}); the rest is Empty running, a line of its own`} value="" muted />
+                  )}
+                  {data.km.source === "sheet" && data.km.sheet === km && (
+                    <Line label={`Odometer ${fmtKm(data.km.start)} → ${fmtKm(data.km.end)}`} value="" muted />
+                  )}
                   {cost?.dieselPrice && cost.mileage ? (
                     <>
                       <Line label={`Diesel per km = ₹${cost.dieselPrice.toFixed(2)} per litre ÷ ${cost.mileage.toFixed(2)} km per litre`} value={`${fmtRate(dieselRate)}/km`} muted />

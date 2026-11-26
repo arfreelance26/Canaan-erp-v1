@@ -29,6 +29,12 @@ to one would have made them disagree. Now both read compute():
          Net    = Trip Profit − Diesel − AdBlue − Tyres − Maintenance − EMI − Documents
                   (a missing rate counts as 0 and is listed in `incomplete`)
 
+KM      A trip's KM is its loaded distance (Approx KM, else the route's,
+        else its sheet's), and what the sheets ran beyond that is Empty
+        running: its own rows (no hire, no expenses; Diesel and Truck Expenses
+        at the truck's per-km rates, as of the sheet's month), taken off the
+        period's Final Profit (pl_km.py). A truck's km stay its odometer km.
+
 "Profitable" / "loss" means AFTER ALL COSTS everywhere: Final Profit for a
 trip, Net Profit for a truck. Trips under audit review are listed but left out
 of every total and count.
@@ -137,14 +143,19 @@ def truck_money(e: dict, R: dict, mode: str, trips: list[dict] | None = None) ->
     p = R["truck_parts"].get(e["truck_id"]) or {}
     d_rate, t_rate, a_rate = p.get("fuel"), p.get("tyre"), p.get("adblue")
     diesel = 0.0 if km <= 0 else (km * d_rate if d_rate is not None else None)
+    # trips: its trip rows and empty-running rows. Each month's rate weighted by
+    # the km run at it, applied to the truck's odometer km.
     counted = [t for t in (trips or []) if not t.get("excluded_from_totals") and float(t.get("total_km") or 0) > 0]
     if mode in ("Basic", "Advanced") and counted and all(t["money"].get("diesel_month") for t in counted):
+        wkm = sum(float(t["total_km"]) for t in counted)
         rates = [t["money"]["diesel_month"]["diesel_rate"] for t in counted]
-        diesel = None if any(r is None for r in rates) else sum(float(t["total_km"]) * r for t, r in zip(counted, rates))
-        d_rate = diesel / km if diesel is not None and km > 0 else None
+        d_rate = None if any(r is None for r in rates) or wkm <= 0 else \
+            sum(float(t["total_km"]) * r for t, r in zip(counted, rates)) / wkm
+        diesel = km * d_rate if d_rate is not None and km > 0 else (0.0 if km <= 0 else None)
         if mode == "Advanced":
             tr = [t["money"]["diesel_month"]["tyre_rate"] for t in counted]
-            t_rate = None if any(r is None for r in tr) else sum(float(t["total_km"]) * r for t, r in zip(counted, tr)) / km
+            t_rate = None if any(r is None for r in tr) or wkm <= 0 else \
+                sum(float(t["total_km"]) * r for t, r in zip(counted, tr)) / wkm
     # AdBlue: km × the truck's AdBlue ₹/km. No rate yet (fewer than 2 AdBlue
     # fills) counts as 0 — shown in the panel, not flagged as missing data.
     adblue = 0.0 if km <= 0 or a_rate is None else km * a_rate
@@ -166,25 +177,35 @@ def truck_money(e: dict, R: dict, mode: str, trips: list[dict] | None = None) ->
     }
 
 
-def reconcile(e: dict, money: dict, truck_trips: list[dict]) -> dict:
+def reconcile(e: dict, money: dict, truck_trips: list[dict], empties: list[dict] | None = None,
+              gaps: list[dict] | None = None) -> dict:
     """Why the Trucks tab's Net Profit differs from the sum of this truck's
     trips' Final Profit. The Trucks tab counts the period's ACTUAL maintenance
     bills, the full EMI for the period (paid even on idle days) and the
     documents' period share; each trip carries km × those costs' ₹/km instead.
-    Exactly:  Net = trips_final + maintenance + emi + documents + other
-    (each term is the cost NOT covered by the trips — negative = extra cost)."""
+    Exactly:  Net = trips_final + empty_running + between_sheets + maintenance + emi + documents + other
+    (each term is the cost NOT covered by the trips — negative = extra cost;
+    empty_running: the cost of the km its sheets ran beyond the trips' own;
+    between_sheets: of the km between its sheets, on no sheet at all)."""
     counted = [t for t in truck_trips if not t.get("excluded_from_totals")]
     judged = [t for t in counted if t["money"]["final_profit"] is not None]
     trips_final = sum(t["money"]["final_profit"] for t in judged)
-    itemised = bool(judged) and all(t["money"]["split"] for t in judged)
-    side = lambda k: sum((t["money"]["split"] or {}).get(k) or 0 for t in judged) if itemised else 0.0
+    e_judged = [x for x in (empties or []) if not x.get("excluded_from_totals") and x["money"]["final_profit"] is not None]
+    empty_running = sum(x["money"]["final_profit"] for x in e_judged)
+    g_judged = [x for x in (gaps or []) if x["money"]["final_profit"] is not None]
+    between = sum(x["money"]["final_profit"] for x in g_judged)
+    both = judged + e_judged + g_judged
+    itemised = bool(judged) and all(t["money"]["split"] for t in both)
+    side = lambda k: sum((t["money"]["split"] or {}).get(k) or 0 for t in both) if itemised else 0.0
     actual = {"maintenance": float(e["maintenance_expenses"]), "emi": float(e["emi_share"]),
               "documents": float(e["document_share"])}
     on_trips = {"maintenance": side("maintenance"), "emi": side("emi"), "documents": side("compliance")}
     terms = {k: (on_trips[k] - actual[k]) if itemised or not judged else 0.0 for k in actual}
-    other = money["net"] - trips_final - sum(terms.values())
+    other = money["net"] - trips_final - empty_running - between - sum(terms.values())
     return {
         "trips_final": trips_final, "trips_judged": len(judged), "trips_counted": len(counted),
+        "empty_running": empty_running, "empty_km": sum(float(x["km"]) for x in e_judged),
+        "between_sheets": between, "between_km": sum(float(x["km"]) for x in (gaps or [])),
         "trips_flagged": len(truck_trips) - len(counted), "itemised": itemised,
         **{k: terms[k] for k in terms},
         **{f"{k}_actual": actual[k] for k in actual},
@@ -194,6 +215,21 @@ def reconcile(e: dict, money: dict, truck_trips: list[dict]) -> dict:
 
 
 _RATE_KEYS = {"diesel_rate", "tyre_rate", "adblue_rate", "cost_per_km", "split_rates", "fixed_month", "diesel_month"}
+
+
+def run_money(db: Session, R: dict, mode: str, items: list[tuple[str, str | None, float]]) -> list[dict]:
+    """The money of km run with no load - [(truck_id, trip_date, km)] -> trip_money
+    with no hire and no expenses, at that truck's rates for that date's month."""
+    import emi_alloc
+    wanted = {(tid, emi_alloc.trip_month(d)) for tid, d, _ in items if d}
+    fixed = emi_alloc.month_rates(db, wanted)
+    running = emi_alloc.month_running_costs(db, wanted) if mode in ("Basic", "Advanced") else {}
+    out = []
+    for tid, d, km in items:
+        month = emi_alloc.trip_month(d)
+        out.append(trip_money({"total_km": km, "hire_amount": 0, "total_expense": 0}, tid, R,
+                              fixed.get((tid, month)), mode, running.get((tid, month))))
+    return out
 
 
 def _round_money(m: dict) -> None:
@@ -239,6 +275,9 @@ def compute(db: Session, start: date, end: date, mode: str, search: str = "", R:
     running_months = emi_alloc.month_running_costs(db, wanted) if mode in ("Basic", "Advanced") else {}
 
     trips = []
+    all_gaps: list[dict] = []        # Km between a truck's sheets (on no sheet)
+    all_empties: list[dict] = []     # Empty running: the km sheets ran beyond their trips'
+    short_sheets: list[dict] = []    # sheets whose km are less than their trips' loaded km
     for e in entries:
         for t in e.get("trip_rows", []):
             # The truck panel's own trip list shows Trip Profit too.
@@ -249,10 +288,45 @@ def compute(db: Session, start: date, end: date, mode: str, search: str = "", R:
                                        fixed_months.get((e["truck_id"], emi_alloc.trip_month(t.get("trip_date")))), mode,
                                        running_months.get((e["truck_id"], emi_alloc.trip_month(t.get("trip_date")))))}
             trips.append(row)
+        for er in e.get("empty_rows", []):
+            if er["short"] and not er.get("excluded_from_totals"):
+                short_sheets.append(er)
+            if er["km"] <= 0:
+                continue
+            month = emi_alloc.trip_month(er.get("trip_date"))
+            all_empties.append({**er, "truck_id": e["truck_id"], "registration_number": e.get("registration_number") or "",
+                                "disposal": e.get("disposal"), "total_km": er["km"],
+                                "money": trip_money({"total_km": er["km"], "hire_amount": 0, "total_expense": 0},
+                                                    e["truck_id"], R, fixed_months.get((e["truck_id"], month)), mode,
+                                                    running_months.get((e["truck_id"], month)))})
+        # Km between this truck's sheets: the odometer ran them, no sheet holds
+        # them - costed like empty running, on the Trucks tab only.
+        for g in e.get("gap_rows", []):
+            month = emi_alloc.trip_month(g.get("trip_date"))
+            all_gaps.append({**g, "truck_id": e["truck_id"], "total_km": g["km"],
+                             "money": trip_money({"total_km": g["km"], "hire_amount": 0, "total_expense": 0},
+                                                 e["truck_id"], R, fixed_months.get((e["truck_id"], month)), mode,
+                                                 running_months.get((e["truck_id"], month)))})
     all_trip_count = len(trips)
     all_trips = trips
     if q:
         trips = [t for t in trips if trip_matches(q, t)]
+    # Km between two sheets (on no sheet) are an empty run too: a row of the Trips
+    # tab, next to the trip they led to. The trucks already count them (gap_rows).
+    import pl_km
+    between = [{**g, "kind": "between", "trip_id": g.get("to_id"), "trip_code": g["to_trip"],
+                "trips": [g["from_trip"], g["to_trip"]], "from": g.get("from_place") or "", "to": g.get("to_place") or "",
+                "sheet_km": float(g["km"]), "loaded_km": 0.0, "short": False, "legs": [],
+                "registration_number": next((e.get("registration_number") or "" for e in entries
+                                             if e["truck_id"] == g["truck_id"]), ""),
+                "excluded_from_totals": False} for g in all_gaps]
+    for x in all_empties + between:
+        x["route_text"] = pl_km.route_text(x)
+    empties = [x for x in all_empties + between if not q or _matches(q, x["trip_code"], " ".join(x["trips"]), x["truck_id"],
+                                                           x["registration_number"], x["from"], x["to"])]
+    e_counted = [x for x in empties if not x.get("excluded_from_totals")]
+    e_judged = [x for x in e_counted if x["money"]["final_profit"] is not None]
+    empty_cost = -sum(x["money"]["final_profit"] for x in e_judged)
 
     counted = [t for t in trips if not t.get("excluded_from_totals")]
     with_final = [t for t in counted if t["money"]["final_profit"] is not None]
@@ -274,15 +348,39 @@ def compute(db: Session, start: date, end: date, mode: str, search: str = "", R:
         "profitable_pct": round(profitable / len(with_final) * 100) if with_final else None,
         "non_profitable_pct": round((len(with_final) - profitable) / len(with_final) * 100) if with_final else None,
         "unjudged": len(counted) - len(with_final),
+        # Empty running (its own line): the cost of the km the sheets ran beyond
+        # the trips' own, and Final Profit after it.
+        "empty": {
+            "runs": len(e_counted), "km": _r(sum(float(x["km"]) for x in e_counted)),
+            "diesel": _r(sum(x["money"]["diesel"] or 0 for x in e_judged)),
+            "truck_expenses": _r(sum(x["money"]["truck_expenses"] or 0 for x in e_judged)),
+            "cost": _r(empty_cost), "unjudged": len(e_counted) - len(e_judged),
+            "loaded_km": _r(sum(float(t.get("total_km") or 0) for t in counted)),
+        },
+        "final_after_empty": _r(sum(t["money"]["final_profit"] for t in with_final) - empty_cost) if with_final else None,
     }
 
     # Trucks tab vs Trips tab, per truck — from ALL its trips (not the search's).
     by_truck: dict[str, list[dict]] = {}
     for t in all_trips:
         by_truck.setdefault(t["truck_id"], []).append(t)
-    trucks = [{**e, "money": truck_money(e, R, mode, by_truck.get(e["truck_id"], []))} for e in entries]
+    empty_by_truck: dict[str, list[dict]] = {}
+    for x in all_empties:
+        empty_by_truck.setdefault(x["truck_id"], []).append(x)
+    gap_by_truck: dict[str, list[dict]] = {}
+    for x in all_gaps:
+        gap_by_truck.setdefault(x["truck_id"], []).append(x)
+    trucks = [{**e, "money": truck_money(e, R, mode, by_truck.get(e["truck_id"], []) + empty_by_truck.get(e["truck_id"], [])
+                                         + gap_by_truck.get(e["truck_id"], []))}
+              for e in entries]
     for e in trucks:
-        e["money"]["reconcile"] = reconcile(e, e["money"], by_truck.get(e["truck_id"], []))
+        e["money"]["reconcile"] = reconcile(e, e["money"], by_truck.get(e["truck_id"], []), empty_by_truck.get(e["truck_id"], []),
+                                            gap_by_truck.get(e["truck_id"], []))
+        e["money"]["gaps"] = [{k: x[k] for k in ("trip_id", "from_trip", "to_trip", "from_end_km", "to_start_km", "km", "trip_date")}
+                              | {"cost": -x["money"]["final_profit"] if x["money"]["final_profit"] is not None else None}
+                              for x in gap_by_truck.get(e["truck_id"], [])]
+        e["money"]["km_parts"] = km_parts(e, by_truck.get(e["truck_id"], []), empty_by_truck.get(e["truck_id"], []))
+        e["money"]["fuel_check"] = fuel_check(e, e["money"])
     all_truck_count = len(trucks)
     if q:
         trucks = [e for e in trucks if truck_matches(q, e)]
@@ -306,7 +404,8 @@ def compute(db: Session, start: date, end: date, mode: str, search: str = "", R:
         # Truck Net = Trips' Final + each of these (positive: trips carried more
         # than was really spent). Over every truck, without a search only.
         "why_differ": None if q else {
-            k: _r(sum(x["reconcile"][k] for x in m)) for k in ("maintenance", "emi", "documents", "other")
+            k: _r(sum(x["reconcile"][k] for x in m))
+            for k in ("maintenance", "emi", "documents", "empty_running", "between_sheets", "other")
         } | {"trips_final": _r(sum(x["reconcile"]["trips_final"] for x in m)),
              "idle_trucks": sum(1 for e in trucks if not any(
                  not t.get("excluded_from_totals") for t in by_truck.get(e["truck_id"], []))),
@@ -319,7 +418,7 @@ def compute(db: Session, start: date, end: date, mode: str, search: str = "", R:
     # Round for display only after every sum above used full precision —
     # the Excel adds the unrounded values too, so totals agree to the paisa.
     if rounded:
-        for t in all_trips:
+        for t in all_trips + all_empties + all_gaps:
             _round_money(t["money"])
         for e in trucks:
             _round_money(e["money"])
@@ -329,19 +428,82 @@ def compute(db: Session, start: date, end: date, mode: str, search: str = "", R:
             mine = [t for t in by_truck.get(e["truck_id"], [])
                     if not t.get("excluded_from_totals") and t["money"]["final_profit"] is not None]
             rc["trips_final"] = round(sum(t["money"]["final_profit"] for t in mine), 2)
+            rc["empty_running"] = round(sum(x["money"]["final_profit"] for x in empty_by_truck.get(e["truck_id"], [])
+                                            if not x.get("excluded_from_totals") and x["money"]["final_profit"] is not None), 2)
+            rc["between_sheets"] = round(sum(x["money"]["final_profit"] for x in gap_by_truck.get(e["truck_id"], [])
+                                             if x["money"]["final_profit"] is not None), 2)
             # Rounding paisa go to the biggest line, not a stray "₹0.01 other".
-            residue = round(e["money"]["net"] - rc["trips_final"] - rc["maintenance"] - rc["emi"] - rc["documents"] - rc["other"], 2)
+            residue = round(e["money"]["net"] - rc["trips_final"] - rc["empty_running"] - rc["between_sheets"]
+                            - rc["maintenance"] - rc["emi"] - rc["documents"] - rc["other"], 2)
             if residue:
                 key = max(("maintenance", "emi", "documents", "other"), key=lambda k: abs(rc[k]))
                 rc[key] = round(rc[key] + residue, 2)
     return {
         "mode": mode, "trips": trips, "trip_totals": trip_totals, "all_trip_count": all_trip_count,
+        "empties": empties,
         "trucks": trucks, "truck_totals": truck_totals, "all_truck_count": all_truck_count,
-        "data_health": data_health(db, all_trips),
+        "data_health": {**data_health(db, all_trips, all_empties), "short_sheets": len(short_sheets),
+                        **_gaps(db, [e["truck_id"] for e in entries], start, end),
+                        **_ignored(all_trips), **_fuel_off(trucks)},
     }
 
 
-def data_health(db: Session, all_trips: list[dict]) -> dict:
+FUEL_OFF_PCT = 15      # Fuel bought vs the diesel estimate: flagged beyond this
+
+
+def km_parts(e: dict, trips: list[dict], empties: list[dict]) -> dict:
+    """The truck's km, split: loaded (its trips' own km), empty running (the rest
+    of its sheets' km), between sheets (on no sheet). Their sum can differ from
+    the odometer km a little: a journey's sheet in another period, a short sheet."""
+    loaded = sum(float(t.get("total_km") or 0) for t in trips if not t.get("excluded_from_totals"))
+    empty = sum(float(x["km"]) for x in empties if not x.get("excluded_from_totals"))
+    between = float(e.get("gap_km") or 0)
+    total = float(e.get("total_km") or 0)
+    return {"loaded": round(loaded, 1), "empty": round(empty, 1), "between": round(between, 1), "total": round(total, 1),
+            "empty_pct": round((empty + between) / total * 100, 1) if total > 0 else None}
+
+
+def fuel_check(e: dict, money: dict) -> dict:
+    """Diesel bought in the period (Fuel History) against the diesel estimate
+    (km x diesel per km). A check only - fills don't line up with trips exactly."""
+    fb = e.get("fuel_bought") or {}
+    est, bought = money.get("diesel"), float(fb.get("amount") or 0)
+    base = {"bought": round(bought, 2), "litres": round(float(fb.get("litres") or 0), 2), "fills": int(fb.get("fills") or 0),
+            "estimated": est}
+    if not est or est <= 0 or bought <= 0:
+        return {**base, "diff_pct": None, "off": False}
+    pct = (bought - est) / est * 100
+    return {**base, "diff_pct": round(pct, 1), "off": abs(pct) > FUEL_OFF_PCT}
+
+
+def _ignored(all_trips: list[dict]) -> dict:
+    """Trips whose Approx KM / route km wasn't trusted (pl_km.distrust)."""
+    rows = [t["km_ignored"] | {"truck_id": t["truck_id"]} for t in all_trips if t.get("km_ignored")]
+    rows.sort(key=lambda r: -r["km"])
+    return {"km_ignored": len(rows), "km_ignored_list": rows[:5]}
+
+
+def _fuel_off(trucks: list[dict]) -> dict:
+    off = [{"truck_id": e["truck_id"], **e["money"]["fuel_check"]} for e in trucks
+           if (e["money"].get("fuel_check") or {}).get("off")]
+    off.sort(key=lambda r: -abs(r["diff_pct"]))
+    return {"fuel_off_trucks": len(off), "fuel_off_pct": FUEL_OFF_PCT, "fuel_off_list": off[:5]}
+
+
+def _gaps(db: Session, truck_ids, start: date, end: date) -> dict:
+    """Km between trip sheets worth checking (trip_km.sheet_gaps, over 20 km).
+    Both tabs count them (up to SHEET_GAP_MAX_KM each): Empty run rows on Trip
+    Profitability, charged to the trip after them."""
+    import trip_km
+    gaps = trip_km.sheet_gaps(db, truck_ids, start, end)
+    big = [g for g in gaps if not g["counted"]]
+    return {"sheet_gaps": len(gaps), "sheet_gap_km": round(sum(g["km"] for g in gaps), 2),
+            "sheet_gap_min_km": trip_km.SHEET_GAP_MIN_KM, "sheet_gap_max_km": trip_km.SHEET_GAP_MAX_KM,
+            "sheet_gap_list": gaps[:5], "sheet_gaps_not_counted": len(big),
+            "sheet_gap_not_counted_km": round(sum(g["km"] for g in big), 2)}
+
+
+def data_health(db: Session, all_trips: list[dict], empties: list[dict] | None = None) -> dict:
     """What in the data holds this period's figures back (the page's warning
     box links each to where it's fixed): counted trips with no km on their
     sheet, counted trips whose truck has no diesel rate, trucks with no diesel
@@ -357,6 +519,9 @@ def data_health(db: Session, all_trips: list[dict]) -> dict:
         docs += sum(1 for cost, expiry, _ in COMPLIANCE_COST_DOCS
                     if getattr(truck, expiry) and not float(getattr(truck, cost) or 0) > 0)
     return {
+        # Trips charged on their sheet's km: no Approx KM and no route km
+        # (scripts/fill_route_distances.py fills the routes).
+        "sheet_km_trips": sum(1 for t in counted if t.get("km_source") == "sheet" and float(t.get("total_km") or 0) > 0),
         "no_km_trips": len(no_km),
         "no_diesel_trips": len(no_diesel),
         "no_diesel_trucks": len({t["truck_id"] for t in no_diesel}),

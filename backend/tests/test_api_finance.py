@@ -84,7 +84,7 @@ def test_profit_is_admin_only(api, api_as, world, role):
     window = {"start_date": "2020-01-01", "end_date": "2030-12-31"}
     trip = sheeted_trip(api, world)
     user = api_as(role)
-    for path in ("/pl-summary", "/pl-summary/computed", "/pl-summary/export-preview", "/pl-summary/export"):
+    for path in ("/pl-summary", "/pl-summary/computed", "/pl-summary/journeys", "/pl-summary/export-preview", "/pl-summary/export"):
         user.get(path, params=window, expect=403)
     user.get(f"/pl-summary/trip-breakdown/{trip['id']}", expect=403)
     if role in ("Accounts", "Commercial Manager", "Assistant Commercial Manager"):   # they have Trip History

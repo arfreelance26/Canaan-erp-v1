@@ -51,6 +51,7 @@ const PDF_COLUMNS: Record<ApprovalsReport["kind"], string[]> = {
 
 const STATUS_COLOR: Record<string, RGB> = {
   Pending: AMBER, Approved: GREEN, "Approved — active": GREEN, Rejected: RED, Withdrawn: GREY, "Approved — time up": GREY,
+  "Waiting for verification": AMBER, Verified: GREEN, "Sent back": RED,
   "Up to 7 days": GREEN, "8–30 days": AMBER, "Over 30 days": RED,
   "Under review": AMBER, "Returned — awaiting Auditor": NAVY, "Disputed first": AMBER, Clean: GREEN,
 };

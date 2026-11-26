@@ -17,6 +17,8 @@ export type CustomerPricing = {
   customerDestination: string;
   rate: string;
   commissionAmount?: string;
+  /** A note on this price, typed on Add / Edit Customer Pricing. */
+  remarks?: string;
   status: CustomerPricingStatus | "";
   validFrom?: string;
   validTo?: string;

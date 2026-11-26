@@ -223,7 +223,7 @@ export function FinalCustomerPricingFormDialog({ open, onClose, onSave, initialD
             // Legacy row created before final pricing linked to a specific
             // destination id — its old text label matched more than one
             // route, so pick which one this entry actually belongs to.
-            <Field label="Confirm Route" required>
+            <Field label="Confirm Route" group required>
               <p className="mb-2 rounded-lg border border-warning-border bg-warning-surface px-3 py-2 text-xs text-warning-text">
                 This final price predates route linking and matches more than one destination named
                 &quot;{initialData.customerDestination}&quot;. Pick which route it&apos;s actually for.
@@ -268,7 +268,7 @@ export function FinalCustomerPricingFormDialog({ open, onClose, onSave, initialD
             </Field>
           )
         ) : (
-          <Field label="Available Routes" required>
+          <Field label="Available Routes" group required>
             <span className="mb-2 block text-xs text-text-tertiary">
               Routes with a Hire Amount configured in Customer Pricing. Select one to auto-fill Actual Hire Amount below. A route already carrying a final price can&apos;t be picked again.
             </span>

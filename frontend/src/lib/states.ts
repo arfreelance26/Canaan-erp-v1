@@ -1,0 +1,14 @@
+/** India's 28 states and 8 union territories, as the place list names them
+ * (backend places.STATES). The four we run in most come first. */
+export const MAIN_STATES = ["TAMIL NADU", "KERALA", "KARNATAKA", "ANDHRA PRADESH"];
+
+export const INDIAN_STATES = [
+  ...MAIN_STATES,
+  "ANDAMAN AND NICOBAR ISLANDS", "ARUNACHAL PRADESH", "ASSAM", "BIHAR", "CHANDIGARH", "CHHATTISGARH", "DELHI",
+  "GOA", "GUJARAT", "HARYANA", "HIMACHAL PRADESH", "JAMMU AND KASHMIR", "JHARKHAND", "LADAKH", "LAKSHADWEEP",
+  "MADHYA PRADESH", "MAHARASHTRA", "MANIPUR", "MEGHALAYA", "MIZORAM", "NAGALAND", "ODISHA", "PUDUCHERRY",
+  "PUNJAB", "RAJASTHAN", "SIKKIM", "TELANGANA", "THE DADRA AND NAGAR HAVELI AND DAMAN AND DIU", "TRIPURA",
+  "UTTAR PRADESH", "UTTARAKHAND", "WEST BENGAL",
+];
+
+export const STATE_OPTIONS = INDIAN_STATES.map((s) => ({ value: s, label: s }));

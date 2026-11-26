@@ -10,10 +10,12 @@ import type { Customer } from "@/types/customer";
 import type { CustomerDestination } from "@/types/customer-destination";
 import { useFormDraft, clearFormDraft } from "@/hooks/useFormDraft";
 import { RouteDiagram } from "./RouteDiagram";
-import { customersApi, type MapPin, type RouteDistance } from "@/lib/api";
+import { customersApi, type ListPlace, type MapPin, type RouteDistance } from "@/lib/api";
+import { PlaceSearchInput } from "@/components/trips/PlaceSearchInput";
+import { useAuth } from "@/context/AuthContext";
 import {
-  RiRouteLine as RouteIcon, RiLoader4Line as Loader2, RiErrorWarningLine as Warn,
-  RiMapPin2Line as Pin, RiExternalLinkLine as External, RiMap2Line as MapIcon, RiCloseLine as XIcon,
+  RiLoader4Line as Loader2, RiMapPin2Line as Pin, RiMap2Line as MapIcon, RiCloseLine as XIcon,
+  RiRouteLine as RouteIcon, RiErrorWarningLine as Warn, RiExternalLinkLine as External,
 } from "@remixicon/react";
 import dynamic from "next/dynamic";
 
@@ -23,8 +25,8 @@ const RouteMapPicker = dynamic(() => import("./RouteMapPicker").then((m) => m.Ro
 export const DRAFT_KEY = "erp_customer_destination_form_draft";
 
 // Suggested states shown in the Origin State / Destination State dropdown.
-// The fields remain free-typeable — these four are quick picks, not a restriction.
-const STATE_OPTIONS = ["TAMIL NADU", "ANDHRA PRADESH", "KERALA", "KARNATAKA"];
+// All 28 states and 8 union territories (lib/states.ts), the same list as Assign Trip.
+import { INDIAN_STATES as STATE_OPTIONS } from "@/lib/states";
 
 type CustomerDestinationFormDialogProps = {
   open: boolean;
@@ -82,17 +84,15 @@ export function CustomerDestinationFormDialog({
   destinations,
 }: CustomerDestinationFormDialogProps) {
   const [form, setForm] = useState<Omit<CustomerDestination, "id">>(emptyForm);
+  const { user } = useAuth();
+  const isAdmin = user?.softwareDesignation === "Admin";
+  // Each address: picked from the state's place list (true), typed (false), or not touched (null).
+  const [picked, setPicked] = useState<{ origin: boolean | null; destination: boolean | null }>({ origin: null, destination: null });
   const [search, setSearch] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [customerError, setCustomerError] = useState(false);
   const [routeError, setRouteError] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  // "Calculate road distance": the truck road km from the map service, with the
-  // places it matched (shown so a wrong match is easy to spot).
-  const [distance, setDistance] = useState<RouteDistance | null>(null);
-  const [distanceFor, setDistanceFor] = useState("");   // the addresses it was worked out for
-  const [calculating, setCalculating] = useState(false);
-  const [distanceError, setDistanceError] = useState("");
   // Pick on map: both ends pinned exactly — the km is then worked out between the pins.
   const [mapOpen, setMapOpen] = useState(false);
   // Use these pins fills both addresses with the map's names for the pinned spots.
@@ -100,17 +100,12 @@ export function CustomerDestinationFormDialog({
   const originPin: MapPin | null = form.originLat != null && form.originLon != null ? { lat: form.originLat, lon: form.originLon } : null;
   const destinationPin: MapPin | null = form.destinationLat != null && form.destinationLon != null ? { lat: form.destinationLat, lon: form.destinationLon } : null;
   const pinned = Boolean(originPin && destinationPin);
-  const addressKey = pinned
-    ? `pins|${originPin!.lat},${originPin!.lon}|${destinationPin!.lat},${destinationPin!.lon}`
-    : [form.originAddress, form.originState, form.destinationAddress, form.destinationState]
-      .map((v) => (v ?? "").trim().toLowerCase()).join("|");
+  // Calculate road distance: the truck road km from the map service (Geoapify),
+  // with the places it matched, so a wrong match is easy to spot.
+  const [distance, setDistance] = useState<RouteDistance | null>(null);
+  const [calculating, setCalculating] = useState(false);
+  const [distanceError, setDistanceError] = useState("");
   const canCalculate = pinned || Boolean((form.originAddress ?? "").trim() && (form.destinationAddress ?? "").trim());
-  const stale = distance !== null && distanceFor !== addressKey;
-
-  /** Fill the km from a worked-out distance (one way, rounded), noting where it came from. */
-  function applyKm(d: RouteDistance) {
-    setForm((prev) => ({ ...prev, approxDistanceKm: String(Math.round(d.km)), distanceSource: d.pinned ? "map" : "address" }));
-  }
 
   async function calculateDistance() {
     setCalculating(true);
@@ -122,16 +117,18 @@ export function CustomerDestinationFormDialog({
         originPin, destinationPin,
       });
       setDistance(d);
-      setDistanceFor(addressKey);
-      // Only when both places were found exactly (or pinned) — a partial match (just
-      // the town) could be well off, so then the user decides (Use this km anyway).
+      // Filled only when both places were found exactly (or pinned); a rough
+      // match (just the town) waits for "Use this km anyway".
       if (d.sure) applyKm(d);
     } catch (e) {
       setDistance(null);
-      setDistanceError(e instanceof Error ? e.message : "Couldn't work out the distance. Enter it by hand.");
+      setDistanceError(e instanceof Error ? e.message : "Couldn't work out the distance.");
     } finally {
       setCalculating(false);
     }
+  }
+  function applyKm(d: RouteDistance) {
+    setForm((prev) => ({ ...prev, approxDistanceKm: String(Math.round(d.km)), distanceSource: d.pinned ? "map" : "address" }));
   }
 
   function confirmPins(r: { origin: MapPin; destination: MapPin; distance: RouteDistance }) {
@@ -142,8 +139,7 @@ export function CustomerDestinationFormDialog({
       approxDistanceKm: String(Math.round(r.distance.km)),
       distanceSource: "map",
     }));
-    setDistance(r.distance);
-    setDistanceFor(`pins|${r.origin.lat},${r.origin.lon}|${r.destination.lat},${r.destination.lon}`);
+    setDistance(null);
     setDistanceError("");
     setMapOpen(false);
     // Both addresses (and states) become the map's names for the pinned spots —
@@ -166,13 +162,12 @@ export function CustomerDestinationFormDialog({
       .catch(() => setNaming("failed"));
   }
 
+  // The km measured between the pins goes with them (the Assign Trip form measures it again).
   function removePins() {
     setForm((prev) => ({
       ...prev, originLat: null, originLon: null, destinationLat: null, destinationLon: null,
-      distanceSource: prev.distanceSource === "map" ? null : prev.distanceSource,
+      ...(prev.distanceSource === "map" ? { approxDistanceKm: "", distanceSource: null } : {}),
     }));
-    setDistance(null);
-    setDistanceFor("");
     setNaming("");
   }
 
@@ -185,11 +180,11 @@ export function CustomerDestinationFormDialog({
       setDropdownOpen(false);
       setCustomerError(false);
       setRouteError(false);
-      setDistance(null);
-      setDistanceFor("");
-      setDistanceError("");
       setMapOpen(false);
       setNaming("");
+      setPicked({ origin: null, destination: null });
+      setDistance(null);
+      setDistanceError("");
     }
   }, [open, initialData]);
 
@@ -219,8 +214,29 @@ export function CustomerDestinationFormDialog({
     key: K,
     value: Omit<CustomerDestination, "id">[K],
   ) {
-    setForm((prev) => ({ ...prev, [key]: value }));
+    setForm((prev) => {
+      const next = { ...prev, [key]: value };
+      const where = key === "originAddress" || key === "originState" || key === "destinationAddress" || key === "destinationState";
+      const byPins = prev.originLat != null && prev.destinationLat != null;
+      return where && !byPins && prev[key] !== value ? { ...next, approxDistanceKm: "", distanceSource: null } : next;
+    });
+    // A new place: the old result no longer applies.
+    if (key === "originAddress" || key === "originState" || key === "destinationAddress" || key === "destinationState") {
+      setDistance(null);
+      setDistanceError("");
+    }
     setRouteError(false);
+  }
+
+  // Origin / Destination Address: the state's places, as on the Trip Form's custom input.
+  function pickAddress(end: "origin" | "destination", h: ListPlace) {
+    update(`${end}Address`, h.name);
+    if (h.state) update(`${end}State`, h.state);
+    setPicked((p) => ({ ...p, [end]: true }));
+  }
+  function typeAddress(end: "origin" | "destination", text: string) {
+    update(`${end}Address`, text);
+    setPicked((p) => ({ ...p, [end]: text.trim() ? false : null }));
   }
 
   const filtered = customers.filter((c) =>
@@ -335,6 +351,19 @@ export function CustomerDestinationFormDialog({
                 </button>
               </div>
             </div>
+            {pinned && naming && (
+              <p className={`flex items-start gap-1.5 text-xs ${naming === "failed" ? "text-warning-text" : "text-text-secondary"}`}>
+                {naming === "busy" ? <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" /> : <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
+                {naming === "busy"
+                  ? "Filling in the addresses from the pins…"
+                  : naming === "done"
+                    ? "Origin and Destination Address are filled in from the pins. Edit them if your team uses another name (for example a CFS name)."
+                    : "Couldn't get the place names for the pins. Type the addresses yourself."}
+              </p>
+            )}
+            {!pinned && (
+              <p className="text-xs text-text-tertiary">Pin both ends on the map for the most accurate km.</p>
+            )}
           </div>
 
           <Field label="Origin State">
@@ -350,12 +379,14 @@ export function CustomerDestinationFormDialog({
           </Field>
 
           <Field label="Origin Address">
-            <input
-              type="text"
+            <PlaceSearchInput
+              state={form.originState ?? ""}
               value={form.originAddress ?? ""}
-              onChange={(e) => update("originAddress", e.target.value)}
-              className={inputClass}
-              placeholder="e.g. Chennai Port, Rajaji Salai"
+              picked={picked.origin}
+              onPick={(h) => pickAddress("origin", h)}
+              onType={(t) => typeAddress("origin", t)}
+              canAdd={isAdmin}
+              placeholder={form.originState ? "Type to search places" : "Pick the Origin State first, or type"}
             />
           </Field>
 
@@ -370,42 +401,49 @@ export function CustomerDestinationFormDialog({
           </Field>
 
           <Field label="Destination Address" required>
-            <input
-              type="text"
+            <PlaceSearchInput
+              state={form.destinationState ?? ""}
+              value={form.destinationAddress ?? ""}
+              picked={picked.destination}
+              onPick={(h) => pickAddress("destination", h)}
+              onType={(t) => typeAddress("destination", t)}
               required
-              value={form.destinationAddress}
-              onChange={(e) => update("destinationAddress", e.target.value)}
-              className={inputClass}
-              placeholder="e.g. NH 66, Kochi"
+              canAdd={isAdmin}
+              placeholder={form.destinationState ? "Type to search places" : "Pick the Destination State first, or type"}
             />
           </Field>
 
-          <Field label="Approx Distance (In KM, one way)" className="sm:col-span-2">
+          <Field label="Approx KM (one way)" className="sm:col-span-2">
+            {/* Not typed here: Calculate road distance, the map pins, or the Assign Trip form measure it. */}
             <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-44">
               <input
-                type="number"
-                min="0"
-                step="0.1"
-                value={form.approxDistanceKm ?? ""}
-                onChange={(e) => setForm((prev) => ({ ...prev, approxDistanceKm: e.target.value, distanceSource: "typed" }))}
-                onWheel={(e) => e.currentTarget.blur()}
-                className={`${inputClass} w-36 flex-none`}
-                placeholder="e.g. 120"
+                type="text"
+                readOnly
+                tabIndex={-1}
+                value={form.approxDistanceKm ? String(Math.round(Number(form.approxDistanceKm))) : ""}
+                className={`${inputClass} cursor-default bg-fill-1 pr-12 tabular-nums text-text-secondary`}
+                placeholder="Not measured yet"
               />
-              <button
-                type="button"
-                onClick={calculateDistance}
-                disabled={!canCalculate || calculating}
-                title={canCalculate ? "Work out the truck road distance between the two addresses" : "Enter the origin and destination address first"}
-                className="flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-accent-border bg-accent-surface px-3 text-caption-1-semibold text-accent-text transition-colors hover:bg-accent-surface-strong disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {calculating ? <Loader2 className="h-4 w-4 animate-spin" /> : <RouteIcon className="h-4 w-4" />}
-                {calculating ? "Calculating…" : distance ? "Recalculate" : "Calculate road distance"}
-              </button>
+              <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-text-tertiary">km</span>
+            </div>
+            <button
+              type="button"
+              onClick={calculateDistance}
+              disabled={!canCalculate || calculating}
+              title={canCalculate ? "Work out the truck road distance between the two places" : "Enter the Origin and Destination Address first"}
+              className="flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-accent-border bg-accent-surface px-3 text-caption-1-semibold text-accent-text transition-colors hover:bg-accent-surface-strong disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {calculating ? <Loader2 className="h-4 w-4 animate-spin" /> : <RouteIcon className="h-4 w-4" />}
+              {calculating ? "Calculating…" : distance ? "Recalculate" : "Calculate road distance"}
+            </button>
             </div>
             <span className="mt-1 text-xs text-text-tertiary">
-              One way, road km. Used to auto-fill distance when this destination is assigned to a trip.
-              {!pinned && " For the most accurate km, pin both ends on the map."}
+              {!form.approxDistanceKm
+                ? "Press Calculate road distance, or pin both ends on the map. Otherwise the Assign Trip form measures it the first time this route is used."
+                : form.distanceSource === "map"
+                  ? "Measured between the map pins. Move the pins to change it."
+                  : "Measured from the addresses. Pin both ends on the map for an exact km."}
             </span>
           </Field>
 
@@ -418,7 +456,7 @@ export function CustomerDestinationFormDialog({
                   {distanceError}
                 </p>
               ) : distance && (
-                <div className={`flex flex-col gap-2 rounded-xl border px-3.5 py-3 ${stale ? "border-separator-border bg-fill-1 opacity-70" : distance.sure ? "border-accent-border bg-accent-surface/50" : "border-warning-border bg-warning-surface/50"}`}>
+                <div className={`flex flex-col gap-2 rounded-xl border px-3.5 py-3 ${distance.sure ? "border-accent-border bg-accent-surface/50" : "border-warning-border bg-warning-surface/50"}`}>
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <p className="text-body-semibold text-text-primary">
                       {distance.km.toLocaleString("en-IN")} km
@@ -435,51 +473,27 @@ export function CustomerDestinationFormDialog({
                       Check on Google Maps <External className="h-3.5 w-3.5" />
                     </a>
                   </div>
-                  {[["From", distance.origin], ["To", distance.destination]].map(([label, place]) => {
-                    const p = place as RouteDistance["origin"];
-                    return (
-                      <p key={label as string} className="flex items-start gap-1.5 text-xs text-text-secondary">
-                        <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-tertiary" />
-                        <span><span className="font-semibold text-text-primary">{label as string}:</span> {p.matched}</span>
-                      </p>
-                    );
-                  })}
+                  {([["From", distance.origin], ["To", distance.destination]] as const).map(([label, place]) => (
+                    <p key={label} className="flex items-start gap-1.5 text-xs text-text-secondary">
+                      <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-tertiary" />
+                      <span><span className="font-semibold text-text-primary">{label}:</span> {place.matched}</span>
+                    </p>
+                  ))}
                   {distance.warnings.map((w) => (
                     <p key={w} className="flex items-start gap-1.5 text-xs text-warning-text">
                       <Warn className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       {w}
                     </p>
                   ))}
-                  {/* Addresses filled from the pins (Use these pins) */}
-                  {pinned && naming && (
-                    <p className={`flex items-start gap-1.5 text-xs ${naming === "failed" ? "text-warning-text" : "text-text-secondary"}`}>
-                      {naming === "busy" ? <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" /> : <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
-                      {naming === "busy"
-                        ? "Filling in the addresses from the pins…"
-                        : naming === "done"
-                          ? "Origin and Destination Address are filled in from the pins. Edit them if your team uses another name (for example a CFS name)."
-                          : "Couldn't get the place names for the pins. Type the addresses yourself."}
-                    </p>
+                  {!distance.sure && String(Math.round(distance.km)) !== form.approxDistanceKm && (
+                    <button
+                      type="button"
+                      onClick={() => applyKm(distance)}
+                      className="w-fit rounded-lg border border-warning-border bg-background-primary-default px-3 py-1.5 text-caption-1-semibold text-warning-text hover:bg-warning-surface"
+                    >
+                      Use this km anyway
+                    </button>
                   )}
-                  {!stale && !distance.sure && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => applyKm(distance)}
-                        className="rounded-lg border border-warning-border bg-warning-surface px-3 py-1.5 text-caption-1-semibold text-warning-text transition-colors hover:bg-warning-surface-strong"
-                      >
-                        Use {Math.round(distance.km).toLocaleString("en-IN")} km anyway
-                      </button>
-                      <span className="text-caption-2-regular text-text-tertiary">or fix the address and calculate again</span>
-                    </div>
-                  )}
-                  <p className="text-caption-2-regular text-text-tertiary">
-                    {stale
-                      ? "The addresses changed since this was worked out. Calculate again."
-                      : distance.sure
-                        ? "Filled in above (rounded). Check the matched places are right; if not, use a clearer address or a nearby landmark."
-                        : "Not filled in: a place wasn't found exactly, so this km may be off."}
-                  </p>
                 </div>
               )}
             </div>
@@ -544,8 +558,8 @@ export function CustomerDestinationFormDialog({
           <RouteMapPicker
             open
             onClose={() => setMapOpen(false)}
-            initialOrigin={originPin ?? (distance && !stale ? { lat: distance.origin.lat, lon: distance.origin.lon } : null)}
-            initialDestination={destinationPin ?? (distance && !stale ? { lat: distance.destination.lat, lon: distance.destination.lon } : null)}
+            initialOrigin={originPin}
+            initialDestination={destinationPin}
             originLabel={form.originAddress ?? ""}
             originState={form.originState ?? ""}
             destinationLabel={form.destinationAddress ?? ""}

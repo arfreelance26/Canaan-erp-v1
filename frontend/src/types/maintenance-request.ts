@@ -48,6 +48,11 @@ export type MaintenanceRequest = {
   /** The last rejection's reason, kept for the approver once it's sent back. */
   previousRejectReason: string | null;
   resubmittedAt: string | null;
+  /** "IN-TRIP REPAIR": recorded straight away, a notice Admin / Accounts check or reject. */
+  kind: "IN-TRIP REPAIR" | "NORMAL MAINTENANCE" | null;
+  /** An in-trip repair's notice checked ("Looks right") by Admin / Accounts. */
+  seenAt: string | null;
+  seenByName: string | null;
   proofCount: number;
   createdAt: string;
 };

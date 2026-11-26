@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PerRepair, byText, invoiceDateText, money } from "@/components/maintenance/RepairLines";
 import { createPortal } from "react-dom";
-import { RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiCloseLine as X, RiAlertLine as AlertTriangle, RiAttachment2 as Paperclip, RiTimeLine as Clock } from "@remixicon/react";
+import { RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiCloseLine as X, RiAlertLine as AlertTriangle, RiAttachment2 as Paperclip, RiTimeLine as Clock, RiRouteLine as RouteIcon, RiEyeLine as Eye, RiArrowLeftLine as Back } from "@remixicon/react";
+import { TripCategoryTag } from "@/components/trips/TripCategoryTag";
 import { MaintenanceProofsDialog } from "./MaintenanceProofsDialog";
 import { MaintenanceRecordFormDialog } from "./MaintenanceRecordFormDialog";
 import { Dialog } from "@/components/ui/Dialog";
+import { Segmented } from "@/components/ui/Segmented";
 import { DateRangePill } from "@/components/ui/DateRangePill";
 import { ReportViewButton } from "@/components/ui/ReportViewButton";
 import type { MaintenanceReport } from "@/lib/maintenance-report-pdf";
@@ -27,14 +29,30 @@ type MaintenanceRecordHistoryDialogProps = {
   truck: Truck | null;
   records: MaintenanceRecord[];
   onDelete?: (recordId: string) => void;
-  /** Called with the saved record after an Admin's direct edit. */
+  /** Called with the saved record after a direct edit (Admin, or a sent-back fix). */
   onUpdate?: (record: MaintenanceRecord) => void;
+  /** This truck's trips whose in-trip repairs were sent back: Maintenance fixes them straight away. */
+  sentBackTrips?: string[];
 };
 
 const DATA_COLUMNS = [
   "Start Date", "End Date", "Maintenance Type", "Compliant", "Location", "Maintenance By",
   "Invoice No.", "Invoice Date", "Remarks", "Odometer (km)", "User Modified", "Source", "Cost", "Proof of Payment", "",
 ];
+// In-Trip Repair Record: "Trip" in place of "Source".
+const IN_TRIP_COLUMNS = DATA_COLUMNS.map((c) => (c === "Source" ? "Trip" : c));
+
+/** View Record: the truck's Maintenance Record, or its In-Trip Repair Record. */
+type RecordTab = "maintenance" | "in-trip";
+
+/** A trip's in-trip repairs: open, complete (waiting for verification), verified or sent back. */
+function InTripStatePill({ state }: { state?: string | null }) {
+  const [label, cls] = state === "verified" ? ["Verified", "bg-success-surface text-success-text"]
+    : state === "complete" ? ["Complete · to verify", "bg-warning-surface text-warning-text"]
+    : state === "returned" ? ["Sent back", "bg-danger-surface text-danger-text"]
+    : ["Open", "bg-fill-2 text-text-secondary"];
+  return <span className={`rounded-full px-2 py-0.5 text-caption-2-medium ${cls}`}>{label}</span>;
+}
 
 // ---------------------------------------------------------------------------
 // Deletion reason dialog (non-admin flow)
@@ -151,9 +169,13 @@ function DeletionReasonDialog({
 // Main dialog
 // ---------------------------------------------------------------------------
 
-export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, onDelete, onUpdate }: MaintenanceRecordHistoryDialogProps) {
+export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, onDelete, onUpdate, sentBackTrips = [] }: MaintenanceRecordHistoryDialogProps) {
   const { user } = useAuth();
   const isAdmin = user?.softwareDesignation === "Admin";
+  // An in-trip repair of a sent-back set: Maintenance edits it straight away, no Edit Request
+  // (the set is verified again once marked complete; the server checks this too).
+  const canFix = (r: MaintenanceRecord) =>
+    !isAdmin && user?.softwareDesignation === "Maintenance" && !!r.inTrip && !!r.tripIdStr && sentBackTrips.includes(r.tripIdStr);
 
   // Same date range + View (Excel/PDF) as every other page — the range filters
   // the table below and the export identically.
@@ -168,8 +190,11 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
   // Counts updated in place after a proof is deleted here (records come from the parent).
   const [proofCounts, setProofCounts] = useState<Record<string, number>>({});
 
+  const [tab, setTab] = useState<RecordTab>("maintenance");
+  // In-Trip Repair Record: the trip list first; View Record opens one trip's repairs.
+  const [openTripId, setOpenTripId] = useState<string | null>(null);
   useEffect(() => {
-    if (open) { setFromDate(""); setToDate(""); }
+    if (open) { setFromDate(""); setToDate(""); setTab("maintenance"); setOpenTripId(null); }
   }, [open]);
 
   // Submitted but not yet approved — shown above the records so nobody thinks
@@ -195,9 +220,34 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
   }, [records, truck]);
 
   // Dates are YYYY-MM-DD, so plain string comparison is a correct date comparison.
-  const filteredRecords = useMemo(
+  const inRange = useMemo(
     () => truckRecords.filter((r) => (!fromDate || r.date >= fromDate) && (!toDate || r.date <= toDate)),
     [truckRecords, fromDate, toDate],
+  );
+  const inTripCount = useMemo(() => inRange.filter((r) => r.inTrip).length, [inRange]);
+  const tabRecords = useMemo(
+    () => inRange.filter((r) => (tab === "in-trip") === Boolean(r.inTrip)),
+    [inRange, tab],
+  );
+  // The trips this truck's in-trip repairs were done on, newest first.
+  const repairTripsList = useMemo(() => {
+    if (tab !== "in-trip") return [];
+    const by = new Map<string, { rec: MaintenanceRecord; count: number; cost: number; last: string }>();
+    for (const r of tabRecords) {
+      const key = r.tripDbId ?? "none";
+      const cur = by.get(key);
+      if (cur) { cur.count += 1; cur.cost += parseFloat(r.cost) || 0; if (r.date > cur.last) cur.last = r.date; }
+      else by.set(key, { rec: r, count: 1, cost: parseFloat(r.cost) || 0, last: r.date });
+    }
+    return [...by.entries()]
+      .map(([id, v]) => ({ id, ...v }))
+      .sort((a, b) => (b.rec.tripDate || b.last).localeCompare(a.rec.tripDate || a.last));
+  }, [tab, tabRecords]);
+  const openTrip = repairTripsList.find((t) => t.id === openTripId) ?? null;
+  const showTripList = tab === "in-trip" && !openTrip;
+  const filteredRecords = useMemo(
+    () => (tab === "in-trip" && openTripId ? tabRecords.filter((r) => (r.tripDbId ?? "none") === openTripId) : tabRecords),
+    [tab, tabRecords, openTripId],
   );
 
   const totalCost = useMemo(
@@ -225,10 +275,11 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
     if (!truck || !editingRecord || savingEdit) return;
     setSavingEdit(true);
     try {
-      if (isAdmin) {
+      if (isAdmin || canFix(editingRecord)) {
         const saved = await maintenanceApi.updateRecord(editingRecord.id, updated);
         onUpdate?.({ ...saved, proofCount: proofCounts[editingRecord.id] ?? editingRecord.proofCount });
-        showSuccess("Maintenance record updated.");
+        showSuccess(isAdmin ? "Maintenance record updated."
+          : `Repair fixed. Mark ${editingRecord.tripIdStr}'s in-trip repairs as complete again to send them for verification.`);
       } else {
         await editApprovalsApi.create({
           resourceType: "MaintenanceRecord",
@@ -283,9 +334,33 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
         title={`Maintenance Record — ${truck.registrationNumber}`}
         className="max-w-5xl"
       >
+        {/* ── Maintenance Record / In-Trip Repair Record ── */}
+        <div className="mb-3">
+          <Segmented<RecordTab>
+            value={tab}
+            onChange={(v) => { setTab(v); setOpenTripId(null); }}
+            label="Record"
+            size="md"
+            options={[
+              { value: "maintenance", label: "Maintenance Record", count: inRange.length - inTripCount },
+              { value: "in-trip", label: "In-Trip Repair Record", count: inTripCount },
+            ]}
+          />
+        </div>
+
         {/* ── Toolbar: count + total on the left, date range + View on the right ── */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption-2-semibold text-text-tertiary">
+            {openTrip && (
+              <button
+                type="button"
+                onClick={() => setOpenTripId(null)}
+                className="flex items-center gap-1 rounded-full border border-separator-border bg-background-primary-default px-2.5 py-1 text-caption-1-semibold text-text-secondary transition hover:bg-fill-2 hover:text-text-primary"
+              >
+                <Back className="h-3.5 w-3.5" /> All trips
+              </button>
+            )}
+            {showTripList && <span>{repairTripsList.length} {repairTripsList.length === 1 ? "trip" : "trips"}</span>}
             <span>{filteredRecords.length} {filteredRecords.length === 1 ? "record" : "records"}</span>
             {filteredRecords.length > 0 && (
               <span>
@@ -301,10 +376,12 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
             {/* The same report as Truck Maintenance's, for this truck only. */}
             <ReportViewButton
               path="/exports/maintenance-report"
-              filename={`Truck_Maintenance_${truck.registrationNumber}.xlsx`}
-              title={`Maintenance Report — ${truck.registrationNumber}`}
+              filename={`${tab === "in-trip" ? "In_Trip_Repairs" : "Maintenance_Record"}_${truck.registrationNumber}${openTrip?.rec.tripIdStr ? `_${openTrip.rec.tripIdStr}` : ""}.xlsx`}
+              title={`${tab === "in-trip" ? "In-Trip Repair Report" : "Maintenance Record Report"} — ${truck.registrationNumber}${openTrip?.rec.tripIdStr ? ` — ${openTrip.rec.tripIdStr}` : ""}`}
               params={{
                 truck_id: truck.id,
+                kind: tab,
+                ...(openTrip && openTrip.id !== "none" ? { trip_id: openTrip.id } : {}),
                 ...(fromDate ? { from_date: fromDate } : {}),
                 ...(toDate ? { to_date: toDate } : {}),
               }}
@@ -313,7 +390,7 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
           </div>
         </div>
 
-        {pending.length > 0 && (
+        {tab === "maintenance" && pending.length > 0 && (
           <div className="mb-3 rounded-xl border border-warning-border bg-warning-surface/60 px-4 py-3">
             <p className="mb-2 flex items-center gap-1.5 text-caption-2-semibold text-warning-text">
               <Clock className="h-3 w-3" /> Pending approval ({pending.length}) · not counted yet
@@ -345,15 +422,73 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
           </div>
         )}
 
-        {/* ── Table ── */}
-        {filteredRecords.length === 0 ? (
-          <EmptyState size="compact" illustration="no-data" title="No maintenance records found for this period" />
+        {openTrip && (
+          <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-orange-border bg-orange-surface/60 px-4 py-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-orange-surface-strong text-orange-text">
+              <RouteIcon className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-body-semibold text-text-primary">{openTrip.rec.tripIdStr || "Trip"}</p>
+              <p className="text-xs text-text-secondary">
+                {openTrip.rec.tripOrigin || "?"} &rarr; {openTrip.rec.tripDestination || "?"}
+                {[openTrip.rec.tripDate ? formatDate(openTrip.rec.tripDate) : "", openTrip.rec.tripDriver ?? ""].filter(Boolean).map((v) => ` · ${v}`).join("")}
+              </p>
+            </div>
+            <InTripStatePill state={openTrip.rec.tripInTripState} />
+          </div>
+        )}
+
+        {showTripList ? (
+          repairTripsList.length === 0 ? (
+            <EmptyState size="compact" illustration="no-data" title="No in-trip repairs found for this period" />
+          ) : (
+            <div className="flex max-h-96 flex-col gap-2 overflow-y-auto p-0.5">
+              {repairTripsList.map((t) => (
+                <div key={t.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-separator-border bg-background-primary-default px-4 py-3 shadow-sm transition hover:border-accent-border hover:shadow-md">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-fill-2 text-text-tertiary">
+                    <RouteIcon className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-body-semibold text-text-primary">{t.rec.tripIdStr || "Trip removed"}</span>
+                      {t.rec.tripCategory && <TripCategoryTag category={t.rec.tripCategory} />}
+                      {t.rec.tripStatus && (
+                        <span className={`rounded-full px-2 py-0.5 text-caption-2-medium ${t.rec.tripStatus === "Completed" ? "bg-success-surface text-success-text" : "bg-warning-surface text-warning-text"}`}>
+                          {t.rec.tripStatus}
+                        </span>
+                      )}
+                      <InTripStatePill state={t.rec.tripInTripState} />
+                    </p>
+                    <p className="mt-0.5 text-xs font-medium text-text-primary">
+                      {t.rec.tripOrigin || "?"} <span className="text-text-tertiary">&rarr;</span> {t.rec.tripDestination || "?"}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-text-tertiary">
+                      {[t.rec.tripDate ? formatDate(t.rec.tripDate) : "", t.rec.tripDriver ?? ""].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-caption-2-semibold text-orange-text">{t.count} repair{t.count === 1 ? "" : "s"}</p>
+                    <p className="text-body-semibold tabular-nums text-text-primary">{money(t.cost)}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenTripId(t.id)}
+                    className="flex items-center gap-1.5 rounded-full bg-accent-solid px-4 py-1.5 text-caption-1-semibold text-on-solid shadow-sm transition hover:bg-accent-solid-hover"
+                  >
+                    <Eye className="h-3.5 w-3.5" /> View Record
+                  </button>
+                </div>
+              ))}
+            </div>
+          )
+        ) : filteredRecords.length === 0 ? (
+          <EmptyState size="compact" illustration="no-data" title={tab === "in-trip" ? "No in-trip repairs found for this period" : "No maintenance records found for this period"} />
         ) : (
           <div className="max-h-72 overflow-auto rounded-xl border border-separator-border">
             <table className="w-full min-w-[700px] whitespace-nowrap text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-separator-border bg-fill-1">
                 <tr>
-                  {DATA_COLUMNS.map((col, i) => (
+                  {(tab === "in-trip" ? IN_TRIP_COLUMNS : DATA_COLUMNS).map((col, i) => (
                     <th
                       key={i}
                       className="px-4 py-2.5 text-caption-2-semibold text-text-tertiary"
@@ -404,7 +539,9 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
                       {record.enteredByName || <span className="italic text-text-tertiary">—</span>}
                     </td>
                     <td className="px-4 py-2.5 text-text-secondary">
-                      {record.source || <span className="italic text-text-tertiary">—</span>}
+                      {tab === "in-trip"
+                        ? (record.tripIdStr ? <span className="font-semibold text-orange-text">{record.tripIdStr}</span> : <span className="italic text-text-tertiary">—</span>)
+                        : record.source || <span className="italic text-text-tertiary">—</span>}
                     </td>
                     <td className="px-4 py-2.5 tabular-nums font-semibold text-accent-text">
                       ₹{Number(record.cost).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -434,9 +571,10 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
                       <div className="flex items-center justify-end gap-0.5">
                       <button
                         type="button"
-                        title={isAdmin ? "Edit" : "Request edit"}
+                        title={isAdmin ? "Edit" : canFix(record) ? "Fix (sent back): saved straight away" : "Request edit"}
                         onClick={() => setEditingRecord(record)}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg text-text-tertiary hover:bg-accent-surface-strong hover:text-accent-text transition-colors"
+                        className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-accent-surface-strong hover:text-accent-text ${
+                          canFix(record) ? "bg-danger-surface text-danger-text ring-1 ring-danger-border" : "text-text-tertiary"}`}
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
@@ -484,7 +622,7 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
         truck={truck}
         saving={savingEdit}
         editRecord={editingRecord}
-        requireReason={!isAdmin}
+        requireReason={!isAdmin && !(editingRecord && canFix(editingRecord))}
       />
 
       {reasonRecord && (

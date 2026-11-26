@@ -84,6 +84,11 @@ export function MaintenanceRequestCard({
                 {fromTrip ? <Route className="h-3 w-3" /> : <ClipboardList className="h-3 w-3" />}
                 {fromTrip ? `Trip Sheet${req.tripIdStr ? ` · ${req.tripIdStr}` : ""}` : "Maintenance form"}
               </span>
+              {req.kind === "IN-TRIP REPAIR" && (
+                <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-warning-surface px-2 py-0.5 align-middle text-caption-2-semibold text-warning-text">
+                  <Route className="h-3 w-3" /> In-Trip Repair{!fromTrip && req.tripIdStr ? ` · ${req.tripIdStr}` : ""}
+                </span>
+              )}
               {reverify && (
                 <span
                   className="ml-2 inline-flex items-center gap-1 rounded-full bg-teal-surface px-2 py-0.5 align-middle text-caption-2-semibold text-teal-text"
@@ -166,6 +171,13 @@ export function MaintenanceRequestCard({
                 {req.decidedAt && <span className="text-text-tertiary"> · {formatDateTime(req.decidedAt)}</span>}
               </p>
               {req.rejectReason && <p className="mt-1 text-xs text-text-secondary">&ldquo;{req.rejectReason}&rdquo;</p>}
+              {req.kind === "IN-TRIP REPAIR" && req.status === "Approved" && (
+                <p className="mt-1 text-xs text-text-secondary">
+                  {req.seenAt
+                    ? <>Verified with its trip by <span className="font-semibold">{req.seenByName}</span> · {formatDateTime(req.seenAt)}</>
+                    : "Recorded straight away. Verified with the trip's other in-trip repairs once they're marked complete."}
+                </p>
+              )}
             </div>
           )}
         </div>

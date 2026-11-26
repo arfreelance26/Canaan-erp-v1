@@ -82,9 +82,10 @@ def test_return_trip_batta_is_not_derived_from_hire(api, world, spec):
 
 def test_waive_invoice_after_verification(api, sheeted_trip):
     tid = sheeted_trip["id"]
-    api.post(f"/trips/{tid}/waive-invoice", expect=400)  # not verified yet
+    api.post(f"/trips/{tid}/waive-invoice", json={"reason": "Free trip"}, expect=400)  # not verified yet
     api.post(f"/trips/{tid}/verify", json={})
-    assert api.post(f"/trips/{tid}/waive-invoice")["invoice_waived"] is True
+    api.post(f"/trips/{tid}/waive-invoice", json={"reason": " "}, expect=422)  # a reason is needed
+    assert api.post(f"/trips/{tid}/waive-invoice", json={"reason": "Free trip"})["invoice_waived"] is True
 
 
 def test_reject_and_resubmit_verification(api, sheeted_trip):
@@ -200,6 +201,8 @@ def test_trip_report_follows_search_and_dates(api, world):
     found = export(search=truck["registration_number"], from_date=day, to_date=day)
     assert found == {mine["trip_id"]}  # that truck, those dates, nothing else
     assert export(search="NO-SUCH-TRUCK") == set()
+    # The customer's name finds its trips too (as the page's search box does).
+    assert {mine["trip_id"], other["trip_id"]} <= export(search=world.customer["name"].lower())
 
 
 def test_undo_verification(api, api_as, world):
@@ -373,6 +376,27 @@ def test_sheet_km_check(api, world):
     api.post("/trips/999999/sheet/km-check", json={}, expect=404)
 
 
+def test_sheet_km_check_for_auto_calculate(api, world, db):
+    """Auto Calculate: the last trip's places and Approx KM come with it, and a
+    cancelled or deleted trip's sheet is never "the last trip"."""
+    import models
+    first = fresh_trip(api, world)
+    complete_and_close(api, first)
+    add_sheet(api, first)  # 1000 → 1040 km
+    second = create_trip(api, world, driver_id=first["driver_id"], vehicle_id=first["vehicle_id"])
+    url = f"/trips/{second['id']}/sheet/km-check"
+    later = (date.today() + timedelta(days=1)).isoformat()
+    prev = api.post(url, json={"trip_scheduled_date": later})["previous"]
+    assert prev["trip_code"] == first["trip_id"] and prev["end_km"] == 1040
+    assert prev["origin"] == first["origin"] and prev["destination"] == first["destination"]
+    assert prev["approx_km"] == 40
+
+    row = db.get(models.Trip, first["id"])
+    row.status = "Cancelled"
+    db.commit()
+    assert api.post(url, json={"trip_scheduled_date": later})["previous"] is None
+
+
 @pytest.mark.parametrize("role", ["Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance"])
 def test_trip_summary_is_admin_only(api, api_as, role):
     api.get("/trips/pnl-summary")
@@ -392,3 +416,20 @@ def test_trip_report_by_category(api, world):
     both = export(trip_category="local, OUTSTATION")  # several, any case
     assert {local["trip_id"], outstation["trip_id"]} <= both
     assert local["trip_id"] not in export(trip_category="RETURN TRIP")
+
+
+def test_reject_sheet_sends_it_back_with_the_reason(api, api_as, closed_trip):
+    tid = closed_trip["id"]
+    yard, register = api_as("Yard Supervisor"), api_as("Trip Sheet Register")
+    register.post(f"/trips/{tid}/reject-sheet", json={"reason": "KM missing"}, expect=400)   # not delivered yet
+    yard.post(f"/trips/{tid}/collect-sheet", json={"collected": True})
+    register.post(f"/trips/{tid}/reject-sheet", json={"reason": "  "}, expect=400)           # a reason is needed
+    yard.post(f"/trips/{tid}/reject-sheet", json={"reason": "KM missing"}, expect=403)
+    out = register.post(f"/trips/{tid}/reject-sheet", json={"reason": "KM missing"})
+    assert out["trip_sheet_collected"] is False and out["trip_sheet_rejected"] is True
+    assert out["trip_sheet_reject_reason"] == "KM missing" and out["trip_sheet_rejected_at"]
+    alerts = [n for n in yard.get("/notifications") if n["event_type"] == "sheet_rejected"]
+    assert alerts and "KM missing" in alerts[0]["message"]                                   # the Yard Supervisor is told
+    again = yard.post(f"/trips/{tid}/collect-sheet", json={"collected": True})               # fixed, delivered again
+    assert again["trip_sheet_collected"] is True and again["trip_sheet_rejected"] is False
+    assert again["trip_sheet_reject_reason"] is None

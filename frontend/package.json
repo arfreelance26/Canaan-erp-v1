@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "eslint",
     "check:tours": "node scripts/check-tours.mjs",
+    "check:fields": "node scripts/check-fields.mjs",
     "postinstall": "patch-package",
     "electron:compile": "tsc -p tsconfig.electron.json",
     "electron:dev": "NODE_ENV=development npm run electron:compile && electron .",

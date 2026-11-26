@@ -167,3 +167,44 @@ def test_pin_check_name_and_pin_agree_or_not(api, fake_geoapify):
     # Empty address: the map's name for the spot (no postcode), and its state.
     res = api.get("/customers/pin-check", params={**near_kochi, "destination_address": "Kochi"})
     assert res["origin"] == {"status": "empty", "suggestion": {"name": "Tuticorin Port, Harbour Estate, Thoothukudi", "state": "TAMIL NADU"}}
+
+
+def test_a_pin_off_the_road_is_found_by_name(api, fake_geoapify, monkeypatch):
+    """A rough place-list pin (out at sea) gives "no road near it": the pinned end
+    is looked up by its name and the route tried once more."""
+    real = geo_distance._get_json
+
+    def fake(url, params):
+        if url == geo_distance.ROUTING_URL and params["waypoints"].startswith("8.7"):
+            raise geo_distance.NoRoadNear(geo_distance.NO_ROAD)
+        return real(url, params)
+    monkeypatch.setattr(geo_distance, "_get_json", fake)
+    res = api.post("/customers/route-distance", json={**BODY, "origin_address": "Chennai Port",
+                                                      "origin_lat": 8.7257, "origin_lon": 78.2026})
+    assert res["km"] == 692.4 and res["origin"]["matched"].startswith("Chennai Port")
+    assert any("wasn't near a road" in w for w in res["warnings"])
+
+
+def test_map_errors_are_said_plainly(api, fake_geoapify, monkeypatch):
+    def fake(url, params):
+        raise geo_distance.GeoError(geo_distance.TRY_LATER)
+    monkeypatch.setattr(geo_distance, "_get_json", fake)
+    res = api.post("/customers/route-distance", json={**BODY, "origin_address": "Somewhere New"}, expect=422)
+    assert "(400)" not in str(res) and "Try again in a minute" in str(res)
+
+
+def test_the_map_services_400_becomes_plain_words(monkeypatch):
+    import io, urllib.error, urllib.request
+
+    def refuse(body):
+        def open_(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+        return open_
+    monkeypatch.setattr(urllib.request, "urlopen", refuse(b'{"message":"No suitable edges near location."}'))
+    with pytest.raises(geo_distance.NoRoadNear) as e:
+        geo_distance._get_json("https://example.invalid", {})
+    assert "400" not in str(e.value)
+    monkeypatch.setattr(urllib.request, "urlopen", refuse(b'{"message":"Something else"}'))
+    with pytest.raises(geo_distance.GeoError) as e:
+        geo_distance._get_json("https://example.invalid", {})
+    assert str(e.value) == geo_distance.TRY_LATER

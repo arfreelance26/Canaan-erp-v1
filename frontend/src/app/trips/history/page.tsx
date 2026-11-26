@@ -28,6 +28,7 @@ import type { InvoiceType } from "@/components/trips/GenerateInvoiceDialog";
 import { useAutoRefresh } from "@/hooks/useAutoRefresh";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { showSuccess, showError } from "@/lib/feedback";
+import { confirmJourneyBreak } from "@/lib/journey";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import dynamic from "next/dynamic";
@@ -186,12 +187,12 @@ export default function TripHistoryPage() {
       if (statusFilter === "Cancelled") return t.status === "Cancelled";
       return true;
     })
-    .filter((t) => tripMatchesSearch(t, searchQuery, trucks, drivers))
+    .filter((t) => tripMatchesSearch(t, searchQuery, trucks, drivers, customers))
     .sort((a, b) => {
       const aInv = (a as any).isInvoiced === true ? 1 : 0;
       const bInv = (b as any).isInvoiced === true ? 1 : 0;
       return aInv - bInv;
-    }), [trips, categoryFilter, statusFilter, searchQuery, trucks, drivers]);
+    }), [trips, categoryFilter, statusFilter, searchQuery, trucks, drivers, customers]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTrips.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -265,6 +266,7 @@ export default function TripHistoryPage() {
   }
 
   async function handleDeleteSubmit(trip: Trip, reason: string) {
+    if (!(await confirmJourneyBreak(trip.id, "Delete"))) return;
     try {
       if (isAdmin) {
         await tripsApi.remove(trip.id, reason);
@@ -359,7 +361,7 @@ export default function TripHistoryPage() {
       {/* Toolbar: search on the left, date range (for the View export only) + View on the right */}
       <div className="flex flex-wrap items-center gap-3">
         <PillSearch
-          placeholder="Search by truck no., driver, trip ID…"
+          placeholder="Search by truck no., driver, customer, trip ID…"
           value={searchQuery}
           onChange={(v) => { setSearchQuery(v); setPage(1); }}
         />

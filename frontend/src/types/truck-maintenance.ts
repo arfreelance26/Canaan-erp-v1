@@ -27,6 +27,19 @@ export type MaintenanceRecord = {
   cost: string;
   enteredByName?: string | null;
   source?: string | null;
+  /** Entered with Update In-Trip Repair Record; tripIdStr is its trip (TRP-…). */
+  inTrip?: boolean;
+  tripIdStr?: string | null;
+  /** In-trip repairs: the trip (db id) and its details, for View Record's trip list. */
+  tripDbId?: string | null;
+  tripOrigin?: string | null;
+  tripDestination?: string | null;
+  tripDate?: string | null;
+  tripStatus?: string | null;
+  tripCategory?: string | null;
+  tripDriver?: string | null;
+  /** The trip's in-trip repairs: "complete" | "verified" | "returned" | null (open). */
+  tripInTripState?: string | null;
   version?: number;
   /** Number of Proof of Payment files attached. */
   proofCount?: number;

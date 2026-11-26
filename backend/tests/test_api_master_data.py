@@ -176,9 +176,13 @@ def test_customer_origins_routes_and_pricing(api):
     })
     assert float(route["approx_distance_km"]) == 320
 
-    price = api.post(f"/customers/{cid}/pricing", json={"customer_destination_id": route["id"], "rate": 25000})
-    assert float(api.put(f"/customers/{cid}/pricing/{price['id']}", json={
-        "customer_destination_id": route["id"], "rate": 26000})["rate"]) == 26000
+    price = api.post(f"/customers/{cid}/pricing", json={"customer_destination_id": route["id"], "rate": 25000,
+                                                         "remarks": "Agreed in March"})
+    assert price["remarks"] == "Agreed in March"
+    edited = api.put(f"/customers/{cid}/pricing/{price['id']}", json={
+        "customer_destination_id": route["id"], "rate": 26000, "remarks": "Includes CFS loading"})
+    assert float(edited["rate"]) == 26000 and edited["remarks"] == "Includes CFS loading"
+    api.put(f"/customers/{cid}/pricing/{price['id']}", json={"remarks": "x" * 501}, expect=422)
     final = api.post(f"/customers/{cid}/final-pricing", json={
         "customer_destination_id": route["id"], "customer_destination": route["destination_name"],
         "actual_hire_amount": 27000, "accounts_hire_amount": 26500})

@@ -400,6 +400,11 @@ def approve_deletion(
             raise HTTPException(409, "This entry no longer exists — the request may be a stale duplicate. Reject it instead.")
         if entry.deleted_at is None:
             entry.deleted_at = datetime.now(timezone.utc)
+            db.add(models.CfsYardEditEvent(
+                entry_id=entry.id, kind=entry.kind, name=entry.name, event="Deleted",
+                detail=f"Deletion requested by {req.requested_by_name}",
+                actor_name=current_user.name, actor_role=current_user.role,
+            ))
     elif req.resource_type == "TyreInventory":
         # Soft delete — keeps the tyre recoverable from the "Tyre Archive" page
         # instead of destroying it outright, same pattern as maintenance.py's

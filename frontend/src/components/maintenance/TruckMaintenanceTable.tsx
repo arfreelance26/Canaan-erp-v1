@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo } from "react";
-import { RiPencilLine as Pencil, RiEyeLine as Eye, RiPulseLine as Activity, RiCalendarScheduleLine as Scheduled } from "@remixicon/react";
+import { RiPencilLine as Pencil, RiEyeLine as Eye, RiPulseLine as Activity, RiCalendarScheduleLine as Scheduled, RiRouteLine as RouteIcon } from "@remixicon/react";
+import type { MaintenanceKind } from "@/components/maintenance/MaintenanceRecordFormDialog";
 import type { Truck } from "@/types/truck";
 import type { MaintenanceRecord } from "@/types/truck-maintenance";
 import { TruckTiles, type TruckView } from "@/components/fleet/TruckTiles";
@@ -11,11 +12,14 @@ type TruckMaintenanceTableProps = {
   trucks: Truck[];
   view: TruckView;
   records: MaintenanceRecord[];
-  onUpdateRecord: (truck: Truck) => void;
+  /** Update Maintenance Record / Update In-Trip Repair Record. */
+  onUpdateRecord: (truck: Truck, kind: MaintenanceKind) => void;
   /** Jobs saved before their cost was known. */
   onScheduledRecords: (truck: Truck) => void;
   /** How many jobs wait for a cost, by truck id. */
   scheduledCounts?: Record<string, number>;
+  /** In-trip repair sets sent back to fix, by truck id. */
+  sentBackCounts?: Record<string, number>;
   onViewRecord: (truck: Truck) => void;
   onViewStatus: (truck: Truck) => void;
 };
@@ -27,6 +31,7 @@ export function TruckMaintenanceTable({
   onUpdateRecord,
   onScheduledRecords,
   scheduledCounts = {},
+  sentBackCounts = {},
   onViewRecord,
   onViewStatus,
 }: TruckMaintenanceTableProps) {
@@ -61,13 +66,16 @@ export function TruckMaintenanceTable({
             { label: "Waiting for a cost", value: waiting ? `${waiting} job${waiting === 1 ? "" : "s"}` : "None", tone: waiting ? "warn" : "muted" },
           ],
           actions: [
-            { label: "Update Record", icon: Pencil, onClick: () => onUpdateRecord(truck),
+            { label: "Update Maintenance Record", icon: Pencil, onClick: () => onUpdateRecord(truck, "NORMAL MAINTENANCE"), wide: true,
               cls: "border border-warning-border bg-warning-surface text-warning-text hover:bg-warning-surface-strong" },
+            { label: "Update In-Trip Repair Record", icon: RouteIcon, onClick: () => onUpdateRecord(truck, "IN-TRIP REPAIR"), wide: true,
+              badge: sentBackCounts[truck.id] ?? 0, badgeTone: "bad",
+              cls: "border border-orange-border bg-orange-surface text-orange-text hover:bg-orange-surface-strong" },
             { label: "Scheduled", icon: Scheduled, onClick: () => onScheduledRecords(truck), badge: waiting,
               cls: "border border-teal-border bg-teal-surface text-teal-text hover:bg-teal-surface-strong" },
             { label: "View Record", icon: Eye, onClick: () => onViewRecord(truck),
               cls: "bg-accent-solid text-on-solid shadow-sm hover:bg-accent-solid-hover" },
-            { label: "Full Status", icon: Activity, onClick: () => onViewStatus(truck),
+            { label: "Full Status", icon: Activity, onClick: () => onViewStatus(truck), wide: true,
               cls: "border border-purple-border bg-purple-surface text-purple-text hover:bg-purple-surface-strong" },
           ],
         };

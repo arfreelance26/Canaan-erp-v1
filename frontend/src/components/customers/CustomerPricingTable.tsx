@@ -32,6 +32,7 @@ export function CustomerPricingTable({ pricing, customers, onEdit, onDelete }: C
     customerDestination: pricing.some((p) => p.customerDestination),
     rate: pricing.some((p) => p.rate !== null && p.rate !== undefined),
     commissionAmount: pricing.some((p) => p.commissionAmount),
+    remarks: pricing.some((p) => p.remarks),
     status: pricing.some((p) => p.status),
   };
 
@@ -44,6 +45,7 @@ export function CustomerPricingTable({ pricing, customers, onEdit, onDelete }: C
             {hasData.customerDestination && <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Customer Destination</th>}
             {hasData.rate && <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Rate</th>}
             {hasData.commissionAmount && <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Commission Amount</th>}
+            {hasData.remarks && <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Remarks</th>}
             {hasData.status && <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Status</th>}
             <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Actions</th>
           </tr>
@@ -57,6 +59,9 @@ export function CustomerPricingTable({ pricing, customers, onEdit, onDelete }: C
                 {hasData.customerDestination && <td className="px-4 py-3 text-text-secondary">{entry.customerDestination}</td>}
                 {hasData.rate && <td className="px-4 py-3 text-text-secondary">{entry.rate}</td>}
                 {hasData.commissionAmount && <td className="px-4 py-3 text-text-secondary">{entry.commissionAmount || "—"}</td>}
+                {hasData.remarks && (
+                  <td className="max-w-[260px] truncate px-4 py-3 text-text-secondary" title={entry.remarks || undefined}>{entry.remarks || "—"}</td>
+                )}
                 {hasData.status && (
                   <td className="px-4 py-3">
                     <span

@@ -94,6 +94,8 @@ data/
 !backend/data/
 backend/data/*
 !backend/data/seed_vendors.json
+# India Post place list for the Assign Trip place search (public data; scripts/build_india_places.py)
+!backend/data/india_places.csv.gz
 
 # internal docs — kept local, not published
 docs/

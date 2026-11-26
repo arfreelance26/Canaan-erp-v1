@@ -50,6 +50,8 @@ export type TripSheetData = {
   /** Every category but Return Trip (required there): "one_way" — a Return Trip follows, End KM at the
    *  drop point; "two_way" — the truck comes back empty, End KM back at base. */
   kmBasis?: "one_way" | "two_way" | "";
+  /** Auto Calculate filled these km (not read off the odometer). */
+  kmAuto?: "start" | "end" | "both" | "";
   /** Admin only: why this new sheet goes in while an earlier closed trip of the truck has none. Not stored. */
   skipReason?: string;
 

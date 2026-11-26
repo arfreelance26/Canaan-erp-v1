@@ -107,7 +107,7 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
         if term and not any(term in (v or "").lower() for v in (
                 t.trip_id, t.booking_reference_no, t.origin, t.destination, t.vehicle_id, regs.get(t.vehicle_id),
                 drivers.get(t.driver_id) or t.driver_name, t.container_number, t.container_number_1, t.container_number_2,
-                t.cargo_reference)):
+                t.cargo_reference, customers.get(t.customer_id), t.custom_customer_name, t.shipper_consignee)):
             continue
         s = t.sheet
         hire = _f(s.hire_amount) if s else None

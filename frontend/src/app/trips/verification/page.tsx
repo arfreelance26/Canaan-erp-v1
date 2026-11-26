@@ -45,6 +45,7 @@ const InvoicePreviewDialog = dynamic(() => import("@/components/trips/InvoicePre
 const GenerateCombinedInvoiceDialog = dynamic(() => import("@/components/trips/GenerateCombinedInvoiceDialog").then((m) => m.GenerateCombinedInvoiceDialog));
 const CombinedInvoicePreviewDialog = dynamic(() => import("@/components/trips/CombinedInvoicePreviewDialog").then((m) => m.CombinedInvoicePreviewDialog));
 const LRConsignmentDialog = dynamic(() => import("@/components/trips/LRConsignmentDialog").then((m) => m.LRConsignmentDialog));
+const WaiveInvoiceDialog = dynamic(() => import("@/components/trips/WaiveInvoiceDialog").then((m) => m.WaiveInvoiceDialog));
 const DABDialog = dynamic(() => import("@/components/trips/DABDialog").then((m) => m.DABDialog));
 const CABDialog = dynamic(() => import("@/components/trips/CABDialog").then((m) => m.CABDialog));
 const EDIT_EVENT_ICON: Record<TripEditEventRow["event"], typeof Plus> = {
@@ -124,6 +125,7 @@ export default function TripVerificationPage() {
 
   // Dialog state
   const [verifyTrip, setVerifyTrip]           = useState<Trip | null>(null);
+  const [waiveTrip, setWaiveTrip]             = useState<Trip | null>(null);
   const [verifyTripReadOnly, setVerifyTripReadOnly] = useState(false);
   const [sheetTrip, setSheetTrip]             = useState<Trip | null>(null);
   const [sheetMode, setSheetMode]             = useState<SheetDialogMode>("view");
@@ -307,10 +309,11 @@ export default function TripVerificationPage() {
     } catch (err: unknown) { showError(err instanceof Error ? err.message : "Failed to reject trip."); }
   }
 
-  async function handleWaiveInvoice(trip: Trip) {
+  async function handleWaiveInvoice(trip: Trip, reason: string) {
     try {
-      await tripsApi.waiveInvoice(trip.id);
+      await tripsApi.waiveInvoice(trip.id, reason);
       setWaivedIds((prev) => new Set([...prev, trip.id]));
+      setWaiveTrip(null);
       showSuccess("Invoice waived. Trip marked as complete without invoicing.");
     } catch (err: unknown) { showError(err instanceof Error ? err.message : "Failed to waive invoice."); }
   }
@@ -920,7 +923,7 @@ export default function TripVerificationPage() {
                               className="rounded-lg border border-accent-solid/30 bg-background-primary-default px-3 py-1.5 text-caption-1-semibold text-accent-text-strong hover:bg-accent-surface-strong">
                               GENERATE LR
                             </button>
-                            <button type="button" onClick={() => handleWaiveInvoice(trip)}
+                            <button type="button" onClick={() => setWaiveTrip(trip)}
                               className="rounded-lg border border-purple-border-strong bg-background-primary-default px-3 py-1.5 text-caption-1-semibold text-purple-text hover:bg-purple-surface-strong">
                               WAIVE INVOICE
                             </button>
@@ -1372,6 +1375,7 @@ export default function TripVerificationPage() {
           })()}
         </div>
       </Dialog>
+      {waiveTrip && <WaiveInvoiceDialog trip={waiveTrip} onClose={() => setWaiveTrip(null)} onConfirm={handleWaiveInvoice} />}
     </div>
   );
 }

@@ -99,6 +99,41 @@ def route_distance(payload: RouteDistanceIn, current_user: TokenUser = Depends(g
         raise HTTPException(422, str(e))
 
 
+@router.post("/routes/{dest_id}/distance",
+             dependencies=[Depends(require_roles("Commercial Manager", "Assistant Commercial Manager"))])
+def route_km(dest_id: int, save: bool = False, db: Session = Depends(get_db),
+             current_user: TokenUser = Depends(get_current_user)):
+    """Assign Trip form, Calculate / Recalculate: a customer route's one-way
+    road km measured from the map (Geoapify, cached) between its pins, or else
+    its addresses, for this trip. Saved on the route (Our Customers) only when
+    asked (?save=true) and sure; a rough match (a place not found exactly) is
+    never saved. The trip form takes a saved km from the route list itself."""
+    import geo_distance, geo_usage
+    dest = db.get(models.CustomerDestination, dest_id)
+    if not dest:
+        raise HTTPException(404, "Route not found")
+    o_pin = _pin(float(dest.origin_lat), float(dest.origin_lon)) if dest.origin_lat is not None and dest.origin_lon is not None else None
+    d_pin = _pin(float(dest.destination_lat), float(dest.destination_lon)) if dest.destination_lat is not None and dest.destination_lon is not None else None
+    o_addr = (dest.origin_address or dest.origin_state or "").strip()
+    d_addr = (dest.destination_address or dest.destination_state or "").strip()
+    if not (o_pin or o_addr) or not (d_pin or d_addr):
+        raise HTTPException(422, "This route has no addresses or map pins to measure from. Type the km.")
+    try:
+        with geo_usage.as_user(current_user):
+            r = geo_distance.road_distance(o_addr, dest.origin_state, d_addr, dest.destination_state, o_pin, d_pin)
+    except geo_distance.GeoError as e:
+        raise HTTPException(422, str(e))
+    sure = bool(r.get("sure"))
+    saved = False
+    if save and sure and r["km"] >= 1:
+        dest.approx_distance_km = round(r["km"])
+        dest.distance_source = "map" if (o_pin and d_pin) else "auto"
+        db.commit()
+        emit("customer_updated", {})
+        saved = True
+    return {"km": r["km"], "sure": sure, "saved": saved, "warnings": r.get("warnings") or []}
+
+
 @router.get("/pin-check", dependencies=ROUTE_ROLES)
 def pin_check(
     origin_lat: float = Query(..., ge=-90, le=90), origin_lon: float = Query(..., ge=-180, le=180),
@@ -413,6 +448,15 @@ def create_destination(customer_id: int, payload: schemas.CustomerDestinationCre
     return dest
 
 
+def _differs(a, b) -> bool:
+    """Same place? Text compared trimmed and case-blind, numbers as numbers."""
+    if isinstance(a, str) or isinstance(b, str):
+        return (a or "").strip().lower() != (b or "").strip().lower()
+    if a is None or b is None:
+        return a is not b
+    return abs(float(a) - float(b)) > 1e-7
+
+
 @router.put("/{customer_id}/destinations/{dest_id}", response_model=schemas.CustomerDestinationOut)
 def update_destination(customer_id: int, dest_id: int, payload: schemas.CustomerDestinationCreate, db: Session = Depends(get_db)):
     check_customer_destination_duplicates(db, payload, customer_id, exclude_id=dest_id)
@@ -422,7 +466,16 @@ def update_destination(customer_id: int, dest_id: int, payload: schemas.Customer
     ).first()
     if not dest:
         raise HTTPException(404, "Destination not found")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    # A form opened before the Assign Trip form saved this route's km sends no
+    # km: keep the saved one, unless the route's places changed.
+    where = ("origin_state", "origin_address", "destination_state", "destination_address",
+             "origin_lat", "origin_lon", "destination_lat", "destination_lon")
+    moved = any(f in data and _differs(getattr(dest, f), data[f]) for f in where)
+    if not moved and not data.get("approx_distance_km") and dest.approx_distance_km:
+        data.pop("approx_distance_km", None)
+        data.pop("distance_source", None)
+    for field, value in data.items():
         setattr(dest, field, value)
     # Pricing rows keep a copy of the route's label (used for display and for
     # matching legacy rows) — re-sync it, or renaming a route leaves its

@@ -30,8 +30,8 @@ def test_each_part_keeps_its_own_sheets(api):
                     if isinstance(c.value, str) and c.value.startswith("="):
                         assert set(re.findall(r"([A-Za-z][A-Za-z ]+)!", c.value)) <= names, (part, ws.title, c.value)
         assert {"both": "Profitability_", "trips": "Trip_Profitability_", "trucks": "Truck_Profitability_"}[part] in disp
-    assert sheets["both"] == ["Summary", "Trips", "Trip Expenses", "Trucks", "Rates", "Maintenance", "EMI"]
-    assert sheets["trips"] == ["Summary", "Trips", "Trip Expenses", "Rates"]
+    assert sheets["both"] == ["Summary", "Trips", "Trip Expenses", "Empty Running", "Trucks", "Rates", "Maintenance", "EMI"]
+    assert sheets["trips"] == ["Summary", "Trips", "Trip Expenses", "Empty Running", "Rates"]
     assert sheets["trucks"] == ["Summary", "Trucks", "Rates", "Maintenance", "EMI"]
     assert api.get("/pl-summary/export", params=Q).headers["content-disposition"] == _book(api, "both")[1]   # default = both
 

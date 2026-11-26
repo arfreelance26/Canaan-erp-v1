@@ -34,6 +34,10 @@ export type MaintenanceReport = {
   as_of: string;
   search: string;
   single_truck: boolean;
+  /** View Record's tab: "maintenance", "in-trip", or "" (every record). */
+  kind?: string;
+  /** One trip's in-trip repairs: its TRP no. */
+  trip?: string;
   totals: {
     trucks: number; serviced: number; idle: number; records: number; repairs: number; cost: number;
     avg_per_serviced: number; overdue: number; due_soon: number;
@@ -61,7 +65,7 @@ export async function downloadMaintenanceReportPdf({ report, filename, deliver }
 }): Promise<void> {
   const rep = report;
   const t = rep.totals;
-  const name = "Truck Maintenance Report";
+  const name = rep.kind === "in-trip" ? "In-Trip Repair Report" : rep.kind === "maintenance" ? "Maintenance Record Report" : "Truck Maintenance Report";
   const k = await createReportPdf({ reportName: name, period: rep.period.label });
   const { M, W, text, para, table, tiles, pairs, section, ensure, newPage, pageTitle } = k;
 
@@ -200,7 +204,7 @@ export async function downloadMaintenanceReportPdf({ report, filename, deliver }
         { header: "Invoice", width: 18, cell: (r) => (r.invoice_number ? `${r.invoice_number}${r.invoice_date ? ` | ${dmy(r.invoice_date)}` : ""}` : "-") },
         { header: "Odometer", width: 14, align: "right", cell: (r) => (r.odometer ? num(r.odometer) : "-") },
         { header: "Cost (Rs.)", width: 18, align: "right", cell: (r) => money(r.cost) },
-        { header: "Source", width: 14, cell: (r) => (r.source === "Maintenance form" ? "Form" : r.source || "-") },
+        { header: rep.kind === "in-trip" ? "Trip" : "Source", width: 14, cell: (r) => (r.source === "Maintenance form" ? "Form" : r.source || "-") },
       ], [
         { text: "TOTAL" }, { text: `${x.repairs} repair${x.repairs === 1 ? "" : "s"}` }, { text: "" }, { text: "" }, { text: "" }, { text: "" }, { text: "" },
         { text: money(x.cost), align: "right" }, { text: "" },

@@ -393,6 +393,7 @@ class CustomerPricingBase(OrmBase):
     customer_destination: Optional[str] = None
     rate: Optional[Decimal] = None
     commission_amount: Optional[Decimal] = None
+    remarks: Optional[str] = Field(None, max_length=500)
     status: Optional[EntityStatus] = "ACTIVE"
 
 
@@ -513,6 +514,14 @@ class TripBase(OrmBase):
     cargo_weight: Optional[str] = None
     origin: Optional[str] = None
     destination: Optional[str] = None
+    origin_state: Optional[str] = None
+    destination_state: Optional[str] = None
+    origin_lat: Optional[Decimal] = None
+    origin_lon: Optional[Decimal] = None
+    destination_lat: Optional[Decimal] = None
+    destination_lon: Optional[Decimal] = None
+    origin_typed: Optional[bool] = None
+    destination_typed: Optional[bool] = None
     shipping_line: Optional[str] = None
     vessel_name: Optional[str] = None
     scheduled_date: Optional[date] = None
@@ -536,6 +545,18 @@ class TripBase(OrmBase):
     transport_crossing_amount: Optional[Decimal] = None
     transport_commission_amount: Optional[Decimal] = None
     approx_km: Optional[Decimal] = None
+    approx_km_source: Optional[Literal["route", "recalculated", "facility", "typed"]] = None
+    # Read-only: the server sets it from the login when the km is typed.
+    approx_km_by: Optional[str] = None
+    # RETURN TRIP only: the trip it comes back after, and the empty run before it.
+    return_of_trip_id: Optional[int] = None
+    empty_km_before: Optional[Decimal] = None
+    # map / same / typed (a Return Trip); back / direct / via_base (an Outstation
+    # trip after one with no Return Trip: back to base, straight from the last
+    # drop, or back to base and then on to this pickup).
+    empty_km_source: Optional[Literal["map", "same", "typed", "back", "direct", "via_base"]] = None
+    # Read-only: the server sets it from the login when the km is typed.
+    empty_km_by: Optional[str] = None
     approx_trip_distance: Optional[Decimal] = None
     lift_on_amount: Optional[Decimal] = None
     lift_on_remarks: Optional[str] = None
@@ -623,6 +644,13 @@ class LRDataSave(OrmBase):
 
 class TripOut(TripBase):
     id: int
+    # The attached outward trip (return_of_trip_id): its code and drop place.
+    return_of_trip_code: Optional[str] = None
+    return_of_destination: Optional[str] = None
+    return_of_origin: Optional[str] = None
+    return_of_category: Optional[str] = None
+    no_return_confirmed_by: Optional[str] = None
+    no_return_confirmed_at: Optional[datetime] = None
     reverification_remark: Optional[str] = None
     reverification_by: Optional[str] = None
     reverification_at: Optional[datetime] = None
@@ -640,6 +668,10 @@ class TripOut(TripBase):
     trip_sheet_collected_at: Optional[datetime] = None
     trip_sheet_received: bool = False
     trip_sheet_received_at: Optional[datetime] = None
+    trip_sheet_rejected: bool = False
+    trip_sheet_reject_reason: Optional[str] = None
+    trip_sheet_rejected_by: Optional[str] = None
+    trip_sheet_rejected_at: Optional[datetime] = None
     trip_sheet_date: Optional[date] = None
     sheet_hire_amount: Optional[float] = None
     created_at: Optional[datetime] = None
@@ -1477,8 +1509,10 @@ class TripSheetCreate(OrmBase):
     diesel_remarks: Optional[str] = None
     diesel_entries: Optional[list] = None  # [{date, odometer, litres, costPerLitre, totalCost, fuelStation}]
     km_variance_remark: Optional[str] = None
-    # "one_way" (a Return Trip follows) or "two_way" (comes back empty). Required on all but Return Trip sheets.
+    # "one_way" (a Return Trip follows) or "two_way" (comes back empty). No longer asked; kept on old sheets.
     km_basis: Optional[Literal["one_way", "two_way"]] = None
+    # Auto Calculate filled these km (not read off the odometer): "start", "end" or "both".
+    km_auto: Optional[Literal["start", "end", "both"]] = None
     toll_charges: Optional[Decimal] = None
     toll_count: Optional[int] = 0
     remarks: Optional[str] = None
@@ -1738,7 +1772,7 @@ class HolidayOut(OrmBase):
 # ---------------------------------------------------------------------------
 
 EditApprovalAction = Literal["Edit", "Delete"]
-EditApprovalResourceType = Literal["Customer", "Vendor", "BookingSheet", "TripSheet", "TripData", "Trip", "FuelLog", "Driver", "Truck", "MaintenanceRecord", "AdBlueLog"]
+EditApprovalResourceType = Literal["Customer", "Vendor", "BookingSheet", "TripSheet", "TripData", "Trip", "FuelLog", "Driver", "Truck", "MaintenanceRecord", "AdBlueLog", "CfsYardEntry"]
 EditApprovalStatus = Literal["Pending", "Approved", "Rejected"]
 
 
@@ -1946,6 +1980,18 @@ class MaintenanceRecordOut(OrmBase):
     proof_count: int = 0
     # The repairs, each with its own cost / location / vendor / invoice.
     repair_lines: list[MaintenanceItemOut] = []
+    # Entered with Update In-Trip Repair Record (filled in by the list route), and its trip.
+    in_trip: bool = False
+    trip_id: Optional[int] = None
+    trip_id_str: Optional[str] = None
+    # The trip's details for View Record → In-Trip Repair Record's trip list.
+    trip_origin: Optional[str] = None
+    trip_destination: Optional[str] = None
+    trip_date: Optional[_DateType] = None
+    trip_status: Optional[str] = None
+    trip_category: Optional[str] = None
+    trip_driver: Optional[str] = None
+    trip_in_trip_state: Optional[str] = None
 
 
 class VendorMaintenanceRecordOut(MaintenanceRecordOut):
@@ -1997,6 +2043,9 @@ class MaintenanceRequestOut(OrmBase):
     resubmit_count: int = 0
     previous_reject_reason: Optional[str] = None
     resubmitted_at: Optional[datetime] = None
+    kind: Optional[str] = None                    # "IN-TRIP REPAIR" | "NORMAL MAINTENANCE" | None (older)
+    seen_at: Optional[datetime] = None            # an in-trip repair's notice checked by Admin / Accounts
+    seen_by_name: Optional[str] = None
     proof_count: int = 0
     created_at: Optional[datetime] = None
 
@@ -2911,18 +2960,42 @@ CfsYardKind = Literal["CFS", "YARD"]
 class CfsYardEntryCreate(OrmBase):
     kind: CfsYardKind
     name: str
+    address: Optional[str] = None
+    lat: Optional[float] = Field(None, ge=-90, le=90)     # map pin: both or neither
+    lon: Optional[float] = Field(None, ge=-180, le=180)
 
 
 class CfsYardEntryUpdate(OrmBase):
     client_version: Optional[int] = None
     name: Optional[str] = None
+    address: Optional[str] = None   # "" clears it; left out = unchanged
+    # Map pin: send both to set it, both null to remove it, leave out to keep it.
+    lat: Optional[float] = Field(None, ge=-90, le=90)
+    lon: Optional[float] = Field(None, ge=-180, le=180)
 
 
 class CfsYardEntryOut(OrmBase):
     id: int
     kind: CfsYardKind
     name: str
+    address: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    pin_label: Optional[str] = None
     version: int = 1
+
+
+class CfsYardEditEventOut(OrmBase):
+    """One row of Our Facilities → Edit History."""
+    id: int
+    entry_id: Optional[int] = None
+    kind: str
+    name: str
+    event: Literal["Created", "Edited", "Deleted", "Restored", "Permanently Deleted"]
+    detail: Optional[str] = None
+    actor_name: str
+    actor_role: Optional[str] = None
+    created_at: datetime
 
 
 # ---------------------------------------------------------------------------

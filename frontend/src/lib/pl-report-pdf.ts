@@ -5,14 +5,19 @@
  *
  *   1. Summary   period · mode · Trip and Truck totals side by side ·
  *                why the two tabs differ · worth knowing (data health)
- *   2. Trucks    one row per truck, the key columns, totals
- *   3. Trips     one row per trip, the key columns, totals; a trip that
- *                can't be judged shows why
+ *   2. Trucks    one row per truck, the key columns, its km split (loaded /
+ *                empty / between sheets) and the diesel check, totals
+ *   3. Trips     one row per trip, oldest first, the key columns and where
+ *                its km came from, totals; a trip that can't be judged shows
+ *                why. With the page's "Include empty runs" ticked, the empty
+ *                runs are rows too, placed as the page places them
+ *                (lib/pl-empty-rows.ts).
  *
  * jsPDF's built-in fonts have no ₹, → or − — amounts are "Rs." and the text
  * is cleaned (clean()) so nothing prints as garbage.
  */
 import type { PlComputed } from "@/lib/api";
+import { emptyLegs, placeEmpties, readIncludeEmpty, type TripOrEmpty } from "@/lib/pl-empty-rows";
 
 type Report = {
   /** View's choice: Trip Profitability, Truck Profitability, or both (the full report). */
@@ -25,6 +30,8 @@ type Report = {
   filename: string;
   /** Where the finished PDF goes — the browser's download by default (a test can keep it). */
   deliver?: (pdf: import("jspdf").jsPDF, name: string) => void;
+  /** Empty runs as rows of the Trips list — the page's "Include empty runs" tick by default. */
+  includeEmpty?: boolean;
 };
 
 type Cell = { text: string; align?: "left" | "right" | "center"; color?: [number, number, number]; bold?: boolean };
@@ -48,7 +55,8 @@ const d = (iso: string) => (iso ? iso.slice(0, 10).split("-").reverse().join("-"
 const signed = (v: number | null | undefined): Cell =>
   v == null ? { text: "-", align: "right" } : { text: money(v), align: "right", color: v < 0 ? RED : GREEN, bold: true };
 
-export async function downloadPlReportPdf({ computed, startDate, endDate, mode, search, filename, deliver, part = "both" }: Report): Promise<void> {
+export async function downloadPlReportPdf({ computed, startDate, endDate, mode, search, filename, deliver, part = "both", includeEmpty }: Report): Promise<void> {
+  const withEmpty = includeEmpty ?? readIncludeEmpty();
   const showTrips = part !== "trucks";
   const showTrucks = part !== "trips";
   const reportTitle = part === "trips" ? "Trip Profitability Report" : part === "trucks" ? "Truck Profitability Report" : "Profitability Report";
@@ -180,6 +188,10 @@ export async function downloadPlReportPdf({ computed, startDate, endDate, mode, 
     ["Diesel (Rs.)", money(tt.diesel)],
     ["Truck expenses: EMI, maintenance, tyres, AdBlue, documents (Rs.)", money(tt.truckExpenses)],
     ["Profit after all costs (Rs.)", "", signed(tt.final)],
+    ...(tt.empty?.km > 0 ? [
+      [`Empty running: ${Math.round(tt.empty.km).toLocaleString("en-IN")} km with no load, on the sheets and between them (Rs.)`, money(-tt.empty.cost)],
+      ["Final profit after empty running (Rs.)", "", signed(tt.finalAfterEmpty)],
+    ] as [string, string, Cell?][] : []),
     ["Profitable trips", `${tt.profitable} of ${tt.finalTrips}`],
     ["Trips that can't be judged", String(tt.unjudged)],
   ]);
@@ -202,6 +214,8 @@ export async function downloadPlReportPdf({ computed, startDate, endDate, mode, 
     y += 5;
     const lines: [string, number][] = [
       ["Trip Profitability: profit after all costs", w.tripsFinal],
+      ["Empty running (km the sheets ran beyond the trips' own)", w.emptyRunning],
+      ["Km between sheets (on no sheet; Empty run rows on Trip Profitability)", w.betweenSheets ?? 0],
       [`EMI not covered by trips (idle days, quiet months${w.idleTrucks ? `; ${w.idleTrucks} truck(s) had no trips` : ""})`, w.emi],
       ["Repairs above (or below) normal", w.maintenance],
       ["Documents", w.documents],
@@ -227,6 +241,10 @@ export async function downloadPlReportPdf({ computed, startDate, endDate, mode, 
   }
   if (dh.noKmTrips) worth.push(`${dh.noKmTrips} trip(s) have no km on their trip sheet, so Trip Profitability can't judge them (Truck Profitability still counts their hire).`);
   if (dh.noDieselTrips) worth.push(`${dh.noDieselTrips} trip(s) on ${dh.noDieselTrucks} truck(s) can't be judged: no diesel cost per km (needs 2+ fuel fills).`);
+  if (dh.shortSheets) worth.push(`${dh.shortSheets} trip sheet(s) ran fewer km than their trips' Approx KM, so no empty running is counted for them. Check the sheet's km or the Approx KM.`);
+  if (dh.sheetGaps) worth.push(`${dh.sheetGaps} gap(s) of over ${km(dh.sheetGapMinKm)} km between one trip sheet's End KM and the truck's next Start KM (${km(dh.sheetGapKm)} km in all). They are counted as Empty run rows, up to ${km(dh.sheetGapMaxKm)} km each${dh.sheetGapsNotCounted ? `; ${dh.sheetGapsNotCounted} bigger one(s) (${km(dh.sheetGapNotCountedKm)} km) are left out - check those readings` : ""}.`);
+  if (dh.kmIgnored) worth.push(`${dh.kmIgnored} trip(s) have an Approx KM that can't be right (${dh.kmIgnoredList.map((x) => `${x.tripCode}: ${km(x.km)} km`).join(", ")}). They are charged their route's or sheet's km instead. Fix the Approx KM on the booking.`);
+  if (dh.fuelOffTrucks) worth.push(`${dh.fuelOffTrucks} truck(s) bought more than ${dh.fuelOffPct}% more or less diesel than estimated from their km (${dh.fuelOffList.map((x) => `${x.truckId} ${x.diffPct != null ? `${x.diffPct > 0 ? "+" : ""}${x.diffPct.toFixed(1)}%` : ""}`).join(", ")}). Check the fuel entries, the mileage or the trip sheets' km.`);
   if (dh.documentsWithoutCost) worth.push(`${dh.documentsWithoutCost} document(s) have an expiry date but no cost entered, so they count as Rs. 0.`);
   if (worth.length) {
     if (y > H - 30) { pdf.addPage(); y = pageTitle(reportTitle) + 2; }
@@ -238,13 +256,23 @@ export async function downloadPlReportPdf({ computed, startDate, endDate, mode, 
   // ── 2. Trucks ────────────────────────────────────────────────────────────────
   if (showTrucks) {
   pdf.addPage();
-  const truckSub = "The real bills for the period. EMI marked * is less than the full instalments — see the notes below the table.";
+  const truckSub = "The real bills. Empty KM: no load, on the sheets and between them (% of all km). Diesel vs est.: red if over 15% off. EMI *: see the notes below.";
   y = pageTitle("Truck Profitability", truckSub) + 1;
   const partEmi = (e: (typeof trucks)[number]) => (e.emiDetails ?? []).reduce((s, l) => s + l.fullForPeriod, 0) - e.emiShare >= 1;
   const truckCols: Column<(typeof trucks)[number]>[] = [
     { header: "Truck", width: 30, cell: (e) => `${e.truckId} · ${e.registrationNumber || ""}${e.disposal ? ` (${e.disposal})` : ""}` },
     { header: "Trips", width: 10, align: "center", cell: (e) => (e.tripCount ? String(e.tripCount) : "Idle") },
     { header: "KM", width: 13, align: "right", cell: (e) => km(e.totalKm) },
+    { header: "Empty KM", width: 17, align: "right", cell: (e) => {
+      const k = e.money.kmParts;
+      const v = k ? k.empty + k.between : 0;
+      return v > 0 ? `${km(v)}${k?.emptyPct != null ? ` (${k.emptyPct.toFixed(0)}%)` : ""}` : "-";
+    } },
+    { header: "Diesel vs est.", width: 15, align: "right", cell: (e) => {
+      const f = e.money.fuelCheck;
+      if (!f || f.diffPct == null) return "-";
+      return { text: `${f.diffPct > 0 ? "+" : ""}${f.diffPct.toFixed(1)}%`, align: "right", color: f.off ? RED : undefined, bold: f.off };
+    } },
     { header: "Hire", width: 20, align: "right", cell: (e) => money(e.totalHireAmount) },
     { header: "Trip Exp.", width: 18, align: "right", cell: (e) => money(e.tripExpenses) },
     { header: "Diesel", width: 18, align: "right", cell: (e) => money(e.money.diesel) },
@@ -257,6 +285,7 @@ export async function downloadPlReportPdf({ computed, startDate, endDate, mode, 
   const sum = (f: (e: (typeof trucks)[number]) => number) => trucks.reduce((s, e) => s + f(e), 0);
   y = table(trucks, truckCols, [
     { text: `TOTAL (${trucks.length} trucks)`, bold: true }, { text: String(kt.trips), align: "center" }, { text: km(kt.km), align: "right" },
+    { text: km(sum((e) => (e.money.kmParts?.empty ?? 0) + (e.money.kmParts?.between ?? 0))), align: "right" }, { text: "" },
     { text: money(kt.hire), align: "right" }, { text: money(kt.tripExpenses), align: "right" }, { text: money(kt.diesel), align: "right" },
     { text: money(sum((e) => (e.money.adblue ?? 0) + (e.money.tyres ?? 0))), align: "right" },
     { text: money(sum((e) => e.maintenanceExpenses)), align: "right" }, { text: money(sum((e) => e.emiShare)), align: "right" },
@@ -288,24 +317,58 @@ export async function downloadPlReportPdf({ computed, startDate, endDate, mode, 
   y = pageTitle("Trip Profitability", tripSub) + 1;
   const reason = (t: (typeof trips)[number]) =>
     t.excludedFromTotals ? "Under review" : t.totalKm <= 0 ? "No km" : t.money.dieselRate == null ? "No diesel rate" : "Can't judge";
-  const tripCols: Column<(typeof trips)[number]>[] = [
-    { header: "Trip", width: 24, cell: (t) => `${t.tripCode || "-"} · ${d(t.tripDate)}` },
-    { header: "Truck", width: 26, cell: (t) => `${t.truckId} · ${t.registrationNumber || ""}` },
-    { header: "Route", width: 44, cell: (t) => (t.fromLocation && t.toLocation ? `${t.fromLocation} -> ${t.toLocation}` : "-") },
-    { header: "KM", width: 11, align: "right", cell: (t) => km(t.totalKm) },
-    { header: "Hire", width: 17, align: "right", cell: (t) => ({ text: money(t.hireAmount), align: "right", color: t.excludedFromTotals ? GREY : undefined }) },
-    { header: "Expenses", width: 16, align: "right", cell: (t) => ({ text: money(t.totalExpense), align: "right", color: t.excludedFromTotals ? GREY : undefined }) },
-    { header: "Diesel", width: 16, align: "right", cell: (t) => (t.excludedFromTotals ? "-" : money(t.money.diesel)) },
-    { header: "Truck Exp.", width: 16, align: "right", cell: (t) => (t.excludedFromTotals ? "-" : money(t.money.truckExpenses)) },
-    { header: "Final Profit", width: 19, align: "right", cell: (t) =>
-      !t.excludedFromTotals && t.money.finalProfit != null ? signed(t.money.finalProfit) : { text: reason(t), align: "right", color: GREY } },
+  type T = (typeof trips)[number];
+  type Row = TripOrEmpty<T>;
+  const ordered = [...trips].sort((a, b) => a.tripDate.localeCompare(b.tripDate) || (a.tripId ?? 0) - (b.tripId ?? 0));
+  const rowsOut: Row[] = withEmpty && (computed.empties ?? []).length
+    ? placeEmpties(ordered, computed.empties ?? [], "asc")
+    : ordered.map((t): Row => ({ kind: "trip", t }));
+  const EMPTY: [number, number, number] = [130, 90, 20];
+  const src = (t: T): Cell => t.kmIgnored
+    ? { text: "Approx ignored", color: RED, bold: true }
+    : { text: t.kmSource === "approx" ? "Approx KM" : t.kmSource === "route" ? "Route" : "Trip sheet", color: t.kmSource === "sheet" ? GREY : undefined };
+  const tripCols: Column<Row>[] = [
+    { header: "Trip", width: 24, cell: (r) => r.kind === "empty"
+      ? { text: `Empty run · ${d(r.x.tripDate)}`, color: EMPTY, bold: true }
+      : `${r.t.tripCode || "-"} · ${d(r.t.tripDate)}` },
+    { header: "Truck", width: 24, cell: (r) => (r.kind === "empty" ? `${r.x.truckId} · ${r.x.registrationNumber || ""}` : `${r.t.truckId} · ${r.t.registrationNumber || ""}`) },
+    { header: "Route", width: 44, cell: (r) => {
+      if (r.kind === "trip") return r.t.fromLocation && r.t.toLocation ? `${r.t.fromLocation} -> ${r.t.toLocation}` : "-";
+      const x = r.x;
+      const leg = emptyLegs(x).map((l) => `${l.from || "?"} -> ${l.to || "back to base / not explained"}`).join(" + ");
+      return { text: x.kind === "between" ? `${leg} (after ${x.trips[0]})` : `${leg} (sheet of ${x.tripCode})`, color: EMPTY };
+    } },
+    { header: "KM", width: 11, align: "right", cell: (r) => (r.kind === "empty" ? { text: km(r.x.km), align: "right", color: EMPTY } : km(r.t.totalKm)) },
+    { header: "KM from", width: 14, cell: (r) => (r.kind === "empty" ? { text: r.x.kind === "between" ? "Odometer gap" : "Sheet - trips", color: EMPTY } : src(r.t)) },
+    { header: "Hire", width: 16, align: "right", cell: (r) => r.kind === "empty" ? { text: "0.00", align: "right", color: GREY }
+      : { text: money(r.t.hireAmount), align: "right", color: r.t.excludedFromTotals ? GREY : undefined } },
+    { header: "Expenses", width: 15, align: "right", cell: (r) => r.kind === "empty" ? { text: "0.00", align: "right", color: GREY }
+      : { text: money(r.t.totalExpense), align: "right", color: r.t.excludedFromTotals ? GREY : undefined } },
+    { header: "Diesel", width: 15, align: "right", cell: (r) => (r.kind === "empty" ? money(r.x.diesel) : r.t.excludedFromTotals ? "-" : money(r.t.money.diesel)) },
+    { header: "Truck Exp.", width: 15, align: "right", cell: (r) => (r.kind === "empty" ? money(r.x.truckExpenses) : r.t.excludedFromTotals ? "-" : money(r.t.money.truckExpenses)) },
+    { header: "Final Profit", width: 19, align: "right", cell: (r) => {
+      if (r.kind === "empty") return r.x.finalProfit != null && !r.x.excludedFromTotals ? signed(r.x.finalProfit) : { text: r.x.excludedFromTotals ? "Under review" : "No rates", align: "right", color: GREY };
+      const t = r.t;
+      return !t.excludedFromTotals && t.money.finalProfit != null ? signed(t.money.finalProfit) : { text: reason(t), align: "right", color: GREY };
+    } },
   ];
-  y = table(trips, tripCols, [
-    { text: `TOTAL · ${tt.counted} counted`, bold: true }, { text: "" }, { text: "" },
-    { text: km(counted.reduce((s, t) => s + t.totalKm, 0)), align: "right" },
-    { text: money(tt.hire), align: "right" }, { text: money(tt.tripExpenses), align: "right" }, { text: money(tt.diesel), align: "right" },
-    { text: money(tt.truckExpenses), align: "right" }, signed(tt.final),
+  const e = tt.empty;
+  const inRows = withEmpty && e?.km > 0;
+  y = table(rowsOut, tripCols, [
+    { text: inRows ? "TOTAL incl. empty" : `TOTAL · ${tt.counted} counted`, bold: true }, { text: "" }, { text: "" },
+    { text: km(counted.reduce((s, t) => s + t.totalKm, 0) + (inRows ? e.km : 0)), align: "right" }, { text: "" },
+    { text: money(tt.hire), align: "right" }, { text: money(tt.tripExpenses), align: "right" },
+    { text: money(tt.diesel + (inRows ? e.diesel : 0)), align: "right" },
+    { text: money(tt.truckExpenses + (inRows ? e.truckExpenses : 0)), align: "right" }, signed(inRows ? tt.finalAfterEmpty : tt.final),
   ], y, "Trip Profitability", tripSub);
+  if (e?.km > 0) {
+    y += 4;
+    if (y > H - 16) { pdf.addPage(); y = pageTitle("Trip Profitability (continued)", tripSub) + 2; }
+    y = para(inRows
+      ? `Empty runs (${km(e.km)} km with no load: on the sheets beyond the trips' own, and between sheets) are rows of this list and in the TOTAL: Rs. ${money(e.cost)}. Each sits where it was run.`
+      : `Not listed: empty running, ${km(e.km)} km with no load (on the sheets beyond the trips' own, and between sheets), costing Rs. ${money(e.cost)}. Final profit after it: Rs. ${money(tt.finalAfterEmpty)}. Tick "Include empty runs" on the page to list them here.`,
+      M + 2, y, W - M * 2, 7, GREY);
+  }
   if (tt.flagged) {
     y += 4;
     para(`${tt.flagged} trip(s) under audit review are listed in grey but left out of every total until the review is done.`, M + 2, y, W - M * 2, 7, GREY);

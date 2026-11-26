@@ -84,6 +84,9 @@ export function MaintenanceRequestsList({ requests, canFix, focusId, onChanged, 
           `It was sent for re-verification, but ${failed.length} proof file(s) didn't upload:\n${failed.join("\n")}`,
           "Some files weren't uploaded",
         );
+      } else if (request.status === "Approved") {
+        // An in-trip repair is recorded again straight away.
+        showSuccess("In-trip repair fixed and added back to the truck's record. Admin and Accounts will see it again.", "Recorded");
       } else {
         showSuccess("Sent back to Maintenance Approvals for re-verification.", "Submitted");
       }

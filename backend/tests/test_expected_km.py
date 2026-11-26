@@ -64,15 +64,16 @@ def test_the_trips_own_approx_km_first(api, world):
     route = _route(api, world, approx_distance_km=500)
     trip = fresh_trip(api, world, trip_category="OUTSTATION", customer_destination_id=route["id"], approx_km=367)
     exp = _expected(api, trip)
-    assert (exp["km"], exp["source"], exp["sure"], exp["legs"]) == (367, "trip", True, 1)
-    assert exp["detail"] == "this trip's Approx KM, one way"
+    # Nothing booked after it: there and back to base (the whole journey).
+    assert (exp["km"], exp["one_way_km"], exp["source"], exp["sure"]) == (734, 367, "trip", True)
+    assert exp["detail"] == "this trip's Approx KM, the whole journey: 367 there + 367 back to base"
 
 
 def test_else_the_routes_km(api, world):
     route = _route(api, world, approx_distance_km=412)
     trip = fresh_trip(api, world, trip_category="OUTSTATION", customer_destination_id=route["id"], approx_km=None)
     exp = _expected(api, trip)
-    assert exp["km"] == 412 and exp["source"] == "route" and exp["sure"] is True
+    assert exp["one_way_km"] == 412 and exp["source"] == "route" and exp["sure"] is True
 
 
 def test_else_geoapify_saved_onto_the_route(api, world, fake_geoapify):
@@ -81,7 +82,7 @@ def test_else_geoapify_saved_onto_the_route(api, world, fake_geoapify):
     trip = fresh_trip(api, world, trip_category="OUTSTATION", customer_destination_id=route["id"], approx_km=None,
                       origin="Tuticorin Port", destination="Salem")
     exp = _expected(api, trip)
-    assert exp["km"] == 367 and exp["source"] == "map" and exp["sure"] is True
+    assert exp["one_way_km"] == 367 and exp["source"] == "map" and exp["sure"] is True
     assert "Tuticorin Port → Salem" in exp["detail"]
     saved = next(d for d in api.get(f"/customers/{world.customer['id']}/destinations") if d["id"] == route["id"])
     assert float(saved["approx_distance_km"]) == 367 and saved["distance_source"] == "auto"
@@ -119,16 +120,16 @@ def test_read_only_sheets_never_spend_credits(api, world, fake_geoapify):
 
 
 def test_one_way_or_both_ways(api, world):
-    """Every category but Return Trip: by the sheet's answer (nothing until
-    answered). A Return Trip: one way (it's the way back itself)."""
+    """An Outstation sheet covers the whole journey: with nothing linked after it,
+    there and back to base. Local / Local CFS / Shifting: one way to the drop (an
+    old "both ways" answer still counts 2). A Return Trip on its own: one way."""
     out = fresh_trip(api, world, trip_category="OUTSTATION", approx_km=300)
-    assert _expected(api, out, basis=None)["pending"] is True and _expected(api, out, basis=None)["legs"] is None
-    assert _expected(api, out, basis="one_way")["km"] == 300
-    both = _expected(api, out, basis="two_way")
-    assert both["km"] == 600 and both["legs"] == 2 and "× 2 (both ways" in both["detail"]
+    unanswered = _expected(api, out, basis=None)
+    assert unanswered["pending"] is False and unanswered["km"] == 600 and unanswered["one_way_km"] == 300
+    assert "300 there + 300 back to base" in unanswered["detail"]
     for category in ("LOCAL", "LOCAL CFS", "SHIFTING"):
         short = fresh_trip(api, world, trip_category=category, approx_km=40)
-        assert _expected(api, short, basis=None)["pending"] is True
+        assert _expected(api, short, basis=None)["km"] == 40
         assert _expected(api, short, basis="two_way")["km"] == 80 and _expected(api, short, basis="one_way")["km"] == 40
     back = fresh_trip(api, world, trip_category="RETURN TRIP", approx_km=300)
     assert _expected(api, back, basis=None)["km"] == 300
@@ -145,21 +146,19 @@ def test_next_booked_trip_is_reported(api, world):
     assert nxt["trip_code"] == back["trip_id"] and nxt["category"] == "RETURN TRIP"
 
 
-def test_sheets_must_say_how_km_are_counted(api, world):
+def test_the_return_trip_question_is_not_required(api, world):
+    """The sheet no longer asks "Is there a Return Trip after this one?": a sheet
+    saves without it; an answer sent anyway is kept (all but Return Trip)."""
     from world import complete_and_close
     out = fresh_trip(api, world, trip_category="OUTSTATION")
     complete_and_close(api, out)
     body = {"trip_sheet_no": f"TS-{out['trip_id']}", "trip_scheduled_date": out["scheduled_date"], "vehicle_id": out["vehicle_id"],
             "start_km": 1000, "end_km": 1700, "hire_amount": 12000}
-    res = api.post(f"/trips/{out['id']}/sheet", json=body, expect=422)
-    assert "Is there a Return Trip after this one?" in res["detail"]
-    saved = api.post(f"/trips/{out['id']}/sheet", json={**body, "km_basis": "two_way"})
-    assert saved["km_basis"] == "two_way"
+    assert api.post(f"/trips/{out['id']}/sheet", json=body)["km_basis"] is None
 
     local = fresh_trip(api, world, trip_category="LOCAL")
     complete_and_close(api, local)
     local_body = {**body, "trip_sheet_no": f"TS-{local['trip_id']}", "vehicle_id": local["vehicle_id"]}
-    api.post(f"/trips/{local['id']}/sheet", json=local_body, expect=422)          # Local is asked too
     assert api.post(f"/trips/{local['id']}/sheet", json={**local_body, "km_basis": "one_way"})["km_basis"] == "one_way"
 
     back = fresh_trip(api, world, trip_category="RETURN TRIP")
@@ -167,3 +166,14 @@ def test_sheets_must_say_how_km_are_counted(api, world):
     saved = api.post(f"/trips/{back['id']}/sheet", json={**body, "trip_sheet_no": f"TS-{back['trip_id']}",
                                                          "vehicle_id": back["vehicle_id"], "km_basis": "two_way"})
     assert saved["km_basis"] is None          # a Return Trip is one way: not asked, not kept
+
+
+def test_a_sheet_remembers_auto_calculated_km(api, world):
+    """Trip Sheet → Auto Calculate marks the km it filled in (not read off the odometer)."""
+    from world import complete_and_close
+    t = fresh_trip(api, world, trip_category="OUTSTATION")
+    complete_and_close(api, t)
+    body = {"trip_sheet_no": f"TS-{t['trip_id']}", "trip_scheduled_date": t["scheduled_date"], "vehicle_id": t["vehicle_id"],
+            "start_km": 1000, "end_km": 1040, "hire_amount": 12000, "km_auto": "both"}
+    assert api.post(f"/trips/{t['id']}/sheet", json=body)["km_auto"] == "both"
+    api.post(f"/trips/{t['id']}/sheet", json={**body, "km_auto": "sideways"}, expect=422)

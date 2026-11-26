@@ -135,8 +135,24 @@ def list_maintenance_records(
             .group_by(models.MaintenanceProof.record_id)
             .all()
         )
+        # In-trip repairs: recorded from an "IN-TRIP REPAIR" request; and each trip's TRP no.
+        ids = [r.id for r in rows]
+        in_trip = {rid for (rid,) in db.query(models.MaintenanceRequest.record_id).filter(
+            models.MaintenanceRequest.record_id.in_(ids), models.MaintenanceRequest.kind == "IN-TRIP REPAIR")}
+        trip_ids = {r.trip_id for r in rows if r.trip_id}
+        trips = {t.id: t for t in db.query(models.Trip).filter(models.Trip.id.in_(trip_ids))} if trip_ids else {}
+        drivers = {d.driver_id: d.name for d in db.query(models.Driver.driver_id, models.Driver.name).filter(
+            models.Driver.driver_id.in_({t.driver_id for t in trips.values() if t.driver_id}))} if trips else {}
         for r in rows:
             r.proof_count = int(counts.get(r.id, 0))
+            r.in_trip = r.id in in_trip
+            t = trips.get(r.trip_id)
+            r.trip_id_str = t.trip_id if t else None
+            if t is not None and r.in_trip:
+                r.trip_origin, r.trip_destination = t.origin, t.destination
+                r.trip_date, r.trip_status, r.trip_category = t.scheduled_date, t.status, t.trip_category
+                r.trip_driver = drivers.get(t.driver_id)
+                r.trip_in_trip_state = t.in_trip_state
     return rows
 
 
@@ -446,11 +462,13 @@ def apply_maintenance_record_update(
 # logic applies once an Admin approves it.
 @router.put("/maintenance/records/{record_id}", response_model=schemas.MaintenanceRecordOut, tags=["Maintenance"])
 def update_maintenance_record(record_id: int, payload: schemas.MaintenanceRecordUpdate, db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
-    if current_user.role != "Admin" and current_user.id is not None:
-        raise HTTPException(403, "Only admins can edit maintenance records directly. Please raise an Edit Request.")
     record = db.query(models.MaintenanceRecord).with_for_update().filter(models.MaintenanceRecord.id == record_id).first()
     if not record:
         raise HTTPException(404, "Maintenance record not found")
+    # Maintenance fixes an in-trip repair of a sent-back set straight away (it's verified again after).
+    from routers.maintenance_requests import sent_back_fix
+    if current_user.role != "Admin" and current_user.id is not None and not sent_back_fix(db, record, current_user):
+        raise HTTPException(403, "Only admins can edit maintenance records directly. Please raise an Edit Request.")
     if payload.client_version is not None and record.version != payload.client_version:
         raise HTTPException(
             409,

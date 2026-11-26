@@ -1,4 +1,7 @@
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from database import get_db
@@ -57,6 +60,35 @@ def _mark(db: Session, user: TokenUser, ids: list[int]) -> None:
     for nid in ids:
         if nid not in have:
             db.add(models.NotificationRead(notification_id=nid, reader_key=key))
+
+
+# ── Removed from the bell (bell only; the Notifications page keeps everything) ──
+BELL_HIDDEN_KEEP_DAYS = 180   # older removals are forgotten; the bell only shows recent things
+
+
+class BellHideBody(BaseModel):
+    keys: list[str] = Field(..., min_length=1, max_length=500)
+
+
+@router.get("/bell-hidden", response_model=list[str])
+def bell_hidden(db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
+    """The items this person removed from their bell."""
+    return [k for (k,) in db.query(models.BellHidden.key).filter(
+        models.BellHidden.reader_key == _reader_key(current_user))]
+
+
+@router.post("/bell-hidden", response_model=list[str])
+def hide_from_bell(body: BellHideBody, db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
+    """Remove one or more items from this person's bell (the × or "Clear")."""
+    reader = _reader_key(current_user)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=BELL_HIDDEN_KEEP_DAYS)
+    db.query(models.BellHidden).filter(models.BellHidden.reader_key == reader,
+                                       models.BellHidden.hidden_at < cutoff).delete(synchronize_session=False)
+    have = {k for (k,) in db.query(models.BellHidden.key).filter(models.BellHidden.reader_key == reader)}
+    for key in {k.strip()[:160] for k in body.keys if k and k.strip()} - have:
+        db.add(models.BellHidden(reader_key=reader, key=key))
+    db.commit()
+    return bell_hidden(db, current_user)
 
 
 @router.post("/{notification_id}/read", response_model=schemas.NotificationOut)

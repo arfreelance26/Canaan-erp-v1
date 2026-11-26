@@ -414,7 +414,7 @@ export default function EditApprovalsPage() {
                       </td>
                       <td className="px-4 py-3">
                         <p className="font-medium text-text-primary">{req.resourceName}</p>
-                        <p className="text-[11px] text-text-tertiary">{req.resourceType}</p>
+                        <p className="text-[11px] text-text-tertiary">{req.resourceType === "CfsYardEntry" ? "CFS / Yard" : req.resourceType}</p>
                       </td>
                       <td className="px-4 py-3">
                         <span className={cn(
@@ -579,7 +579,7 @@ export default function EditApprovalsPage() {
               <div>
                 <p className="text-caption-2-semibold text-text-tertiary">Resource</p>
                 <p className="mt-0.5 font-medium text-text-primary">{viewing.resourceName}</p>
-                <p className="text-[11px] text-text-tertiary">{viewing.resourceType}</p>
+                <p className="text-[11px] text-text-tertiary">{viewing.resourceType === "CfsYardEntry" ? "CFS / Yard" : viewing.resourceType}</p>
               </div>
               <div>
                 <p className="text-caption-2-semibold text-text-tertiary">Action</p>

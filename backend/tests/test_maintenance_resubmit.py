@@ -73,10 +73,17 @@ def test_only_rejected_requests_can_be_resubmitted(api, api_as, truck):
     mech.put(f"/maintenance-requests/{pending['id']}/resubmit", json=_body(truck), expect=409)
 
 
-def test_only_the_submitter_can_resubmit(api, api_as, truck):
+def test_admin_can_resubmit_someone_elses(api, api_as, truck):
     mech = api_as("Maintenance")
     req = _rejected(api, mech, truck)
-    # Not even an approver can resubmit someone else's request.
+    out = api.put(f"/maintenance-requests/{req['id']}/resubmit", json=_body(truck, cost=4100))
+    assert out["status"] == "Pending" and out["resubmit_count"] == 1
+
+
+def test_only_the_submitter_or_admin_can_resubmit(api, api_as, truck):
+    mech = api_as("Maintenance")
+    req = _rejected(api, mech, truck)
+    # Accounts (an approver) still can't resubmit someone else's request.
     api_as("Accounts").put(f"/maintenance-requests/{req['id']}/resubmit", json=_body(truck), expect=403)
     api_as("Trip Sheet Register").put(f"/maintenance-requests/{req['id']}/resubmit", json=_body(truck), expect=403)
     assert api.get("/maintenance-requests", params={"status": "Rejected"})  # still rejected

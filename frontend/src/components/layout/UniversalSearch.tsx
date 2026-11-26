@@ -24,6 +24,8 @@ export function UniversalSearch({ locked }: { locked?: boolean }) {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing = target?.closest("input, textarea, select, [contenteditable='true']");
+      // Autofill picks fire a keydown with no key.
+      if (!e.key) return;
       if ((e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey)) {
         e.preventDefault();
         setUsed(true);

@@ -1,14 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { RiNotification4Line as BellRing, RiCheckLine as Check, RiFileTextLine as FileText, RiAttachment2 as Paperclip, RiCloseLine as X, RiCalendarScheduleLine as Scheduled } from "@remixicon/react";
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { RiNotification4Line as BellRing, RiCheckLine as Check, RiFileTextLine as FileText, RiAttachment2 as Paperclip, RiCloseLine as X, RiCalendarScheduleLine as Scheduled, RiRouteLine as RouteIcon, RiArrowRightSLine as Next, RiCheckDoubleLine as CheckDouble } from "@remixicon/react";
 import type { MaintenanceRequest } from "@/types/maintenance-request";
 import { formatDate } from "@/lib/format-date";
 import { Dialog } from "@/components/ui/Dialog";
 import { Field, inputClass } from "@/components/ui/Field";
 import { DatePickerInput } from "@/components/ui/DatePickerInput";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
-import { maintenanceCategoriesApi, vendorsApi } from "@/lib/api";
+import { maintenanceCategoriesApi, vendorsApi, tripsApi, maintenanceRequestsApi, type InTripRepairStatus, type InTripRepairSoFar } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
+import { confirmAction, showError } from "@/lib/feedback";
+import type { Trip } from "@/types/trip";
+import { TripCategoryTag } from "@/components/trips/TripCategoryTag";
 import type { Vendor } from "@/types/vendor";
 import { PROOF_MAX_BYTES, PROOF_MAX_IMAGES, PROOF_MAX_PDFS, type MaintenanceRecord, type RepairLine } from "@/types/truck-maintenance";
 import { RepairCard, emptyRepairLine } from "@/components/maintenance/RepairCard";
@@ -24,7 +28,10 @@ type MaintenanceRecordFormDialogProps = {
    * proofs: the Proof of Payment files to upload once the record is created
    * (always empty when editing). reason: only when requireReason is set.
    */
-  onSave: (record: MaintenanceRecord, proofs: File[], reason?: string, opts?: { schedule: boolean }) => void;
+  onSave: (
+    record: MaintenanceRecord, proofs: File[], reason?: string,
+    opts?: { schedule: boolean; kind?: string; tripId?: string; complete?: boolean },
+  ) => void;
   truck: Truck | null;
   /** True while the record is being saved and its proofs uploaded. */
   saving?: boolean;
@@ -37,6 +44,8 @@ type MaintenanceRecordFormDialogProps = {
   /** Re-verification mode: a rejected request, prefilled, fixed and sent back
    *  (Maintenance Requests). Its proof files were removed on rejection. */
   rejectedRequest?: MaintenanceRequest | null;
+  /** A new record from the Truck Maintenance page: which button opened it. */
+  kind?: MaintenanceKind;
 };
 
 type PickedProof = { key: string; file: File; kind: "image" | "pdf"; url: string | null };
@@ -105,9 +114,12 @@ const emptyForm: Omit<MaintenanceRecord, "id" | "truckId"> = {
   repairLines: [],
 };
 
+/** Which button opened the form: Update Maintenance Record or Update In-Trip Repair Record. */
+export type MaintenanceKind = "IN-TRIP REPAIR" | "NORMAL MAINTENANCE";
+
 export function MaintenanceRecordFormDialog({
   open, onClose, onSave, truck, saving = false, editRecord = null, requireReason = false, scheduledJob = null,
-  rejectedRequest = null,
+  rejectedRequest = null, kind = "NORMAL MAINTENANCE",
 }: MaintenanceRecordFormDialogProps) {
   const isEdit = editRecord !== null;
   const addingCosts = !isEdit && scheduledJob !== null;
@@ -118,6 +130,48 @@ export function MaintenanceRecordFormDialog({
   // "Do you know the cost yet?" — Not yet saves the job to Scheduled Records,
   // its costs added later. Nothing is counted until then (and approval).
   const [costKnown, setCostKnown] = useState(true);
+  // In-Trip Repair: the trip it happened on - this truck's trips from Started
+  // to Completed that aren't verified yet (null: not loaded yet).
+  const [repairTrips, setRepairTrips] = useState<Trip[] | null>(null);
+  const [repairTripId, setRepairTripId] = useState("");
+  // Shown once Submit is pressed with no trip picked (cards can't use `required`).
+  const [tripMissing, setTripMissing] = useState(false);
+  // Each listed trip's in-trip repair status (repairs so far / "No In-Trip Repair").
+  const [tripStatus, setTripStatus] = useState<Record<string, InTripRepairStatus>>({});
+  const [markingTrip, setMarkingTrip] = useState<string | null>(null);
+  // "Add & Mark as Complete" pressed (its button shows "Saving…" while it saves).
+  const [pendingComplete, setPendingComplete] = useState(false);
+  const { user: authUser } = useAuth();
+  // "No In-Trip Repair": Admin and Maintenance only (the server checks too).
+  const canMarkNoRepair = ["Admin", "Maintenance"].includes(authUser?.softwareDesignation ?? "");
+  const inTrip = !isEdit && !prefilled && kind === "IN-TRIP REPAIR";
+  // The picked trip's in-trip repairs so far ("Already recorded on this trip"; null: loading).
+  const [soFar, setSoFar] = useState<InTripRepairSoFar[] | null>(null);
+  useEffect(() => {
+    if (!inTrip || !repairTripId) { setSoFar(null); return; }
+    let live = true;
+    setSoFar(null);
+    maintenanceRequestsApi.tripRepairs(repairTripId).then((r) => { if (live) setSoFar(r); }).catch(() => { if (live) setSoFar([]); });
+    return () => { live = false; };
+  }, [inTrip, repairTripId]);
+  useEffect(() => {
+    if (!open || !inTrip || !truck || repairTrips !== null) return;
+    let stale = false;
+    tripsApi.list()
+      .then(async (all) => {
+        if (stale) return;
+        const mine = all
+          .filter((t) => t.vehicleId === truck.truckId && t.status !== "Assigned" && t.status !== "Cancelled"
+            && t.verificationStatus !== "verified")
+          .sort((a, b) => (b.scheduledDate || "").localeCompare(a.scheduledDate || "") || b.tripId.localeCompare(a.tripId));
+        const st = await maintenanceRequestsApi.inTripStatus(mine.map((t) => t.id)).catch(() => []);
+        if (stale) return;
+        setTripStatus(Object.fromEntries(st.map((x) => [x.tripId, x])));
+        setRepairTrips(mine);
+      })
+      .catch(() => { if (!stale) setRepairTrips([]); });
+    return () => { stale = true; };
+  }, [open, inTrip, truck, repairTrips]);
   const scheduling = !isEdit && !prefilled && !costKnown;
   const [form, setForm] = useState<Omit<MaintenanceRecord, "id" | "truckId">>(emptyForm);
   const [reason, setReason] = useState("");
@@ -215,6 +269,10 @@ export function MaintenanceRecordFormDialog({
     setCostsChecked(false);
     setSameForAll(false);
     setCostKnown(true);
+    setRepairTrips(null);
+    setTripStatus({});
+    setRepairTripId("");
+    setTripMissing(false);
     if (fromRequest) {
       const job = fromRequest;
       setForm({
@@ -380,17 +438,49 @@ export function MaintenanceRecordFormDialog({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!truck) return;
-    if (remindError || saving) return;
-    if (requireReason && !reason.trim()) return;
+    if (!truck || !ready()) return;
+    setPendingComplete(false);
+    send(false);
+  }
+
+  /** The form's own checks (the fields' `required` are checked by the browser first). */
+  function ready(): boolean {
+    if (remindError || saving) return false;
+    if (requireReason && !reason.trim()) return false;
+    if (inTrip && !repairTripId) {
+      setTripMissing(true);
+      return false;
+    }
     if (repairOptions.length > 0 && selectedRepairs.length === 0) {
       setRepairMissing(true);
-      return;
+      return false;
     }
     if (lines.length === 0 || (!scheduling && missingCost.some(Boolean))) {
       setCostsChecked(true);
-      return;
+      return false;
     }
+    return true;
+  }
+
+  /** "Add & Mark as Complete": this repair, and the trip's in-trip repairs marked
+   *  complete in the same go (the server does both, or neither). */
+  async function addAndComplete(event: MouseEvent<HTMLButtonElement>) {
+    const formEl = event.currentTarget.form;
+    if (formEl && !formEl.reportValidity()) return;
+    if (!truck || !ready() || !chosenTrip) return;
+    const n = (tripStatus[chosenTrip.id]?.repairCount ?? 0) + 1;
+    const { isConfirmed } = await confirmAction(
+      `Add this repair and mark ${chosenTrip.tripId}'s in-trip repairs as complete?`,
+      `${n === 1 ? "This repair goes" : `Its ${n} repairs go`} to Maintenance Approvals for verification, and no more repairs can be added to this trip. You can undo it until it's verified.`,
+      "Add & Mark as Complete",
+    );
+    if (!isConfirmed) return;
+    setPendingComplete(true);
+    send(true);
+  }
+
+  function send(complete: boolean) {
+    if (!truck) return;
     if (!isEdit && !prefilled) clearFormDraft(draftKey);
     const first = lines[0];
     onSave(
@@ -414,15 +504,189 @@ export function MaintenanceRecordFormDialog({
       },
       isEdit ? [] : proofs.map((p) => p.file),
       requireReason ? reason.trim() : undefined,
-      { schedule: scheduling },
+      {
+        schedule: scheduling,
+        ...(!isEdit && !prefilled ? { kind } : {}),
+        ...(inTrip && repairTripId ? { tripId: repairTripId } : {}),
+        ...(complete ? { complete: true } : {}),
+      },
     );
   }
 
-  const title = isEdit ? "Edit Maintenance Record" : addingCosts ? "Add Costs" : resubmitting ? "Fix Rejected Record" : "Update Maintenance Record";
+  const title = isEdit ? "Edit Maintenance Record" : addingCosts ? "Add Costs" : resubmitting ? "Fix Rejected Record"
+    : inTrip ? "Update In-Trip Repair Record" : "Update Maintenance Record";
   const submitLabel = saving
     ? (isEdit ? (requireReason ? "Submitting…" : "Saving…") : scheduling ? "Saving…" : proofs.length ? "Submitting & uploading…" : "Submitting…")
-    : isEdit ? (requireReason ? "Submit Edit Request" : "Save Changes") : scheduling ? "Save to Scheduled Records" : resubmitting ? "Submit for Re-Verification" : "Submit for Approval";
+    : isEdit ? (requireReason ? "Submit Edit Request" : "Save Changes") : scheduling ? "Save to Scheduled Records" : resubmitting ? "Submit for Re-Verification" : inTrip ? "Add to Record" : "Submit for Approval";
   const costsLeft = missingCost.filter(Boolean).length;
+
+  const chosenTrip = repairTrips?.find((t) => t.id === repairTripId) ?? null;
+  // In-Trip Repair opens on the list of trips; the form shows once one is picked.
+  const pickingTrip = inTrip && !chosenTrip;
+  const canAddComplete = inTrip && !!chosenTrip && canMarkNoRepair && !scheduling;
+  const waitingCosts = chosenTrip ? tripStatus[chosenTrip.id]?.scheduledCount ?? 0 : 0;
+
+  function tripCard(t: Trip, on: boolean) {
+    const containers = [t.containerNumber, t.containerNumber1, t.containerNumber2].filter((c) => c && c.trim()).join(", ") || t.cargoReference;
+    const body = (
+      <>
+        <span className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+          on ? "bg-accent-solid text-on-solid" : "bg-fill-2 text-text-tertiary group-hover:text-accent-text"
+        }`}>
+          <RouteIcon className="h-4 w-4" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span className={`text-body-semibold ${on ? "text-accent-text-strong" : "text-text-primary"}`}>{t.tripId}</span>
+            {t.tripCategory && <TripCategoryTag category={t.tripCategory} />}
+            <span className={`rounded-full px-2 py-0.5 text-caption-2-medium ${
+              t.status === "Completed" ? "bg-success-surface text-success-text" : "bg-warning-surface text-warning-text"
+            }`}>{t.status}</span>
+            {(tripStatus[t.id]?.repairCount ?? 0) > 0 && (
+              <span className="rounded-full bg-orange-surface px-2 py-0.5 text-caption-2-medium text-orange-text">
+                {tripStatus[t.id].repairCount} Repair{tripStatus[t.id].repairCount === 1 ? "" : "s"} recorded so far
+              </span>
+            )}
+          </span>
+          <span className="mt-0.5 block text-xs font-medium text-text-primary">
+            {t.origin || "?"} <span className="text-text-tertiary">&rarr;</span> {t.destination || "?"}
+          </span>
+          <span className="mt-0.5 block text-[11px] text-text-tertiary">
+            {[formatDate(t.scheduledDate), t.driverName, t.shipperConsignee, containers].filter(Boolean).join(" · ")}
+          </span>
+          {t.bookingReferenceNo && (
+            <span className="block text-[11px] text-text-tertiary">Ref {t.bookingReferenceNo}</span>
+          )}
+        </span>
+      </>
+    );
+    const cls = `group flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition duration-200 ${
+      on
+        ? "border-accent-border-strong bg-accent-surface shadow-md ring-1 ring-accent-border-strong"
+        : "border-separator-border bg-background-primary-default shadow-sm hover:border-accent-border hover:bg-fill-1"
+    }`;
+    if (on) return <div className={cls}>{body}</div>;
+    const count = tripStatus[t.id]?.repairCount ?? 0;
+    const canMark = canMarkNoRepair && count === 0;
+    const canComplete = canMarkNoRepair && count > 0;
+    const returned = tripStatus[t.id]?.status === "returned" ? tripStatus[t.id] : null;
+    const pick = () => { setRepairTripId(t.id); setTripMissing(false); };
+    // One card: the trip on top, its two choices in a footer bar.
+    return (
+      <div
+        key={t.id}
+        className="group overflow-hidden rounded-xl border border-separator-border bg-background-primary-default shadow-sm transition duration-200 hover:border-accent-border hover:shadow-md"
+      >
+        <button type="button" onClick={pick} className="flex w-full items-start gap-3 px-3.5 py-3 text-left">
+          {body}
+        </button>
+        {returned && (
+          <p className="border-t border-danger-border bg-danger-surface px-3.5 py-2 text-xs text-danger-text">
+            <span className="font-semibold">Sent back</span>{returned.decidedBy ? <> by {returned.decidedBy}</> : null}
+            {returned.returnReason ? <>: &ldquo;{returned.returnReason}&rdquo;</> : null}. Fix it, then Mark as Complete again.
+          </p>
+        )}
+        <div className="flex items-center gap-2 border-t border-separator-border bg-fill-1 px-3 py-2">
+          {canMark && (
+            <button
+              type="button"
+              disabled={markingTrip === t.id}
+              onClick={() => markNoRepair(t)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-separator-border bg-background-primary-default px-3 py-1 text-caption-1-semibold text-text-secondary transition duration-200 hover:border-success-border hover:bg-success-surface hover:text-success-text disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" />
+              {markingTrip === t.id ? "Saving…" : "No In-Trip Repair"}
+            </button>
+          )}
+          {canComplete && (
+            <button
+              type="button"
+              disabled={markingTrip === t.id}
+              onClick={() => markComplete(t, count)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-success-border bg-success-surface px-3 py-1 text-caption-1-semibold text-success-text transition duration-200 hover:bg-success-surface-strong disabled:opacity-50"
+            >
+              <CheckDouble className="h-3.5 w-3.5" />
+              {markingTrip === t.id ? "Saving…" : "Mark as Complete"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={pick}
+            className="ml-auto inline-flex items-center gap-1 rounded-full bg-accent-solid px-3.5 py-1 text-caption-1-semibold text-on-solid shadow-sm transition duration-200 hover:bg-accent-solid-hover"
+          >
+            Enter Repair
+            <Next className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  async function markNoRepair(t: Trip) {
+    const { isConfirmed } = await confirmAction(
+      `No in-trip repair on ${t.tripId}?`,
+      "The trip is marked as checked with nothing repaired, and leaves this list. Adding a repair to it later clears the mark.",
+      "Yes, No Repair",
+    );
+    if (!isConfirmed) return;
+    setMarkingTrip(t.id);
+    try {
+      const st = await maintenanceRequestsApi.markNoInTripRepair(t.id);
+      setTripStatus((prev) => ({ ...prev, [t.id]: st }));
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Failed to mark the trip.");
+    } finally {
+      setMarkingTrip(null);
+    }
+  }
+
+  async function markComplete(t: Trip, count: number) {
+    const { isConfirmed } = await confirmAction(
+      `Mark ${t.tripId}'s in-trip repairs as complete?`,
+      `Its ${count} repair${count === 1 ? "" : "s"} go to Maintenance Approvals for verification, and no more repairs can be added to this trip.`,
+      "Mark as Complete",
+    );
+    if (!isConfirmed) return;
+    setMarkingTrip(t.id);
+    try {
+      const st = await maintenanceRequestsApi.markInTripComplete(t.id);
+      setTripStatus((prev) => ({ ...prev, [t.id]: st }));
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Failed to mark as complete.");
+    } finally {
+      setMarkingTrip(null);
+    }
+  }
+
+  async function undoComplete(t: Trip) {
+    setMarkingTrip(t.id);
+    try {
+      const st = await maintenanceRequestsApi.undoInTripComplete(t.id);
+      setTripStatus((prev) => ({ ...prev, [t.id]: st }));
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Failed to undo.");
+    } finally {
+      setMarkingTrip(null);
+    }
+  }
+
+  async function undoNoRepair(t: Trip) {
+    setMarkingTrip(t.id);
+    try {
+      const st = await maintenanceRequestsApi.undoNoInTripRepair(t.id);
+      setTripStatus((prev) => ({ ...prev, [t.id]: st }));
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Failed to undo.");
+    } finally {
+      setMarkingTrip(null);
+    }
+  }
+
+  // Done trips - "No In-Trip Repair", or repairs marked complete / verified - leave
+  // the list for the "Done" box below (Undo brings one back while it can).
+  const DONE = ["none", "complete", "verified"];
+  const openTrips = (repairTrips ?? []).filter((t) => !DONE.includes(tripStatus[t.id]?.status ?? ""));
+  const doneTrips = (repairTrips ?? []).filter((t) => DONE.includes(tripStatus[t.id]?.status ?? ""));
 
   return (
     <Dialog
@@ -431,6 +695,69 @@ export function MaintenanceRecordFormDialog({
       title={truck ? `${title} — ${truck.registrationNumber}` : title}
       tour="maintenance-record"
     >
+      {pickingTrip ? (
+        <div className="flex flex-col gap-4">
+          <div>
+            <p className="text-body-semibold text-text-primary">Select the Trip</p>
+            <p className="text-xs text-text-secondary">Which trip was this repair done on? This truck&apos;s trips from Started to Completed that aren&apos;t verified yet, newest first.</p>
+          </div>
+          {repairTrips === null ? (
+            <p className="rounded-xl border border-dashed border-separator-border px-4 py-8 text-center text-xs text-text-tertiary">Loading this truck&apos;s trips&hellip;</p>
+          ) : openTrips.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-separator-border px-4 py-8 text-center text-xs text-text-tertiary">
+              {repairTrips.length === 0
+                ? "This truck has no started or completed trips waiting for verification."
+                : "Every trip of this truck is done."}
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {openTrips.map((t) => tripCard(t, false))}
+            </div>
+          )}
+          {doneTrips.length > 0 && (
+            <div className="rounded-xl border border-separator-border bg-fill-1 px-3.5 py-2.5">
+              <p className="mb-1.5 text-caption-1-semibold text-text-secondary">Done</p>
+              <ul className="flex flex-col gap-1.5">
+                {doneTrips.map((t) => {
+                  const st = tripStatus[t.id];
+                  const label = st.status === "none" ? "No In-Trip Repair"
+                    : st.status === "verified" ? `Verified · ${st.repairCount} repair${st.repairCount === 1 ? "" : "s"}`
+                    : `Complete · ${st.repairCount} repair${st.repairCount === 1 ? "" : "s"} · waiting for verification`;
+                  const pill = st.status === "none" ? "bg-fill-2 text-text-secondary"
+                    : st.status === "verified" ? "bg-success-surface text-success-text" : "bg-warning-surface text-warning-text";
+                  const undo = st.status === "none" ? () => undoNoRepair(t) : st.status === "complete" ? () => undoComplete(t) : null;
+                  return (
+                    <li key={t.id} className="flex items-center gap-2 text-xs text-text-secondary">
+                      <span className="font-semibold text-text-primary">{t.tripId}</span>
+                      <span className="hidden min-w-0 truncate sm:inline">{t.origin || "?"} &rarr; {t.destination || "?"}</span>
+                      <span className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-caption-2-medium ${pill}`}>{label}</span>
+                      {canMarkNoRepair && undo && (
+                        <button
+                          type="button"
+                          disabled={markingTrip === t.id}
+                          onClick={undo}
+                          className="shrink-0 rounded-md px-2 py-0.5 text-caption-1-semibold text-accent-text transition hover:bg-accent-surface disabled:opacity-50"
+                        >
+                          {markingTrip === t.id ? "…" : "Undo"}
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-interactive rounded-lg border border-separator-border px-4 py-2 text-body-medium text-text-primary transition duration-200 hover:bg-fill-2"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         {isEdit && requireReason && (
           <div className="rounded-lg border border-warning-border bg-warning-surface px-4 py-2.5 text-xs text-warning-text-strong">
@@ -498,7 +825,9 @@ export function MaintenanceRecordFormDialog({
           </div>
         ) : (
           <div className="rounded-lg border border-warning-border bg-warning-surface px-4 py-2.5 text-xs text-warning-text-strong">
-            This record goes to <span className="font-semibold">Maintenance Approvals</span> and is added to the truck&apos;s record once Admin or Accounts approves it.
+            {inTrip
+              ? <>This repair is added to the truck&apos;s record straight away. Admin and Accounts see it in <span className="font-semibold">Maintenance Approvals</span> and can reject it if it&apos;s a mistake.</>
+              : <>This record goes to <span className="font-semibold">Maintenance Approvals</span> and is added to the truck&apos;s record once Admin or Accounts approves it.</>}
           </div>
         ))}
         {currentOdometer !== null && currentOdometer > 0 && (
@@ -507,6 +836,22 @@ export function MaintenanceRecordFormDialog({
             <span className="ml-auto text-body-semibold text-accent-text-strong">{currentOdometer.toLocaleString("en-IN")} km</span>
           </div>
         )}
+        {/* In-Trip Repair: the trip picked first, with a way back to the list. */}
+        {inTrip && chosenTrip && (
+          <Field label="Trip" group>
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">{tripCard(chosenTrip, true)}</div>
+              <button
+                type="button"
+                onClick={() => setRepairTripId("")}
+                className="btn-interactive shrink-0 rounded-lg border border-separator-border px-3 py-2 text-caption-1-semibold text-text-secondary transition duration-200 hover:bg-fill-2 hover:text-text-primary"
+              >
+                Change trip
+              </button>
+            </div>
+          </Field>
+        )}
+        {inTrip && chosenTrip && soFar && soFar.length > 0 && <AlreadyRecorded rows={soFar} tripCode={chosenTrip.tripId} />}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Maintenance Start Date" required>
             <DatePickerInput
@@ -828,15 +1173,88 @@ export function MaintenanceRecordFormDialog({
           >
             Cancel
           </button>
+          {canAddComplete && (
+            <button
+              type="button"
+              data-tour="maintenance-add-complete"
+              onClick={(e) => void addAndComplete(e)}
+              disabled={saving || !!remindError || waitingCosts > 0}
+              title={waitingCosts > 0 ? undefined : "Add this repair and mark the trip's in-trip repairs as complete"}
+              className="btn-interactive inline-flex items-center gap-1.5 rounded-lg border border-success-border bg-success-surface px-4 py-2 text-body-medium text-success-text transition duration-200 hover:bg-success-surface-strong disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <CheckDouble className="h-4 w-4" />
+              {saving && pendingComplete ? "Saving…" : "Add & Mark as Complete"}
+            </button>
+          )}
           <button
             type="submit"
             disabled={saving || !!remindError || (requireReason && !reason.trim())}
             className={`btn-interactive rounded-lg px-4 py-2 text-body-medium text-on-solid transition duration-200 disabled:opacity-50 disabled:cursor-not-allowed ${scheduling ? "bg-teal-solid hover:bg-teal-solid-hover" : "bg-accent-solid hover:bg-accent-solid-hover"}`}
           >
-            {submitLabel}
+            {saving && pendingComplete ? "Add to Record" : submitLabel}
           </button>
         </div>
+        {canAddComplete && waitingCosts > 0 && (
+          <p className="-mt-1 text-right text-xs text-text-tertiary">
+            {chosenTrip?.tripId} has {waitingCosts} repair{waitingCosts === 1 ? "" : "s"} waiting for {waitingCosts === 1 ? "its" : "their"} cost in Scheduled Records:
+            add {waitingCosts === 1 ? "it" : "them"} there before marking it complete.
+          </p>
+        )}
       </form>
+      )}
     </Dialog>
+  );
+}
+
+
+/** "Already recorded on this trip": the trip's earlier in-trip repairs, to see
+ *  what's in before adding another (or marking them complete). Read only:
+ *  edits stay in View Record and Scheduled Records. */
+function AlreadyRecorded({ rows, tripCode }: { rows: InTripRepairSoFar[]; tripCode: string }) {
+  const live = rows.filter((r) => r.status !== "Rejected");
+  const total = live.reduce((s, r) => s + (r.cost ?? 0), 0);
+  const waiting = live.filter((r) => r.status === "Scheduled").length;
+  const tag = (r: InTripRepairSoFar) =>
+    r.status === "Scheduled" ? { text: "Waiting for cost", cls: "border-teal-border bg-teal-surface text-teal-text" }
+      : r.status === "Rejected" ? { text: "Rejected", cls: "border-danger-border bg-danger-surface text-danger-text" }
+        : r.status === "Pending" ? { text: "Waiting for approval", cls: "border-warning-border bg-warning-surface text-warning-text" }
+          : { text: "Recorded", cls: "border-success-border bg-success-surface text-success-text" };
+  return (
+    <div data-tour="maintenance-so-far" className="overflow-hidden rounded-xl border border-separator-border bg-background-primary-default">
+      <div className="flex flex-wrap items-center gap-2 border-b border-separator-border bg-fill-1 px-4 py-2.5">
+        <span className="text-caption-1-semibold text-text-primary">Already recorded on {tripCode}</span>
+        <span className="ml-auto text-caption-1-semibold tabular-nums text-text-primary">
+          {live.length} repair{live.length === 1 ? "" : "s"} · {money(total)}{waiting ? ` + ${waiting} waiting for cost` : ""}
+        </span>
+      </div>
+      <ul className="max-h-48 divide-y divide-separator-border overflow-y-auto">
+        {rows.map((r) => {
+          const t = tag(r);
+          return (
+            <li key={r.id} className={`flex items-start gap-3 px-4 py-2.5 ${r.status === "Rejected" ? "opacity-70" : ""}`}>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-caption-1-semibold text-text-primary">
+                  {r.repairType || r.maintenanceType || "Repair"}
+                  {r.repairType && r.maintenanceType ? <span className="font-normal text-text-tertiary"> · {r.maintenanceType}</span> : null}
+                </p>
+                <p className="truncate text-caption-2-regular text-text-tertiary">
+                  {[r.date ? formatDate(r.date) : "", r.enteredBy ? `by ${r.enteredBy}` : "", r.source === "Trip Sheet" ? "from the trip sheet" : ""].filter(Boolean).join(" · ")}
+                </p>
+                {r.status === "Rejected" && r.rejectReason && (
+                  <p className="mt-0.5 text-caption-2-regular text-danger-text">&ldquo;{r.rejectReason}&rdquo;</p>
+                )}
+              </div>
+              <span className={`shrink-0 rounded-full border px-2 py-0.5 text-caption-2-semibold ${t.cls}`}>{t.text}</span>
+              <span className={`w-20 shrink-0 text-right text-caption-1-semibold tabular-nums ${r.status === "Rejected" ? "text-text-tertiary line-through" : "text-text-primary"}`}>
+                {r.cost != null ? money(r.cost) : "—"}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="border-t border-separator-border px-4 py-2 text-caption-2-regular text-text-tertiary">
+        To change one of these, use View Record (or Scheduled Records for one waiting for its cost).
+      </p>
+    </div>
   );
 }

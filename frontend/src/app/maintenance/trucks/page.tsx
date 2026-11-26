@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useEffect, useState } from "react";
 import { TruckMaintenanceTable } from "@/components/maintenance/TruckMaintenanceTable";
 import { TruckViewToggle, useTruckView } from "@/components/fleet/TruckTiles";
-import { trucksApi, maintenanceApi, maintenanceRequestsApi, type MaintenanceRecordEditEventRow } from "@/lib/api";
+import { trucksApi, maintenanceApi, maintenanceRequestsApi, type MaintenanceRecordEditEventRow, type SentBackSet } from "@/lib/api";
 import { RiToolsLine as Wrench, RiHistoryLine as History, RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2 } from "@remixicon/react";
 import type { Truck } from "@/types/truck";
 import type { MaintenanceRecord } from "@/types/truck-maintenance";
@@ -26,6 +26,7 @@ import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
+import type { MaintenanceKind } from "@/components/maintenance/MaintenanceRecordFormDialog";
 const MaintenanceRecordFormDialog = dynamic(() => import("@/components/maintenance/MaintenanceRecordFormDialog").then((m) => m.MaintenanceRecordFormDialog));
 const MaintenanceRecordHistoryDialog = dynamic(() => import("@/components/maintenance/MaintenanceRecordHistoryDialog").then((m) => m.MaintenanceRecordHistoryDialog));
 const TruckStatusDialog = dynamic(() => import("@/components/maintenance/TruckStatusDialog").then((m) => m.TruckStatusDialog));
@@ -48,6 +49,8 @@ export default function TruckMaintenancePage() {
   const [trucks, setTrucks] = useState<Truck[]>([]);
   // Jobs saved before their cost was known (Scheduled Records), every truck's.
   const [scheduledJobs, setScheduledJobs] = useState<MaintenanceRequest[]>([]);
+  // In-trip repair sets sent back to fix (Maintenance Approvals → Send Back): a red count on the truck.
+  const [sentBack, setSentBack] = useState<SentBackSet[]>([]);
   // Scheduled Records → Add costs: the job the form is pricing.
   const [costJob, setCostJob] = useState<MaintenanceRequest | null>(null);
   const [records, setRecords] = useState<MaintenanceRecord[]>([]);
@@ -94,6 +97,7 @@ export default function TruckMaintenancePage() {
       })
       .catch(() => {}).finally(() => setLoading(false));
     maintenanceRequestsApi.scheduled().then(setScheduledJobs).catch(() => {});
+    maintenanceRequestsApi.sentBack().then(setSentBack).catch(() => {});
   }, [refreshKey]);
 
   useAutoRefresh(() => setRefreshKey(k => k + 1), 5000);
@@ -102,9 +106,12 @@ export default function TruckMaintenancePage() {
   useWebSocketEvent("maintenance_request_updated", () => setRefreshKey(k => k + 1));
 
 
-  function handleUpdateRecord(truck: Truck) {
+  // Which button opened the form: Update Maintenance Record or Update In-Trip Repair Record.
+  const [updateKind, setUpdateKind] = useState<MaintenanceKind>("NORMAL MAINTENANCE");
+  function handleUpdateRecord(truck: Truck, kind: MaintenanceKind) {
     setSelectedTruck(truck);
     setCostJob(null);
+    setUpdateKind(kind);
     setUpdateDialogOpen(true);
   }
 
@@ -137,11 +144,16 @@ export default function TruckMaintenancePage() {
     setStatusDialogOpen(true);
   }
 
-  async function handleSaveRecord(record: MaintenanceRecord, proofs: File[], _reason?: string, opts?: { schedule: boolean }) {
+  async function handleSaveRecord(
+    record: MaintenanceRecord, proofs: File[], _reason?: string,
+    opts?: { schedule: boolean; kind?: string; tripId?: string; complete?: boolean },
+  ) {
     const truck = trucks.find((t) => t.id === record.truckId);
     if (!truck || savingRecord) return;
     const schedule = Boolean(opts?.schedule) && !costJob;
-    const verb = schedule ? "saved to Scheduled Records" : "sent for approval";
+    // In-Trip Repair: recorded on the truck straight away (a notice for Admin / Accounts).
+    const inTrip = opts?.kind === "IN-TRIP REPAIR" && !costJob;
+    const verb = schedule ? "saved to Scheduled Records" : inTrip ? "added to the truck's record" : "sent for approval";
     setSavingRecord(true);
     try {
       // Every new record goes to Maintenance Approvals first — it reaches the
@@ -149,7 +161,7 @@ export default function TruckMaintenancePage() {
       // Not priced yet → Scheduled Records; a priced scheduled job → approval.
       const request = costJob
         ? await maintenanceRequestsApi.addCosts(costJob.id, record, truck.id)
-        : await maintenanceRequestsApi.submit(record, truck.id, { schedule });
+        : await maintenanceRequestsApi.submit(record, truck.id, { schedule, kind: opts?.kind, tripId: opts?.tripId, complete: inTrip && opts?.complete });
       // Proof of Payment needs the request's id, so it uploads afterwards.
       // One at a time keeps a slow connection from timing out several at once.
       const failed: string[] = [];
@@ -170,6 +182,10 @@ export default function TruckMaintenancePage() {
         );
       } else if (schedule) {
         showSuccess("Saved to Scheduled Records. Add the costs there when the bill comes in.", "Scheduled");
+      } else if (request.status === "Approved" && inTrip && opts?.complete) {
+        showSuccess("Repair added and the trip's in-trip repairs marked complete. They're in Maintenance Approvals for verification.", "Recorded & complete");
+      } else if (request.status === "Approved") {
+        showSuccess("In-trip repair added to the truck's record. Admin and Accounts will see it in Maintenance Approvals.", "Recorded");
       } else {
         showSuccess("Sent for approval. It's added to the truck's record once Admin or Accounts approves it.", "Submitted");
       }
@@ -242,6 +258,7 @@ export default function TruckMaintenancePage() {
         onUpdateRecord={handleUpdateRecord}
         onScheduledRecords={handleScheduledRecords}
         scheduledCounts={scheduledJobs.reduce<Record<string, number>>((acc, j) => ({ ...acc, [j.truckId]: (acc[j.truckId] ?? 0) + 1 }), {})}
+        sentBackCounts={sentBack.reduce<Record<string, number>>((acc, s) => (s.truckDbId ? { ...acc, [s.truckDbId]: (acc[s.truckDbId] ?? 0) + 1 } : acc), {})}
         onViewRecord={handleViewRecord}
         onViewStatus={handleViewStatus}
       />
@@ -253,6 +270,7 @@ export default function TruckMaintenancePage() {
         truck={selectedTruck}
         saving={savingRecord}
         scheduledJob={costJob}
+        kind={updateKind}
       />
 
       <MaintenanceRecordHistoryDialog
@@ -260,6 +278,7 @@ export default function TruckMaintenancePage() {
         onClose={() => setHistoryDialogOpen(false)}
         truck={selectedTruck}
         records={records}
+        sentBackTrips={sentBack.filter((s) => s.truckDbId === selectedTruck?.id).map((s) => s.tripCode)}
         onDelete={(id) => setRecords((prev) => prev.filter((r) => r.id !== id))}
         onUpdate={(saved) => {
           setRecords((prev) => prev.map((r) => (r.id === saved.id ? saved : r)));

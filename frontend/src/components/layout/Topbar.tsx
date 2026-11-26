@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { RiHome5Line as Home, RiArrowRightSLine as ChevronRight, RiNotification3Line as Bell, RiArrowDownSLine as ChevronDown, RiCalendarScheduleLine as CalendarClock, RiUserLine as User, RiAlertLine as AlertTriangle, RiMessage3Line as MessageSquare, RiMenuLine as Menu, RiToolsLine as Wrench, RiArrowGoBackLine as RotateCcw, RiSunFoggyLine as Sunrise } from "@remixicon/react";
+import { RiHome5Line as Home, RiArrowRightSLine as ChevronRight, RiNotification3Line as Bell, RiArrowDownSLine as ChevronDown, RiCalendarScheduleLine as CalendarClock, RiUserLine as User, RiAlertLine as AlertTriangle, RiMessage3Line as MessageSquare, RiMenuLine as Menu, RiToolsLine as Wrench, RiArrowGoBackLine as RotateCcw, RiSunFoggyLine as Sunrise, RiCloseLine as XIcon } from "@remixicon/react";
 import { EXTRA_PAGE_LABELS, sidebarSections } from "@/lib/nav-config";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
@@ -13,7 +13,7 @@ import { CalculatorButton } from "./CalculatorButton";
 import { AlertsButton } from "./AlertsButton";
 import { UniversalSearch } from "./UniversalSearch";
 import { PrivacyNoticeButton } from "./PrivacyNoticeButton";
-import { attendanceApi, editApprovalsApi, deletionApprovalsApi, maintenanceRequestsApi } from "@/lib/api";
+import { attendanceApi, editApprovalsApi, deletionApprovalsApi, maintenanceRequestsApi, notificationsApi, type SentBackSet } from "@/lib/api";
 import { SCHEDULED_REMIND_DAYS, type MaintenanceRequest } from "@/types/maintenance-request";
 import type { LeaveRequest } from "@/types/leave-request";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
@@ -22,7 +22,7 @@ import { useNotifications, maintenanceAlertHref, reverificationAlertHref } from 
 import { useOpenShift } from "@/hooks/useOpenShift";
 import { CloseShiftBeforeLogoutDialog } from "./CloseShiftBeforeLogoutDialog";
 // import { useChat } from "@/context/ChatContext"; // Next phase
-import { showToast } from "@/lib/feedback";
+import { showToast, showError, confirm } from "@/lib/feedback";
 
 
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -129,6 +129,55 @@ function groupByKey<T>(items: T[], keyFn: (item: T) => string): { key: string; i
 // into the existing "View all" link's label instead of growing forever.
 const NOTIF_ROW_CAP = 4;
 
+// Removing from the bell (the × on a row, "Clear" on a section, "Clear all"): each
+// item's key, saved per person on the server. Bell only: the item, its page and the
+// Notifications page are untouched.
+type Keyed = { id: string | number };
+type Alerted = { serverId?: number; tripDbId: number; alertedAt: string };
+const BELL_KEY = {
+  notice: (n: Keyed) => `notice-${n.id}`,
+  edit: (n: Keyed) => `edit-req-${n.id}`,
+  maintReq: (n: Keyed) => `maint-req-${n.id}`,
+  sched: (j: Keyed) => `sched-${j.id}`,
+  sentBack: (s: { tripId: string; decidedAt: string | null }) => `sentback-${s.tripId}-${s.decidedAt ?? ""}`,
+  deletion: (n: Keyed) => `del-req-${n.id}`,
+  summary: (a: { serverId: number }) => `summary-${a.serverId}`,
+  reverify: (a: { serverId: number }) => `reverify-${a.serverId}`,
+  maintAlert: (a: { serverId: number }) => `maint-alert-${a.serverId}`,
+  sheet: (a: Alerted) => (a.serverId != null ? `sheet-${a.serverId}` : `sheet-${a.tripDbId}-${a.alertedAt}`),
+  km: (a: Alerted) => (a.serverId != null ? `km-${a.serverId}` : `km-${a.tripDbId}-${a.alertedAt}`),
+  leave: (r: Keyed) => `leave-${r.id}`,
+  mine: (n: { key: string }) => `mine-${n.key}`,
+};
+
+/** The × on a bell row (shows on hover; always on phones). */
+function BellRemove({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Remove from bell"
+      title="Remove from bell"
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border border-separator-border bg-background-primary-default text-text-tertiary shadow-sm transition hover:bg-danger-surface-strong hover:text-danger-text focus:opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100"
+    >
+      <XIcon className="h-3.5 w-3.5" />
+    </button>
+  );
+}
+
+/** "Clear" on a bell section: removes all of that section from the bell. */
+function BellClear({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      className="text-caption-2-semibold text-text-tertiary transition-colors hover:text-danger-text"
+    >
+      Clear
+    </button>
+  );
+}
+
 function fmtIST(raw: string): string {
   if (!raw) return "";
   const s = raw.endsWith("Z") || raw.includes("+") ? raw : raw + "Z";
@@ -178,6 +227,9 @@ type MaintenanceRequestNotif = {
   cost: number;
   source: "Web" | "Trip Sheet";
   createdAt: string;
+  /** An in-trip repair recorded straight away: a notice to check, not to approve. */
+  inTrip?: boolean;
+  tripIdStr?: string | null;
 };
 
 type DeletionRequestNotif = {
@@ -235,6 +287,10 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
   // The user's own scheduled maintenance jobs still waiting for a cost after
   // SCHEDULED_REMIND_DAYS — a personal reminder until the costs are added.
   const [myWaitingJobs, setMyWaitingJobs] = useState<MaintenanceRequest[]>([]);
+  // In-trip repair sets sent back to fix (Admin / Maintenance): stays until marked complete again.
+  const [sentBackSets, setSentBackSets] = useState<SentBackSet[]>([]);
+  // Items this person removed from the bell (BELL_KEY), saved on the server.
+  const [bellHidden, setBellHidden] = useState<Set<string>>(() => new Set());
 
   const profileRef = useRef<HTMLDivElement>(null);
   const notifRef   = useRef<HTMLDivElement>(null);
@@ -312,15 +368,32 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
   const canApproveMaintenance = isAdmin || isFinanceManager;
   const loadMaintRequests = useCallback(() => {
     if (!canApproveMaintenance) return;
-    maintenanceRequestsApi.list({ status: "Pending" }).then((reqs) => {
-      const updated: MaintenanceRequestNotif[] = reqs.map((r) => ({
-        id: r.id, submittedByName: r.submittedByName, registration: r.registrationNumber || r.truckIdStr,
-        maintenanceType: r.maintenanceType, cost: r.cost, source: r.source, createdAt: r.createdAt,
-      }));
+    // Waiting for approval + trips of in-trip repairs marked complete, to verify.
+    Promise.all([
+      maintenanceRequestsApi.list({ status: "Pending" }),
+      maintenanceRequestsApi.inTripSets().catch(() => []),
+    ]).then(([reqs, sets]) => {
+      const updated: MaintenanceRequestNotif[] = [
+        ...reqs.map((r) => ({
+          id: r.id, submittedByName: r.submittedByName, registration: r.registrationNumber || r.truckIdStr,
+          maintenanceType: r.maintenanceType, cost: r.cost, source: r.source, createdAt: r.createdAt,
+        })),
+        ...sets.map((set) => ({
+          id: `set-${set.tripId}`, submittedByName: set.completedBy ?? "", registration: set.registrationNumber || set.vehicleId,
+          maintenanceType: `${set.repairCount} in-trip repair${set.repairCount === 1 ? "" : "s"}`, cost: set.totalCost,
+          source: "Web" as const, createdAt: set.completedAt ?? "", inTrip: true, tripIdStr: set.tripIdStr,
+        })),
+      ];
       if (shownMaintReqIds.current) {
         for (const r of updated) {
           if (!shownMaintReqIds.current.has(r.id)) {
-            showToast(`${r.submittedByName}: ${r.maintenanceType} on ${r.registration}`, "info", "Maintenance record to approve");
+            showToast(
+              r.inTrip
+                ? `${r.submittedByName}: ${r.maintenanceType} on ${r.registration}${r.tripIdStr ? ` (${r.tripIdStr})` : ""}`
+                : `${r.submittedByName}: ${r.maintenanceType} on ${r.registration}`,
+              "info",
+              r.inTrip ? "In-trip repairs to verify" : "Maintenance record to approve",
+            );
           }
         }
       }
@@ -341,7 +414,8 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
   // decision happened. Every role can have filed a request, so unlike the
   // Admin-only loaders above this always runs.
   const loadMyDecidedRequests = useCallback(() => {
-    if (user?.id == null) return;
+    const userId = user?.id;
+    if (userId == null) return;
     Promise.allSettled([editApprovalsApi.getMine(), deletionApprovalsApi.listMine(), maintenanceRequestsApi.listMine()]).then(([e, d, m]) => {
       const fromMaintenance: MyDecidedRequest[] = m.status === "fulfilled"
         ? m.value
@@ -354,6 +428,19 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
               rejectReason: r.rejectReason,
             }))
         : [];
+      // A pop-up too when one of my maintenance requests is rejected: once per request
+      // (remembered in this browser), so it doesn't repeat on every check.
+      for (const r of fromMaintenance) {
+        if (r.status !== "Rejected") continue;
+        const k = `maint-reject-popup-${userId}-${r.id}`;
+        try { if (localStorage.getItem(k)) continue; localStorage.setItem(k, "1"); } catch { /* storage blocked: still show it */ }
+        showToast(
+          `${r.resourceName}${r.rejectReason ? ` — "${r.rejectReason}"` : ""}. See the bell for details.`,
+          "error",
+          "Your maintenance request was rejected",
+          Infinity,
+        );
+      }
       const fromEdit: MyDecidedRequest[] = e.status === "fulfilled"
         ? e.value
             .filter((r) => r.status !== "Pending" && !r.requesterSeenAt)
@@ -394,6 +481,17 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
     const id = setInterval(loadMyWaitingJobs, 60_000);
     return () => clearInterval(id);
   }, [loadMyWaitingJobs]);
+
+  const canFixSentBack = isAdmin || isMaintenance;
+  const loadSentBack = useCallback(() => {
+    if (!canFixSentBack) { setSentBackSets([]); return; }
+    maintenanceRequestsApi.sentBack().then(setSentBackSets).catch(() => {});
+  }, [canFixSentBack]);
+  useEffect(() => {
+    loadSentBack();
+    const id = setInterval(loadSentBack, 60_000);
+    return () => clearInterval(id);
+  }, [loadSentBack]);
   useWebSocketEvent("maintenance_request_updated", () => { loadMaintRequests(); loadMyDecidedRequests(); loadMyWaitingJobs(); });
 
   // Mark seen once the bell is actually opened — clears the badge server-side
@@ -474,6 +572,19 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
       bookingRef: String(payload.booking_reference_no ?? ""),
       reportedBy: String((payload as { reported_by?: string }).reported_by ?? ""),
     });
+  });
+
+  // Reconciliation rejected a delivered sheet — tell the Yard Supervisor straight away
+  // (they have no bell; it stays until closed, and Sheet Collection lists it too).
+  useWebSocketEvent("sheet_rejected", (payload) => {
+    if (user?.softwareDesignation !== "Yard Supervisor") return;
+    const p = payload as { trip_id_str?: string; reason?: string; rejected_by?: string; vehicle_id?: string };
+    showToast(
+      `${p.rejected_by ? `${p.rejected_by}: ` : ""}"${p.reason ?? ""}". Fix it and mark it as delivered again in Sheet Collection.`,
+      "error",
+      `Trip sheet rejected: ${p.trip_id_str ?? ""}${p.vehicle_id ? ` (${p.vehicle_id})` : ""}`,
+      Infinity,
+    );
   });
 
   // Docs team logged a KM variance remark — alert Admin + Commercial Manager
@@ -594,17 +705,64 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  const loadBellHidden = useCallback(() => {
+    if (!user) return;
+    notificationsApi.bellHidden().then((keys) => setBellHidden(new Set(keys))).catch(() => {});
+  }, [user]);
+  useEffect(() => { loadBellHidden(); }, [loadBellHidden]);
+  useEffect(() => { if (isNotifOpen) loadBellHidden(); }, [isNotifOpen, loadBellHidden]);
+
+  function hideFromBell(keys: string[]) {
+    const fresh = [...new Set(keys)].filter((k) => !bellHidden.has(k));
+    if (fresh.length === 0) return;
+    setBellHidden((prev) => new Set([...prev, ...fresh]));
+    const chunks: string[][] = [];
+    for (let i = 0; i < fresh.length; i += 500) chunks.push(fresh.slice(i, i + 500));
+    Promise.all(chunks.map((c) => notificationsApi.hideFromBell(c))).catch(() => {
+      setBellHidden((prev) => { const next = new Set(prev); fresh.forEach((k) => next.delete(k)); return next; });
+      showError("Couldn't remove that from the bell. Please try again.");
+    });
+  }
+
   // Recent-only (<24h) views of each timestamped category — these, not the
   // raw state, drive both the badge counts and the dropdown sections below.
   // Anything older still exists and is fully actionable, just on
   // /personal/notifications instead of here. See isRecent's comment for why
   // Compliance Alerts / reminders are deliberately excluded from this.
-  const recentEditRequestNotifs = editRequestNotifs.filter((n) => isRecent(n.createdAt));
-  const recentDeletionRequestNotifs = deletionRequestNotifs.filter((n) => isRecent(n.createdAt));
-  const recentLeaveRequests = leaveRequests.filter((r) => isRecent(r.appliedAt));
-  const recentSheetAlerts = sheetAlerts.filter((a) => isRecent(a.alertedAt));
-  const recentKmVarianceAlerts = kmVarianceAlerts.filter((a) => isRecent(a.alertedAt));
-  const recentMyDecidedRequests = myDecidedRequests.filter((n) => isRecent(n.approvedAt));
+  // Each also leaves out what this person removed from the bell (bellHidden).
+  const shown = (key: string) => !bellHidden.has(key);
+  const recentEditRequestNotifs = editRequestNotifs.filter((n) => isRecent(n.createdAt) && shown(BELL_KEY.edit(n)));
+  const recentDeletionRequestNotifs = deletionRequestNotifs.filter((n) => isRecent(n.createdAt) && shown(BELL_KEY.deletion(n)));
+  const recentLeaveRequests = leaveRequests.filter((r) => isRecent(r.appliedAt) && shown(BELL_KEY.leave(r)));
+  const recentSheetAlerts = sheetAlerts.filter((a) => isRecent(a.alertedAt) && shown(BELL_KEY.sheet(a)));
+  const recentKmVarianceAlerts = kmVarianceAlerts.filter((a) => isRecent(a.alertedAt) && shown(BELL_KEY.km(a)));
+  const recentMyDecidedRequests = myDecidedRequests.filter((n) => isRecent(n.approvedAt) && shown(BELL_KEY.mine(n)));
+  const bellNotices = unseenNotices.filter((n) => shown(BELL_KEY.notice(n)));
+  const bellMaintRequests = maintRequestNotifs.filter((n) => shown(BELL_KEY.maintReq(n)));
+  const bellWaitingJobs = myWaitingJobs.filter((j) => shown(BELL_KEY.sched(j)));
+  const bellSentBack = sentBackSets.filter((x) => shown(BELL_KEY.sentBack(x)));
+  const bellSummary = summaryAlerts.filter((a) => shown(BELL_KEY.summary(a)));
+  const bellReverify = reverificationAlerts.filter((a) => shown(BELL_KEY.reverify(a)));
+  const bellMaintAlerts = maintenanceAlerts.filter((a) => shown(BELL_KEY.maintAlert(a)));
+  const allBellKeys = [
+    ...bellNotices.map(BELL_KEY.notice),
+    ...((isAdmin || isFleetManager) ? recentEditRequestNotifs.map(BELL_KEY.edit) : []),
+    ...bellMaintRequests.map(BELL_KEY.maintReq), ...bellWaitingJobs.map(BELL_KEY.sched), ...bellSentBack.map(BELL_KEY.sentBack),
+    ...(isAdmin ? recentDeletionRequestNotifs.map(BELL_KEY.deletion) : []),
+    ...bellSummary.map(BELL_KEY.summary), ...bellReverify.map(BELL_KEY.reverify), ...bellMaintAlerts.map(BELL_KEY.maintAlert),
+    ...recentSheetAlerts.map(BELL_KEY.sheet), ...recentKmVarianceAlerts.map(BELL_KEY.km),
+    ...(isAdmin ? recentLeaveRequests.map(BELL_KEY.leave) : []),
+    ...recentMyDecidedRequests.map(BELL_KEY.mine),
+  ];
+  async function clearWholeBell() {
+    if (allBellKeys.length === 0) return;
+    const ok = await confirm({
+      title: "Clear your bell?",
+      description: `Removes all ${allBellKeys.length} from your bell. Nothing is deleted: they stay on their own pages and on the Notifications page.`,
+      confirmLabel: "Clear all",
+    });
+    if (ok) hideFromBell(allBellKeys);
+  }
   // Maintenance alerts aren't age-limited: each person's stays in the bell
   // until they open it (read state is per person), however old it is.
 
@@ -747,11 +905,12 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
             const totalBadge =
               recentSheetAlerts.length +
               recentKmVarianceAlerts.length +
-              maintenanceAlerts.length +
-              reverificationAlerts.length +
-              summaryAlerts.length +
-              maintRequestNotifs.length +
-              myWaitingJobs.length +
+              bellMaintAlerts.length +
+              bellReverify.length +
+              bellSummary.length +
+              bellMaintRequests.length +
+              bellWaitingJobs.length +
+              bellSentBack.length +
               (isAdmin ? recentLeaveRequests.length + recentDeletionRequestNotifs.length : 0) +
               ((isAdmin || isFleetManager) ? recentEditRequestNotifs.length : 0) +
               recentMyDecidedRequests.length;
@@ -786,38 +945,52 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                   const count =
                     recentSheetAlerts.length +
                     recentKmVarianceAlerts.length +
-                    maintenanceAlerts.length +
-                    reverificationAlerts.length +
-                    summaryAlerts.length +
-                    maintRequestNotifs.length +
-                    myWaitingJobs.length +
+                    bellMaintAlerts.length +
+                    bellReverify.length +
+                    bellSummary.length +
+                    bellMaintRequests.length +
+                    bellWaitingJobs.length +
+                    bellSentBack.length +
                     (isAdmin ? recentLeaveRequests.length + recentEditRequestNotifs.length + recentDeletionRequestNotifs.length : 0) +
                     recentMyDecidedRequests.length +
-                    unseenNotices.length;
+                    bellNotices.length;
                   return count > 0 ? (
-                    <span className="rounded-full bg-danger-surface-strong px-2 py-0.5 text-caption-2-semibold text-danger-text">
-                      {count} unread
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={clearWholeBell}
+                        title="Remove everything from your bell (stays on its own page and on the Notifications page)"
+                        className="text-caption-2-semibold text-text-tertiary transition-colors hover:text-danger-text"
+                      >
+                        Clear all
+                      </button>
+                      <span className="rounded-full bg-danger-surface-strong px-2 py-0.5 text-caption-2-semibold text-danger-text">
+                        {count} unread
+                      </span>
+                    </div>
                   ) : null;
                 })()}
               </div>
 
               {/* Body */}
-              {!isAdmin && !isFleetManager && !isFinanceManager && !isStaff && !isMaintenance && recentMyDecidedRequests.length === 0 && reverificationAlerts.length === 0 && myWaitingJobs.length === 0 && unseenNotices.length === 0 ? (
+              {!isAdmin && !isFleetManager && !isFinanceManager && !isStaff && !isMaintenance && recentMyDecidedRequests.length === 0 && bellReverify.length === 0 && bellWaitingJobs.length === 0 && bellNotices.length === 0 ? (
                 <EmptyState size="compact" illustration="inbox-empty" title="No notifications yet" description="Role-specific alerts coming soon" />
               ) : (
                 <div className="max-h-[420px] overflow-y-auto">
 
                   {/* ── Notice Board (B) — notices I haven't opened yet ── */}
-                  {unseenNotices.length > 0 && (
+                  {bellNotices.length > 0 && (
                     <div>
                       <p className="flex items-center justify-between px-4 pt-3 pb-1 text-caption-2-semibold text-accent-text">
                         <span>Notice Board</span>
-                        <span className="font-normal text-text-tertiary">press B</span>
+                        <span className="flex items-center gap-3">
+                          <span className="font-normal text-text-tertiary">press B</span>
+                          <BellClear onClick={() => hideFromBell(bellNotices.map(BELL_KEY.notice))} />
+                        </span>
                       </p>
                       <ul className="divide-y divide-separator-border">
-                        {unseenNotices.slice(0, NOTIF_ROW_CAP).map((n) => (
-                          <li key={`notice-${n.id}`}>
+                        {bellNotices.slice(0, NOTIF_ROW_CAP).map((n) => (
+                          <li key={`notice-${n.id}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => { setIsNotifOpen(false); openNoticeBoard(n.id); }}
@@ -834,16 +1007,17 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                               </div>
                               <span className="shrink-0 text-[10px] text-text-tertiary">{timeAgo(n.createdAt)}</span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.notice(n)])} />
                           </li>
                         ))}
                       </ul>
-                      {unseenNotices.length > NOTIF_ROW_CAP && (
+                      {bellNotices.length > NOTIF_ROW_CAP && (
                         <button
                           type="button"
                           onClick={() => { setIsNotifOpen(false); openNoticeBoard(); }}
                           className="w-full px-4 py-2 text-left text-caption-2-semibold text-accent-text hover:bg-fill-2"
                         >
-                          +{unseenNotices.length - NOTIF_ROW_CAP} more on the Notice Board
+                          +{bellNotices.length - NOTIF_ROW_CAP} more on the Notice Board
                         </button>
                       )}
                     </div>
@@ -863,14 +1037,15 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                     const hiddenCount = recentEditRequestNotifs.length - shown.reduce((sum, g) => sum + g.items.length, 0);
                     return (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-purple-text">
-                        Edit Requests
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-purple-text">Edit Requests</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(recentEditRequestNotifs.map(BELL_KEY.edit))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
                         {shown.map((g) => {
                           const first = g.items[0];
                           return (
-                          <li key={`edit-req-${g.key}`}>
+                          <li key={`edit-req-${g.key}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => { setIsNotifOpen(false); router.push("/attendance/edit-approvals"); }}
@@ -898,6 +1073,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                               </div>
                               <span className="shrink-0 text-[10px] text-text-tertiary">{timeAgo(first.createdAt)}</span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell(g.items.map(BELL_KEY.edit))} />
                           </li>
                           );
                         })}
@@ -916,14 +1092,15 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                   })()}
 
                   {/* ── Maintenance Approvals (Admin + Accounts) — new records waiting. ── */}
-                  {maintRequestNotifs.length > 0 && (
+                  {bellMaintRequests.length > 0 && (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-accent-text">
-                        Maintenance Approvals
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-accent-text">Maintenance Approvals</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(bellMaintRequests.map(BELL_KEY.maintReq))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
-                        {maintRequestNotifs.slice(0, NOTIF_ROW_CAP).map((n) => (
-                          <li key={`maint-req-${n.id}`}>
+                        {bellMaintRequests.slice(0, NOTIF_ROW_CAP).map((n) => (
+                          <li key={`maint-req-${n.id}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => { setIsNotifOpen(false); router.push("/attendance/maintenance-approvals"); }}
@@ -934,15 +1111,16 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                               </div>
                               <div className="min-w-0 flex-1">
                                 <p className="text-[12px] font-semibold text-text-primary">
-                                  {n.submittedByName} added <span className="text-accent-text">{n.maintenanceType}</span>
+                                  {n.submittedByName} {n.inTrip ? "marked complete" : "added"} <span className="text-accent-text">{n.maintenanceType}</span>
                                 </p>
                                 <p className="truncate text-[11px] text-text-secondary">
                                   <span className="font-semibold">{n.registration}</span> · ₹{n.cost.toLocaleString("en-IN")}
-                                  {n.source === "Trip Sheet" ? " · from a trip sheet" : ""}
+                                  {n.inTrip ? `${n.tripIdStr ? ` · ${n.tripIdStr}` : ""} · to verify` : n.source === "Trip Sheet" ? " · from a trip sheet" : ""}
                                 </p>
                               </div>
                               <span className="shrink-0 text-[10px] text-text-tertiary">{timeAgo(n.createdAt)}</span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.maintReq(n)])} />
                           </li>
                         ))}
                       </ul>
@@ -952,8 +1130,8 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                           onClick={() => { setIsNotifOpen(false); router.push("/attendance/maintenance-approvals"); }}
                           className="text-caption-1-medium text-accent-text transition-colors hover:text-accent-text-strong"
                         >
-                          {maintRequestNotifs.length > NOTIF_ROW_CAP
-                            ? `+${maintRequestNotifs.length - NOTIF_ROW_CAP} more — view all in Maintenance Approvals →`
+                          {bellMaintRequests.length > NOTIF_ROW_CAP
+                            ? `+${bellMaintRequests.length - NOTIF_ROW_CAP} more — view all in Maintenance Approvals →`
                             : "Review in Maintenance Approvals →"}
                         </button>
                       </div>
@@ -962,14 +1140,15 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
 
                   {/* ── Waiting for a cost — the user's own scheduled maintenance
                       jobs, a week or more without their cost. ── */}
-                  {myWaitingJobs.length > 0 && (
+                  {bellWaitingJobs.length > 0 && (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-teal-text">
-                        Waiting for a cost
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-teal-text">Waiting for a cost</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(bellWaitingJobs.map(BELL_KEY.sched))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
-                        {myWaitingJobs.slice(0, NOTIF_ROW_CAP).map((j) => (
-                          <li key={`sched-${j.id}`}>
+                        {bellWaitingJobs.slice(0, NOTIF_ROW_CAP).map((j) => (
+                          <li key={`sched-${j.id}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => { setIsNotifOpen(false); router.push(`/maintenance/trucks?search=${encodeURIComponent(j.registrationNumber || j.truckIdStr)}`); }}
@@ -987,6 +1166,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                                 </p>
                               </div>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.sched(j)])} />
                           </li>
                         ))}
                       </ul>
@@ -996,11 +1176,60 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                           onClick={() => { setIsNotifOpen(false); router.push("/maintenance/trucks"); }}
                           className="text-caption-1-medium text-teal-text transition-colors hover:text-teal-text-strong"
                         >
-                          {myWaitingJobs.length > NOTIF_ROW_CAP
-                            ? `+${myWaitingJobs.length - NOTIF_ROW_CAP} more — open Truck Maintenance →`
+                          {bellWaitingJobs.length > NOTIF_ROW_CAP
+                            ? `+${bellWaitingJobs.length - NOTIF_ROW_CAP} more — open Truck Maintenance →`
                             : "Add costs in Scheduled Records →"}
                         </button>
                       </div>
+                    </div>
+                  )}
+
+                  {/* ── Sent back to fix — in-trip repair sets Admin / Accounts sent
+                      back from Maintenance Approvals; until marked complete again. ── */}
+                  {bellSentBack.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-danger-text">In-trip repairs sent back to fix</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(bellSentBack.map(BELL_KEY.sentBack))} /></span>
+                      </div>
+                      <ul className="divide-y divide-separator-border">
+                        {bellSentBack.slice(0, NOTIF_ROW_CAP).map((s) => (
+                          <li key={`sentback-${s.tripId}`} className="group/row relative">
+                            <button
+                              type="button"
+                              onClick={() => { setIsNotifOpen(false); router.push(`/maintenance/trucks?search=${encodeURIComponent(s.registrationNumber || s.truckId)}`); }}
+                              className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-danger-surface-strong/60"
+                            >
+                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-danger-surface-strong">
+                                <Wrench className="h-3.5 w-3.5 text-danger-text" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[12px] font-semibold text-text-primary">
+                                  Fix <span className="text-danger-text">{s.tripCode}</span>&apos;s {s.repairCount} in-trip repair{s.repairCount === 1 ? "" : "s"}
+                                </p>
+                                <p className="truncate text-[11px] text-text-secondary">
+                                  <span className="font-semibold">{s.registrationNumber || s.truckId}</span>
+                                  {s.decidedBy ? <> · sent back by {s.decidedBy}</> : null}
+                                  {s.decidedAt ? <> {timeAgo(s.decidedAt)}</> : null}
+                                  {s.reason ? <> · &ldquo;{s.reason}&rdquo;</> : null}
+                                </p>
+                              </div>
+                            </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.sentBack(s)])} />
+                          </li>
+                        ))}
+                      </ul>
+                      {bellSentBack.length > NOTIF_ROW_CAP && (
+                        <div className="border-t border-separator-border px-4 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => { setIsNotifOpen(false); router.push("/maintenance/trucks"); }}
+                            className="text-caption-1-medium text-danger-text transition-colors hover:text-danger-text-strong"
+                          >
+                            +{bellSentBack.length - NOTIF_ROW_CAP} more — open Truck Maintenance →
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1012,14 +1241,15 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                     const hiddenCount = recentDeletionRequestNotifs.length - shown.reduce((sum, g) => sum + g.items.length, 0);
                     return (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-danger-text">
-                        Deletion Requests
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-danger-text">Deletion Requests</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(recentDeletionRequestNotifs.map(BELL_KEY.deletion))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
                         {shown.map((g) => {
                           const first = g.items[0];
                           return (
-                          <li key={`del-req-${g.key}`}>
+                          <li key={`del-req-${g.key}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => { setIsNotifOpen(false); router.push("/attendance/deletion-approvals"); }}
@@ -1046,6 +1276,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                               </div>
                               <span className="shrink-0 text-[10px] text-text-tertiary">{timeAgo(first.createdAt)}</span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell(g.items.map(BELL_KEY.deletion))} />
                           </li>
                           );
                         })}
@@ -1064,14 +1295,15 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                   })()}
 
                   {/* ── Morning summary (Admin) — stays until it's opened. ── */}
-                  {summaryAlerts.length > 0 && (
+                  {bellSummary.length > 0 && (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-warning-text">
-                        Your Daily Summary
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-warning-text">Your Daily Summary</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(bellSummary.map(BELL_KEY.summary))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
-                        {summaryAlerts.slice(0, NOTIF_ROW_CAP).map((alert) => (
-                          <li key={`summary-${alert.serverId}`}>
+                        {bellSummary.slice(0, NOTIF_ROW_CAP).map((alert) => (
+                          <li key={`summary-${alert.serverId}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => {
@@ -1097,6 +1329,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                                 {fmtIST(alert.alertedAt)}
                               </span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.summary(alert)])} />
                           </li>
                         ))}
                       </ul>
@@ -1104,14 +1337,15 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                   )}
 
                   {/* ── Re-Verification (Auditor) — stays until it's opened. ── */}
-                  {reverificationAlerts.length > 0 && (
+                  {bellReverify.length > 0 && (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-purple-text">
-                        Sent for Re-Verification
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-purple-text">Sent for Re-Verification</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(bellReverify.map(BELL_KEY.reverify))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
-                        {reverificationAlerts.slice(0, NOTIF_ROW_CAP).map((alert) => (
-                          <li key={`reverify-${alert.serverId}`}>
+                        {bellReverify.slice(0, NOTIF_ROW_CAP).map((alert) => (
+                          <li key={`reverify-${alert.serverId}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => {
@@ -1135,6 +1369,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                                 {fmtIST(alert.alertedAt)}
                               </span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.reverify(alert)])} />
                           </li>
                         ))}
                       </ul>
@@ -1143,19 +1378,20 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
 
                   {/* ── Maintenance Alerts (Admin, Commercial Managers, Maintenance) —
                       "Notify me when this is due again" on a maintenance record. ── */}
-                  {maintenanceAlerts.length > 0 && (() => {
-                    const shown = maintenanceAlerts.slice(0, NOTIF_ROW_CAP);
-                    const hiddenCount = maintenanceAlerts.length - shown.length;
+                  {bellMaintAlerts.length > 0 && (() => {
+                    const shown = bellMaintAlerts.slice(0, NOTIF_ROW_CAP);
+                    const hiddenCount = bellMaintAlerts.length - shown.length;
                     return (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-danger-text">
-                        Maintenance Alerts
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-danger-text">Maintenance Alerts</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(bellMaintAlerts.map(BELL_KEY.maintAlert))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
                         {shown.map((alert) => {
                           const due = alert.kind === "due";
                           return (
-                          <li key={`maint-${alert.serverId}`}>
+                          <li key={`maint-${alert.serverId}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => {
@@ -1186,6 +1422,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                                 {fmtIST(alert.alertedAt)}
                               </span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.maintAlert(alert)])} />
                           </li>
                           );
                         })}
@@ -1214,12 +1451,13 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                     const target = isAdmin ? "/trips/sheet-collection" : "/trips/current";
                     return (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-orange-text">
-                        Trip Sheet Alerts
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-orange-text">Trip Sheet Alerts</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(recentSheetAlerts.map(BELL_KEY.sheet))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
                         {shown.map((alert, i) => (
-                          <li key={`${alert.tripDbId}-${i}`}>
+                          <li key={`${alert.tripDbId}-${i}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => {
@@ -1248,6 +1486,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                                 {fmtIST(alert.alertedAt)}
                               </span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.sheet(alert)])} />
                           </li>
                         ))}
                       </ul>
@@ -1273,12 +1512,13 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                     const target = isAdmin ? "/trips/reconciliation" : "/trips/current";
                     return (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-warning-text">
-                        KM Variance Alerts
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-warning-text">KM Variance Alerts</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(recentKmVarianceAlerts.map(BELL_KEY.km))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
                         {shown.map((alert, i) => (
-                          <li key={`km-${alert.tripDbId}-${i}`}>
+                          <li key={`km-${alert.tripDbId}-${i}`} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => {
@@ -1310,6 +1550,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                                 {fmtIST(alert.alertedAt)}
                               </span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.km(alert)])} />
                           </li>
                         ))}
                       </ul>
@@ -1340,12 +1581,13 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                   {/* ── Leave Requests (Admin only) — capped. ── */}
                   {isAdmin && recentLeaveRequests.length > 0 && (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-accent-text">
-                        Leave Requests
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-accent-text">Leave Requests</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(recentLeaveRequests.map(BELL_KEY.leave))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
                         {recentLeaveRequests.slice(0, NOTIF_ROW_CAP).map((req) => (
-                          <li key={req.id}>
+                          <li key={req.id} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => { setIsNotifOpen(false); router.push("/attendance/leave-approvals"); }}
@@ -1368,6 +1610,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                               </div>
                               <span className="shrink-0 text-[10px] text-text-tertiary">{timeAgo(req.appliedAt)}</span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.leave(req)])} />
                           </li>
                         ))}
                       </ul>
@@ -1389,16 +1632,17 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                   {/* ── Your request updates (edit + deletion, whoever raised them) ── */}
                   {recentMyDecidedRequests.length > 0 && (
                     <div>
-                      <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-text-secondary">
-                        Your Request Updates
-                      </p>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-text-secondary">Your Request Updates</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(recentMyDecidedRequests.map(BELL_KEY.mine))} /></span>
+                      </div>
                       <ul className="divide-y divide-separator-border">
                         {recentMyDecidedRequests.slice(0, NOTIF_ROW_CAP).map((notif) => {
                           const approved = notif.status === "Approved";
                           const isEdit = notif.kind === "edit";
                           const isMaint = notif.kind === "maintenance";
                           return (
-                          <li key={notif.key}>
+                          <li key={notif.key} className="group/row relative">
                             <button
                               type="button"
                               onClick={() => {
@@ -1450,6 +1694,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                               </div>
                               <span className="shrink-0 text-[10px] text-text-tertiary">{timeAgo(notif.approvedAt ?? "")}</span>
                             </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.mine(notif)])} />
                           </li>
                           );
                         })}
@@ -1471,12 +1716,13 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                   {/* Empty state */}
                   {recentSheetAlerts.length === 0 &&
                    recentKmVarianceAlerts.length === 0 &&
-                   maintenanceAlerts.length === 0 &&
-                   reverificationAlerts.length === 0 &&
-                   summaryAlerts.length === 0 &&
+                   bellMaintAlerts.length === 0 &&
+                   bellReverify.length === 0 &&
+                   bellSummary.length === 0 &&
                    recentMyDecidedRequests.length === 0 &&
-                   maintRequestNotifs.length === 0 &&
-                   myWaitingJobs.length === 0 &&
+                   bellMaintRequests.length === 0 &&
+                   bellWaitingJobs.length === 0 &&
+                   bellSentBack.length === 0 &&
                    (isStaff || isFinanceManager || isMaintenance || (isFleetManager && recentEditRequestNotifs.length === 0) || (isAdmin && recentLeaveRequests.length === 0 && recentEditRequestNotifs.length === 0 && recentDeletionRequestNotifs.length === 0)) && (
                     <EmptyState size="compact" illustration="inbox-empty" title="No notifications" />
                   )}

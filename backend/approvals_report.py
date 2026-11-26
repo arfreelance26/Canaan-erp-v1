@@ -29,6 +29,7 @@ from maintenance_report import TOTAL_FILL, _band, _d, _iso, _link, _pairs, _peri
 from pl_export import DATE, IST, MONEY, Sheet, _fill
 
 STATUS_FILL = {"Pending": "FFEB9C", "Approved": "C6EFCE", "Rejected": "FFC7CE", "Expired": "EDEDED",
+               "Waiting for verification": "FFEB9C", "Verified": "C6EFCE", "Sent back": "FFC7CE",
                "Used": "C6EFCE", "Withdrawn": "EDEDED", "Approved — active": "C6EFCE", "Approved — time up": "EDEDED"}
 TYPE_LABEL = {
     "BookingSheet": "Booking Sheet", "TripSheet": "Trip Sheet", "TripData": "Trip Data", "FuelLog": "Fuel Log",
@@ -229,6 +230,9 @@ def _maintenance(db, start, end, search, tab):
     term = search.lower()
     trucks = {t.id: t for t in db.query(models.Truck.id, models.Truck.truck_id, models.Truck.registration_number)}
     trips = dict(db.query(models.Trip.id, models.Trip.trip_id))
+    # In-trip repairs: their trip's set — marked complete, then verified or sent back.
+    SET_STATE = {"complete": "Waiting for verification", "verified": "Verified", "returned": "Sent back"}
+    trip_state = dict(db.query(models.Trip.id, models.Trip.in_trip_state).filter(models.Trip.in_trip_state.isnot(None)))
     rows = []
     q = db.query(models.MaintenanceRequest).filter(models.MaintenanceRequest.status != "Scheduled")
     for r in q.order_by(models.MaintenanceRequest.created_at, models.MaintenanceRequest.id):
@@ -251,14 +255,17 @@ def _maintenance(db, start, end, search, tab):
             continue
         waiting = _hours(r.resubmitted_at or r.created_at, now) if r.status == "Pending" else None
         rows.append({
-            "group": status, "requested": _ist_text(r.created_at), "truck": reg, "source": f"Trip sheet {trip}" if trip else "Maintenance form",
+            "group": status, "requested": _ist_text(r.created_at), "truck": reg,
+            "source": (f"In-Trip Repair · {trip or '?'} · "
+                       + SET_STATE.get(trip_state.get(r.trip_id), "Not marked complete")) if r.kind == "IN-TRIP REPAIR"
+            else f"Trip sheet {trip}" if trip else "Maintenance form",
             "type": p.get("maintenance_type") or "", "repairs": repairs, "work_date": p.get("date"), "cost": float(p.get("cost") or 0),
             "vendor": vendors, "who": r.submitted_by_name or "", "reverify": r.resubmit_count or 0,
             "status": status, "decided_by": r.decided_by_name or "", "decided": _ist_text(r.decided_at),
             "reason": r.reject_reason or (f"Previously: {r.previous_reject_reason}" if r.previous_reject_reason else ""),
             "waiting": _wait_text(waiting), "waiting_h": waiting, "wait_h": _hours(r.created_at, r.decided_at),
         })
-    columns = [("requested", "Submitted on", "text", 19), ("truck", "Truck", "text", 13), ("source", "Source", "text", 18),
+    columns = [("requested", "Submitted on", "text", 19), ("truck", "Truck", "text", 13), ("source", "Source", "text", 30),
                ("type", "Maintenance type", "text", 20), ("repairs", "Repairs", "text", 26), ("work_date", "Work date", "date", 11),
                ("cost", "Cost (₹)", "money", 13), ("vendor", "Done by", "text", 22), ("who", "Submitted by", "text", 16),
                ("reverify", "Sent back", "num", 11), ("status", "Status", "status", 11), ("decided_by", "Decided by", "text", 16),
@@ -278,10 +285,58 @@ def _maintenance(db, start, end, search, tab):
     tops.append({"title": "Top submitters", "head": ["Submitted by", "Requests", ""], "rows": [[k, n, ""] for k, n in by_who.most_common(5)]})
     resent = sum(1 for r in rows if r["reverify"])
     notes = ["Nothing here counts anywhere in the app until it's approved: maintenance cost, Profitability and the running cost calculator use approved records only.",
-             "Requests are placed in the period by the day they were submitted (IST). Waiting = time since submitted (or sent back) for the ones still pending."]
+             "Requests are placed in the period by the day they were submitted (IST). Waiting = time since submitted (or sent back) for the ones still pending.",
+             "In-trip repairs are added to the truck's record straight away (\"Auto-approved · In-Trip Repair\"). Once a trip's repairs are "
+             "marked complete they're verified as one set: see the \"In-Trip Repair Sets\" sheet."]
     if resent:
         notes.append(f"{resent} request(s) were rejected and sent back for re-verification (\"Sent back\" column).")
-    order = ["Pending", "Approved", "Rejected", "Withdrawn"]
+
+    # In-Trip Repair Sets: one row per trip marked complete (by the day it was marked).
+    set_tab = {"Pending": ("complete",), "Approved": ("verified",), "Rejected": ("returned",)}.get(tab)
+    if not tab or tab in ("all", "All") or set_tab:
+        set_rows = []
+        sq = db.query(models.Trip).filter(models.Trip.in_trip_state.in_(set_tab or ("complete", "verified", "returned")),
+                                          models.Trip.deleted_at.is_(None))
+        set_trips = sq.all()
+        reqs = defaultdict(list)
+        if set_trips:
+            for q2 in db.query(models.MaintenanceRequest).filter(
+                    models.MaintenanceRequest.kind == "IN-TRIP REPAIR",
+                    models.MaintenanceRequest.trip_id.in_([t.id for t in set_trips]),
+                    models.MaintenanceRequest.status.in_(("Approved", "Scheduled", "Pending"))):
+                reqs[q2.trip_id].append(q2)
+        regs = {t.truck_id: t.registration_number for t in trucks.values()}
+        for t in sorted(set_trips, key=lambda t: t.in_trip_completed_at or datetime.min):
+            marked = _ist(t.in_trip_completed_at)
+            if (start or end) and not _in(marked.date() if marked else None, start, end):
+                continue
+            items = reqs.get(t.id, [])
+            if not items:
+                continue
+            reg = regs.get(t.vehicle_id, t.vehicle_id or "")
+            kinds = ", ".join(sorted({(q2.payload or {}).get("maintenance_type") or "" for q2 in items} - {""}))
+            if term and not any(term in (v or "").lower() for v in (reg, t.trip_id, kinds, t.in_trip_completed_by, t.in_trip_decided_by)):
+                continue
+            state = SET_STATE[t.in_trip_state]
+            waiting = _hours(t.in_trip_completed_at, now) if t.in_trip_state == "complete" else None
+            set_rows.append({
+                "group": "In-Trip Repair Sets", "requested": _ist_text(t.in_trip_completed_at), "truck": reg,
+                "source": f"In-Trip Repair set · {t.trip_id} ({len(items)} repair{'' if len(items) == 1 else 's'})",
+                "type": kinds, "repairs": f"{t.origin or '?'} → {t.destination or '?'}", "work_date": _iso(t.scheduled_date),
+                "cost": round(sum(float((q2.payload or {}).get("cost") or 0) for q2 in items), 2),
+                "vendor": "", "who": t.in_trip_completed_by or "", "reverify": 0, "status": state,
+                "decided_by": t.in_trip_decided_by or "", "decided": _ist_text(t.in_trip_decided_at),
+                "reason": t.in_trip_return_reason or "", "waiting": _wait_text(waiting), "waiting_h": waiting,
+                "wait_h": _hours(t.in_trip_completed_at, t.in_trip_decided_at),
+            })
+        if set_rows:
+            to_verify = [r for r in set_rows if r["status"] == "Waiting for verification"]
+            kpis.insert(2, ("In-trip sets to verify", len(to_verify), "amber" if to_verify else "",
+                            sum(r["cost"] for r in to_verify)))
+            notes.append("In-Trip Repair Sets: Submitted on = when the trip's repairs were marked complete, Submitted by = who marked it, "
+                         "Repairs = the trip's route, Work date = the trip's date, Cost = all its repairs.")
+            rows.extend(set_rows)
+    order = ["Pending", "Approved", "Rejected", "Withdrawn", "In-Trip Repair Sets"]
     return rows, columns, kpis, tops, notes, order, lambda g: g, "Status", {}, None
 
 

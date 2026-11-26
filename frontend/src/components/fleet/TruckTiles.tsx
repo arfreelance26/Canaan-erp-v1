@@ -69,6 +69,10 @@ export type TruckAction = {
   /** Button colours, e.g. "bg-accent-solid text-on-solid hover:bg-accent-solid-hover". */
   cls: string;
   badge?: number;
+  /** "bad": the badge in red (something to fix). */
+  badgeTone?: "bad";
+  /** Cards: takes a whole row (a long label). */
+  wide?: boolean;
 };
 export type TruckTileContent = { facts: TruckFact[]; actions: TruckAction[] };
 
@@ -89,14 +93,15 @@ function ActionButton({ a, size }: { a: TruckAction; size: "card" | "row" }) {
       onClick={a.onClick}
       className={cn(
         "flex items-center justify-center gap-1.5 rounded-full text-caption-1-semibold transition duration-200",
-        size === "card" ? "h-9 w-full px-3" : "h-8 px-3",
+        size === "card" ? cn("h-9 w-full px-3", a.wide && "col-span-2") : "h-8 px-3",
         a.cls,
       )}
     >
       <Icon className="h-3.5 w-3.5 shrink-0" />
       <span className="truncate">{a.label}</span>
       {(a.badge ?? 0) > 0 && (
-        <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-background-primary-default/90 px-1.5 text-caption-2-semibold tabular-nums text-text-primary">
+        <span className={cn("flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-caption-2-semibold tabular-nums",
+          a.badgeTone === "bad" ? "bg-danger-solid text-on-solid" : "bg-background-primary-default/90 text-text-primary")}>
           {a.badge}
         </span>
       )}

@@ -25,6 +25,7 @@ import {
 } from "@/lib/trip-data";
 import { branchesApi, tripsApi, defaultBattaApi, type DefaultBattaRate } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { approxKmNote, emptyKmNote } from "@/lib/approx-km";
 import { showError } from "@/lib/feedback";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { computeHaltPay, haltPayFromClosure, haltRatesFor } from "@/lib/halt-pay";
@@ -359,26 +360,60 @@ export function BookingSheetDialog({ open, trip, closure, driver, truck, custome
               <input
                 readOnly={readOnly} disabled={readOnly}
                 value={tf.origin ?? ""}
-                onChange={(e) => updateTrip("origin", e.target.value)}
+                onChange={(e) => { const v = e.target.value; setTripForm((prev) => prev ? { ...prev, origin: v, ...(prev.originState ? { originLat: "", originLon: "", originTyped: true } : {}) } : prev); }}
                 className={fc}
               />
+              {tf.originState && (
+                <span className="mt-1 text-xs text-text-tertiary">
+                  {tf.originState}{tf.originTyped ? " \u00b7 typed, not from the place list" : tf.originLat ? " \u00b7 from the place list" : ""}
+                </span>
+              )}
             </Field>
             <Field label="Destination Location">
               <input
                 readOnly={readOnly} disabled={readOnly}
                 value={tf.destination ?? ""}
-                onChange={(e) => updateTrip("destination", e.target.value)}
+                onChange={(e) => { const v = e.target.value; setTripForm((prev) => prev ? { ...prev, destination: v, ...(prev.destinationState ? { destinationLat: "", destinationLon: "", destinationTyped: true } : {}) } : prev); }}
                 className={fc}
               />
+              {tf.destinationState && (
+                <span className="mt-1 text-xs text-text-tertiary">
+                  {tf.destinationState}{tf.destinationTyped ? " \u00b7 typed, not from the place list" : tf.destinationLat ? " \u00b7 from the place list" : ""}
+                </span>
+              )}
             </Field>
             <Field label="Approx Distance for this Trip">
               <input
                 readOnly
                 disabled
-                value={tf.approxTripDistance ? `${tf.approxTripDistance} KM` : "—"}
+                value={tf.approxKm ? `${Number(tf.approxKm).toLocaleString("en-IN")} KM` : tf.approxTripDistance ? `${tf.approxTripDistance} KM` : "—"}
                 className={roClass}
               />
+              {tf.approxKm && approxKmNote(tf.approxKmSource, tf.approxKmBy) && (
+                <span className="mt-1 text-xs text-text-tertiary">{approxKmNote(tf.approxKmSource, tf.approxKmBy)}</span>
+              )}
             </Field>
+            {(tf.tripCategory === "RETURN TRIP" || tf.tripCategory === "OUTSTATION") && tf.returnOfTripId && (
+              <Field label="Empty run before this trip">
+                <input
+                  readOnly
+                  value={tf.emptyKmBefore !== "" && tf.emptyKmBefore != null ? `${Number(tf.emptyKmBefore).toLocaleString("en-IN")} KM` : "\u2014"}
+                  className={roClass}
+                />
+                <span className="mt-1 text-xs text-text-tertiary">
+                  {tf.tripCategory === "OUTSTATION" ? "After" : "Return of"} {tf.returnOfTripCode || "the last trip"}{tf.returnOfDestination ? ` (ended at ${tf.returnOfDestination})` : ""}
+                  {emptyKmNote(tf.emptyKmSource, tf.emptyKmBy) ? ` \u00b7 ${emptyKmNote(tf.emptyKmSource, tf.emptyKmBy)}` : ""}
+                </span>
+              </Field>
+            )}
+            {tf.tripCategory === "OUTSTATION" && tf.noReturnConfirmedBy && (
+              <Field label="Return Trip">
+                <input readOnly value="None \u2014 the truck came back empty" className={roClass} />
+                <span className="mt-1 text-xs text-text-tertiary">
+                  Confirmed by {tf.noReturnConfirmedBy}{tf.noReturnConfirmedAt ? ` on ${new Date(tf.noReturnConfirmedAt + (tf.noReturnConfirmedAt.endsWith("Z") ? "" : "Z")).toLocaleDateString("en-IN")}` : ""} when the truck&apos;s next Outstation trip was booked
+                </span>
+              </Field>
+            )}
           </div>
         </section>
 

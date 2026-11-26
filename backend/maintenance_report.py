@@ -102,7 +102,13 @@ def _period_label(start: date | None, end: date | None) -> str:
     return "All time"
 
 
-def collect(db: Session, start: date | None, end: date | None, search: str = "", truck_id: int | None = None) -> dict:
+IN_TRIP = "IN-TRIP REPAIR"
+
+
+def collect(db: Session, start: date | None, end: date | None, search: str = "", truck_id: int | None = None,
+            kind: str | None = None, trip_id: int | None = None) -> dict:
+    """kind: None = every record; "maintenance" = all but in-trip repairs; "in-trip" =
+    only repairs entered with Update In-Trip Repair Record (View Record's two tabs)."""
     from routers.maintenance import maintenance_cost_summary_all
 
     today = datetime.now(IST).date()
@@ -118,6 +124,17 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
     if truck_id:
         rq = rq.filter(models.MaintenanceRecord.truck_id == truck_id)
     all_records = rq.order_by(models.MaintenanceRecord.date, models.MaintenanceRecord.id).all()
+    # In-trip repairs: records made from an "IN-TRIP REPAIR" request.
+    in_trip_ids = {rid for (rid,) in db.query(models.MaintenanceRequest.record_id).filter(
+        models.MaintenanceRequest.kind == IN_TRIP, models.MaintenanceRequest.record_id.isnot(None))}
+    if kind == "in-trip":
+        all_records = [r for r in all_records if r.id in in_trip_ids]
+    elif kind == "maintenance":
+        all_records = [r for r in all_records if r.id not in in_trip_ids]
+    if trip_id:                                     # one trip's in-trip repairs
+        all_records = [r for r in all_records if r.trip_id == trip_id]
+    trip_ids = {r.trip_id for r in all_records if r.trip_id}
+    trip_nos = dict(db.query(models.Trip.id, models.Trip.trip_id).filter(models.Trip.id.in_(trip_ids))) if trip_ids else {}
     by_truck: dict[int, list] = defaultdict(list)
     for r in all_records:
         by_truck[r.truck_id].append(r)
@@ -154,6 +171,8 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
     for req in db.query(models.MaintenanceRequest).filter(
             models.MaintenanceRequest.status.in_(("Scheduled", "Pending")),
             models.MaintenanceRequest.truck_id.in_(ids or {0})).all():
+        if kind and (req.kind == IN_TRIP) != (kind == "in-trip"):
+            continue
         p = req.payload or {}
         d = _day(p.get("date"))
         if not _in(d, start, end) and not (d is None and start is None and end is None):
@@ -189,7 +208,9 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
                     "invoice_number": _get(line, "invoice_number") or "", "invoice_date": _iso(_get(line, "invoice_date")),
                     "odometer": int(r.odometer or 0), "cost": cost, "record_total": _f(r.cost),
                     "entered_by": r.entered_by_name or "",
-                    "source": "Maintenance form" if (r.source or "") == "Web" else (r.source or ""),
+                    # The In-Trip Repair report shows each repair's trip here instead.
+                    "source": (trip_nos.get(r.trip_id) or "") if kind == "in-trip"
+                    else "Maintenance form" if (r.source or "") == "Web" else (r.source or ""),
                     "proofs": int(proof_counts.get(r.id, 0)), "remarks": r.description or "",
                     "record_id": r.id,
                 })
@@ -273,6 +294,8 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
         "as_of": as_of.isoformat(),
         "search": search or "",
         "single_truck": bool(truck_id),
+        "kind": kind or "",
+        "trip": (trip_nos.get(trip_id) or "") if trip_id else "",
         "totals": {
             "trucks": len(out_trucks), "serviced": len(serviced), "idle": len(out_trucks) - len(serviced),
             "records": sum(x["records"] for x in out_trucks), "repairs": sum(x["repairs"] for x in out_trucks),
@@ -344,7 +367,8 @@ def _summary(wb: Workbook, rep: dict) -> Sheet:
     sub = f"{rep['period']['label']} · downloaded {rep['generated_at']}"
     if rep["search"]:
         sub += f' · search "{rep["search"]}" (only matching trucks)'
-    r = _title(s, 1, "Truck Maintenance Report" + (f" — {rep['trucks'][0]['registration']}" if rep["single_truck"] and rep["trucks"] else ""), sub)
+    r = _title(s, 1, report_name(rep) + (f" — {rep['trucks'][0]['registration']}" if rep["single_truck"] and rep["trucks"] else "")
+               + (f" — {rep['trip']}" if rep.get("trip") else ""), sub)
 
     _band(s, r, "THE PERIOD AT A GLANCE")
     r = _pairs(s, r + 1, [
@@ -531,7 +555,7 @@ def _truck_sheet(wb: Workbook, x: dict, rep: dict) -> Sheet:
     _band(s, r, "REPAIRS IN THIS PERIOD", 15)
     heads = ["Start date", "End date", "Maintenance type", "Repair", "Location", "Done by", "Vendor / person",
              "Invoice no.", "Invoice date", "Odometer (km)", "Repair cost (₹)", "Record total (₹)", "Entered by",
-             "Source", "Proof files"]
+             "Trip" if rep.get("kind") == "in-trip" else "Source", "Proof files"]
     s.header(r + 1, heads)
     r += 2
     first = r
@@ -619,18 +643,26 @@ def _vendors(wb: Workbook, rep: dict) -> Sheet:
     return s
 
 
+def report_name(rep: dict) -> str:
+    return {"in-trip": "In-Trip Repair Report", "maintenance": "Maintenance Record Report"}.get(
+        rep.get("kind") or "", "Truck Maintenance Report")
+
+
 def filename_for(rep: dict) -> str:
     p = rep["period"]
     f = lambda s: date.fromisoformat(s).strftime("%d-%m-%Y")  # noqa: E731
     span = f"_{f(p['start'])}_to_{f(p['end'])}" if p["start"] and p["end"] else (
         f"_from_{f(p['start'])}" if p["start"] else f"_to_{f(p['end'])}" if p["end"] else "_all_time")
     who = f"_{SHEET_BAD.sub('-', rep['trucks'][0]['registration'])}" if rep["single_truck"] and rep["trucks"] else ""
-    return f"Truck_Maintenance{who}{span}.xlsx"
+    base = {"in-trip": "In_Trip_Repairs", "maintenance": "Maintenance_Record"}.get(rep.get("kind") or "", "Truck_Maintenance")
+    trip = f"_{SHEET_BAD.sub('-', rep['trip'])}" if rep.get("trip") else ""
+    return f"{base}{who}{trip}{span}.xlsx"
 
 
-def build(db: Session, start: date | None, end: date | None, search: str = "", truck_id: int | None = None):
+def build(db: Session, start: date | None, end: date | None, search: str = "", truck_id: int | None = None,
+          kind: str | None = None, trip_id: int | None = None):
     """(xlsx bytes, filename, preview sheets, report figures)."""
-    rep = collect(db, start, end, search, truck_id)
+    rep = collect(db, start, end, search, truck_id, kind, trip_id)
     wb = Workbook()
     wb.remove(wb.active)
     sheets = [("Summary", _summary(wb, rep)), ("All Trucks", _all_trucks(wb, rep))]

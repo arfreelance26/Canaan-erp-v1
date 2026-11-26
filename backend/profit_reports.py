@@ -12,6 +12,11 @@ as kinds in resource_report.py, so the Excel writer, preview and PDF are shared)
   runningcost  Running Cost — every truck's cost per km in a mode, each part
                with how it was worked out (the calculator's "How is this
                calculated?", routers/cost_explain.py)
+  journeyprofit Journey Profitability — the page's journeys (journey_pl.py):
+               a sheet per month with each journey and its parts underneath
+               (trips, empty running, km between sheets), and how it ties to
+               Profitability. opts["stage"] == "journeys": only the journeys
+               with Return Trips.
 
 opts["rtype"] carries the Cost/KM mode for custprofit and runningcost.
 """
@@ -23,6 +28,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 import models
+import pl_km
 import resource_report as rr
 from audit_report import _inr
 from maintenance_report import _iso, _period_label, _sheet_names
@@ -54,11 +60,13 @@ def _tripsummary(db: Session, search: str, today: date, role: str = "", opts: di
     drivers = dict(db.query(models.Driver.driver_id, models.Driver.name).all())
     customers = dict(db.query(models.Customer.id, models.Customer.name).all())
 
+    import pl_km
+    journey_km = pl_km.km_map(db)      # each trip's P&L km: its Approx KM / route km (pl_km.py)
     rows = []
     for t, s in pairs:
         hire = round(float(s.hire_amount or 0) - float(t.transport_commission_amount or 0), 2)
         exp = round(float(s.total_expense or 0), 2)
-        rows.append({"t": t, "date": t.scheduled_date, "hire": hire, "exp": exp, "pnl": round(hire - exp, 2), "km": float(s.total_km or 0),
+        rows.append({"t": t, "date": t.scheduled_date, "hire": hire, "exp": exp, "pnl": round(hire - exp, 2), "km": journey_km.get(t.id, float(s.total_km or 0)),
                      "truck": clean(regs.get(t.vehicle_id)) or clean(t.vehicle_id), "driver": clean(drivers.get(t.driver_id) or t.driver_name),
                      "customer": clean(customers.get(t.customer_id) or t.custom_customer_name or t.shipper_consignee) or "—",
                      "cat": t.trip_category or ""})
@@ -358,10 +366,213 @@ def _runningcost(db: Session, search: str, today: date, role: str = "", opts: di
     }
 
 
+# ── Journey Profitability ────────────────────────────────────────────────────
+
+def _journeyprofit(db: Session, search: str, today: date, role: str = "", opts: dict | None = None) -> dict:
+    import journey_pl
+    o = opts or {}
+    start = o.get("start") or today.replace(day=1)
+    end = o.get("end") or today
+    mode = o.get("rtype") if o.get("rtype") in MODES else "Advanced"
+    only = o.get("stage") == "journeys"
+    data = journey_pl.compute(db, start, end, mode, search or "", only_journeys=only)
+    J, T = data["journeys"], data["totals"]
+
+    def money(v):
+        return {"v": v, "tone": _tone(v)} if v is not None else "—"
+
+    def val(v):
+        return v if v is not None else "—"
+
+    def kind_of(j):
+        if j["is_journey"]:
+            n = j["trips"] - 1
+            return f"Outstation + {n} Return Trip{'s' if n > 1 else ''}"
+        return rr.CAT.get(j["category"], clean(j["category"]))
+
+    def route(j):
+        stops = [clean(j["legs"][0]["from"])] + [clean(l["to"]) for l in j["legs"]]
+        return " → ".join(s for s in stops if s)
+
+    def month_of(j):
+        return (j["trip_date"] or "")[:7] or "No date"
+
+    cols = [("Journey", "text"), ("Completed", "date"), ("Type", "text"), ("Truck", "text"), ("Route", "text"), ("Km", "km"),
+            ("Empty km", "km"), ("Hire (₹)", "money"), ("Trip expenses (₹)", "money"), ("Diesel (₹)", "money"),
+            ("Truck expenses (₹)", "money"), ("Final Profit (₹)", "money"), ("Per km (₹)", "num"), ("Margin %", "num"),
+            ("Check", "text", False)]
+
+    def jrow(j):
+        return [j["trip_code"], j["trip_date"], kind_of(j), clean(j["registration_number"]) or j["truck_id"], route(j), j["km"],
+                val(j["empty_km"]), j["hire"], j["trip_expenses"], val(j["diesel"]), val(j["truck_expenses"]),
+                money(j["final_profit"]),
+                round(j["profit_per_km"], 2) if j["profit_per_km"] is not None else "—",
+                round(j["margin_pct"], 1) if j["margin_pct"] is not None else "—",
+                {"v": "; ".join(j["flags"]), "tone": "warn"} if j["flags"] else ""]
+
+    def tot(js):
+        c = [j for j in js if not j["excluded_from_totals"]]
+        fin = [j["final_profit"] for j in c if j["final_profit"] is not None]
+        return ["TOTAL", f"{len(js)} journeys", "", "", "", sum(j["km"] for j in c), sum(j["empty_km"] or 0 for j in c),
+                sum(j["hire"] for j in c), sum(j["trip_expenses"] for j in c), "", "", sum(fin) if fin else "—", "", "", ""]
+
+    # A sheet per month (the head trip's completed month), each journey with its parts underneath.
+    months: dict[str, list] = defaultdict(list)
+    for j in J:
+        months[month_of(j)].append(j)
+    keys = sorted(months)
+    names = {k: (date.fromisoformat(k + "-01").strftime("%B %Y") if k != "No date" else k) for k in keys}
+    sheet_of = dict(zip(keys, _sheet_names([names[k] for k in keys])))
+    part_cols = [("Journey", "text"), ("Part", "text"), ("Trip", "text"), ("Customer", "text"), ("From → To", "text"), ("Km", "km"),
+                 ("Hire (₹)", "money"), ("Trip expenses (₹)", "money"), ("Diesel (₹)", "money"), ("Truck expenses (₹)", "money"),
+                 ("Final Profit (₹)", "money")]
+    items = []
+    for k in keys:
+        rows = []
+        for j in months[k]:
+            # In the order it was run, as the journey's window shows it: the run from
+            # the truck's last trip, then each trip with the empty run to its pickup
+            # just before it (on the sheet, or between sheets), then back to base.
+            def gap_row(g):
+                where = f"{clean(g['from'])} → {clean(g['to'])}" if g.get("from") or g.get("to") else                     f"End KM {g['from_end_km']:,.0f} → next Start KM {g['to_start_km']:,.0f}"
+                return [j["trip_code"], "Km between sheets (inside the journey)" if g["inside"] else "Run from the truck's last trip",
+                        f"{g['from_trip']} → {g['to_trip']}", "", where, g["km"], 0, 0,
+                        val(g["diesel"]), val(g["truck_expenses"]), money(g["final_profit"])]
+
+            def empty_row(p, label):
+                return [j["trip_code"], label, "", "", pl_km.leg_text(p["leg"]) if p["leg"] else "",
+                        round(p["km"], 1), 0, 0, val(p["diesel"]), val(p["truck_expenses"]), money(p["final_profit"])]
+
+            er = j.get("empty_run")
+            pieces = pl_km.split_legs({"km": er["km"], "legs": er.get("legs") or [], "kind": "sheet",
+                                       "money": er}) if er and er["km"] > 0 else []
+            before = {p["leg"]["before"]: p for p in pieces if p["leg"] and p["leg"].get("before")}
+            for g in [g for g in j.get("gaps") or [] if not g["inside"]]:
+                rows.append(gap_row(g))
+            for l in j["legs"]:
+                for g in [g for g in j.get("gaps") or [] if g["inside"] and g["to_trip"] == l["trip_code"]]:
+                    rows.append(gap_row(g))
+                if l["trip_code"] in before:
+                    rows.append(empty_row(before[l["trip_code"]], "Empty run (on its sheet)"))
+                rows.append([j["trip_code"], "Return Trip" if l["category"] == "RETURN TRIP" else "Trip", l["trip_code"],
+                             clean(l["customer_name"]), f"{clean(l['from'])} → {clean(l['to'])}", val(l["km"]), val(l["hire"]),
+                             val(l["trip_expenses"]), val(l["diesel"]), val(l["truck_expenses"]), money(l["final_profit"])])
+            for p in pieces:
+                if not (p["leg"] and p["leg"].get("before") in before):
+                    rows.append(empty_row(p, "Empty running (on its sheet)"))
+            rows.append([f"{j['trip_code']} total", "", "", "", "", j["km"], j["hire"], j["trip_expenses"],
+                         val(j["diesel"]), val(j["truck_expenses"]), money(j["final_profit"])])
+        ms = months[k]
+        fin = [j["final_profit"] for j in ms if j["final_profit"] is not None and not j["excluded_from_totals"]]
+        items.append({"sheet": sheet_of[k], "title": names[k],
+                      "subtitle": f"{len(ms)} journeys · each with its trips, empty running and km between sheets",
+                      "boxes": [box("THIS MONTH", [("Journeys", len(ms), "num"),
+                                                   ("With Return Trips", sum(1 for j in ms if j["is_journey"]), "num"),
+                                                   ("Hire (₹)", sum(j["hire"] for j in ms if not j["excluded_from_totals"]), "money"),
+                                                   ("Final Profit (₹)", sum(fin) if fin else "—", "money",
+                                                    ("bad" if sum(fin) < 0 else "good") if fin else None)])],
+                      "tables": [table("JOURNEYS", cols, [jrow(j) for j in ms], total=tot(ms)),
+                                 table("EACH JOURNEY, PART BY PART", part_cols, rows)]})
+
+    rc = T.get("reconcile")
+    tie = []
+    if rc:
+        tie = [["Profitability (Trip Profitability): Final Profit after empty running", rc["profitability"]],
+               ["+ Km between sheets counted with another period here (a gap before a Return Trip of an earlier journey)", rc["between_sheets"]],
+               ["− Return Trips of this period counted with an earlier period's journey", rc["returns_elsewhere"]],
+               ["+ Return Trips of another period counted with this period's journeys", rc["returns_from_outside"]],
+               ["Other (rounding)", rc["other"]],
+               ["= Journey Profitability: Final Profit", rc["journeys"]]]
+    judged = sorted([j for j in J if j["final_profit"] is not None], key=lambda j: -j["final_profit"])
+    small = [("Journey", "link"), ("Type", "text"), ("Route", "text"), ("Final Profit (₹)", "money"), ("Per km (₹)", "num")]
+
+    def srow(j):
+        return [{"v": j["trip_code"], "link": sheet_of[month_of(j)]}, kind_of(j), route(j), money(j["final_profit"]),
+                round(j["profit_per_km"], 2) if j["profit_per_km"] is not None else "—"]
+
+    # With Return Trips against without, and each truck (the PDF's "What the journeys say").
+    counted = [j for j in J if not j["excluded_from_totals"]]
+
+    def empty_of(j):
+        return float((j.get("empty_run") or {}).get("km") or 0) + float(j.get("gap_km") or 0)
+
+    def km_of(j):
+        return sum(float(l["km"] or 0) for l in j["legs"]) + empty_of(j)
+
+    def group_row(name, js):
+        jd = [j for j in js if j["final_profit"] is not None]
+        fp = sum(j["final_profit"] for j in jd) if jd else None
+        hj = sum(j["hire"] for j in jd)
+        km, ek = sum(km_of(j) for j in js), sum(empty_of(j) for j in js)
+        return [name, len(js), sum(j["hire"] for j in js), money(round(fp, 2) if fp is not None else None),
+                money(round(fp / len(jd), 2)) if jd else "—",
+                round(fp * 100 / hj, 1) if fp is not None and hj else "—", round(ek * 100 / km, 1) if km else "—"]
+
+    groups = [("Outstation + Return Trips", [j for j in counted if j["is_journey"]]),
+              ("Outstation, no Return Trip", [j for j in counted if not j["is_journey"] and j["category"] == "OUTSTATION"])]
+    if not only:
+        groups.append(("Other trips (Local, CFS, Shifting)", [j for j in counted if not j["is_journey"] and j["category"] != "OUTSTATION"]))
+    by_type = [group_row(n, js) for n, js in groups if js]
+    trucks: dict = {}
+    for j in counted:
+        trucks.setdefault(j["truck_id"], []).append(j)
+
+    def truck_row(tid, js):
+        r = group_row(clean(js[0].get("registration_number") or tid), js)
+        km, ek = sum(km_of(j) for j in js), sum(empty_of(j) for j in js)
+        return [r[0], tid, r[1], round(km), round(ek), r[2], r[3], r[5]]
+
+    by_truck = sorted((truck_row(t, js) for t, js in trucks.items()),
+                      key=lambda r: -(r[6]["v"] if isinstance(r[6], dict) else float("-inf")))
+
+    fin = T.get("final")
+    label = (f"{_label(start, end)} · {mode} mode" + (" · only journeys with Return Trips" if only else "")
+             + (f' · "{search}"' if search else ""))
+    tables = []
+    if J:
+        tables = [
+            table("BY MONTH — click to open its sheet", [("Month", "link"), ("Journeys", "num"), ("Final Profit (₹)", "money")],
+                  [[{"v": names[k], "link": sheet_of[k]}, len(months[k]),
+                    money(sum(j["final_profit"] for j in months[k] if j["final_profit"] is not None and not j["excluded_from_totals"]))]
+                   for k in keys]),
+            *([table("HOW IT TIES TO PROFITABILITY", [("Line", "text"), ("Amount (₹)", "money")], tie)] if tie else []),
+            table("WITH RETURN TRIPS AGAINST WITHOUT", [("Journeys of", "text"), ("Journeys", "num"), ("Hire (₹)", "money"),
+                                                         ("Final Profit (₹)", "money"), ("Profit per journey (₹)", "money"),
+                                                         ("Margin (%)", "num"), ("Empty km (%)", "num")], by_type),
+            table("BY TRUCK", [("Truck", "text"), ("Truck ID", "text"), ("Journeys", "num"), ("Km", "km"), ("Empty km", "km"),
+                               ("Hire (₹)", "money"), ("Final Profit (₹)", "money"), ("Margin (%)", "num")], by_truck),
+            table("BEST 10 JOURNEYS", small, [srow(j) for j in judged[:10]]),
+            table("WORST 10 JOURNEYS", small, [srow(j) for j in judged[::-1][:10]]),
+        ]
+    notes = [
+        "A journey is an Outstation trip and the Return Trips attached to it; every other trip is a journey of one.",
+        "A journey counts in the month its Outstation trip was completed; its Return Trips come with it, even if they finished later.",
+        "The money is Profitability's: each trip's hire, expenses and loaded km at the truck's rates, plus the empty running on its "
+        "sheet, plus the km between one trip sheet's End KM and the truck's next Start KM, charged to the trip after them "
+        "(the run to its pickup), as on Profitability.",
+    ]
+    if T.get("flagged"):
+        notes.append(f"{T['flagged']} journey(s) with a trip under review are listed but left out of the totals.")
+    return {
+        "period": {"start": _iso(start), "end": _iso(end), "label": label},
+        "kpis": [{"label": "Journeys", "value": str(T["journeys"]), "note": f"{T['with_return_trips']} with Return Trips · {T['trips']} trips"},
+                 {"label": "Total Hire", "value": _inr(T["hire"])},
+                 {"label": "Final Profit", "value": _inr(fin) if fin is not None else "—",
+                  "tone": None if fin is None else ("bad" if fin < 0 else "good"),
+                  "note": f"{T['profitable']} of {T['judged']} journeys profitable"},
+                 {"label": "Empty running", "value": f"{T['empty_pct']}%" if T.get("empty_pct") is not None else "—",
+                  "note": f"{T['empty_km']:,.0f} of {T['empty_of_km']:,.0f} km"}],
+        "tables": tables,
+        "notes": notes,
+        "items": items,
+    }
+
+
 rr.KINDS.update({
+    "journeyprofit": (_journeyprofit, "Journey Profitability", "Journey Profitability"),
     "tripsummary": (_tripsummary, "Trip Summary", "Trip Summary"),
     "custprofit": (_custprofit, "Customer Profitability", "Customer Profitability"),
     "runningcost": (_runningcost, "Running Cost", "Running Cost"),
 })
-rr.KIND_ROLES.update({"tripsummary": ("Admin",), "custprofit": ("Admin",), "runningcost": ("Admin",)})
-rr.WITH_OPTS = tuple(dict.fromkeys(rr.WITH_OPTS + ("tripsummary", "custprofit", "runningcost")))
+rr.KIND_ROLES.update({"journeyprofit": ("Admin",), "tripsummary": ("Admin",), "custprofit": ("Admin",), "runningcost": ("Admin",)})
+rr.WITH_OPTS = tuple(dict.fromkeys(rr.WITH_OPTS + ("journeyprofit", "tripsummary", "custprofit", "runningcost")))

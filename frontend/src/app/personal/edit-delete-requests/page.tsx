@@ -214,7 +214,7 @@ export default function MyRequestsPage() {
       {tab === "maintenance" ? (
         <MaintenanceRequestsList
           requests={filteredMaint}
-          canFix={isMine}
+          canFix={(r) => isAdmin || isMine(r)}
           focusId={focusId}
           onChanged={loadMaintenance}
           emptyTitle={maintRows.length === 0 ? (isAdmin ? "No maintenance requests yet" : "You haven't submitted any maintenance records yet") : "No maintenance requests match these filters"}

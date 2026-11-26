@@ -93,7 +93,7 @@ export default function TripPlannerPage() {
             />
           </Field>
 
-          <Field label="Available Routes">
+          <Field label="Available Routes" group>
             {!customerId ? (
               <p className="rounded-xl border border-dashed border-separator-border bg-fill-1 px-4 py-3.5 text-xs text-text-tertiary">Select a customer first.</p>
             ) : routesLoading ? (

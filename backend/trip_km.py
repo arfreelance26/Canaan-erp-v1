@@ -51,7 +51,8 @@ def truck_sheets(db: Session, vehicle_id: str, exclude_trip_id: int | None = Non
     q = (
         db.query(models.Trip, models.TripSheet)
         .join(models.TripSheet, models.TripSheet.trip_id == models.Trip.id)
-        .filter(models.Trip.vehicle_id == vehicle_id)
+        .filter(models.Trip.vehicle_id == vehicle_id, models.Trip.deleted_at.is_(None),
+                models.Trip.status != "Cancelled")
     )
     if exclude_trip_id is not None:
         q = q.filter(models.Trip.id != exclude_trip_id)
@@ -60,9 +61,73 @@ def truck_sheets(db: Session, vehicle_id: str, exclude_trip_id: int | None = Non
         start, end = _km(sheet.start_km), _km(sheet.end_km)
         if start <= 0 and end <= 0:
             continue
+        # Where it ran (Auto Calculate: does the next trip start where this one ended?).
         out.append({"trip_db_id": trip.id, "trip_code": trip.trip_id, "date": sheet_date(sheet, trip),
-                    "start_km": start, "end_km": end})
+                    "start_km": start, "end_km": end,
+                    "origin": (sheet.from_location or trip.origin or "").strip(),
+                    "destination": (sheet.to_location or trip.destination or "").strip(),
+                    "approx_km": _km(trip.approx_km) or _km(trip.approx_trip_distance)})
     out.sort(key=lambda r: (r["date"] or date_type.min, r["start_km"], r["trip_db_id"]))
+    return out
+
+
+SHEET_GAP_MIN_KM = 20     # smaller gaps between sheets are yard moves / rounding, not listed
+SHEET_GAP_MAX_KM = 1500   # a bigger gap is a missing trip or a typo: listed, not counted
+
+
+def gaps_by_trip(db: Session, vehicle_ids) -> dict[int, dict]:
+    """For every trip sheet with readings: the km between the truck's previous
+    sheet's End KM and this one's Start KM (negative: they overlap), keyed by
+    this sheet's trip id - {km, from_trip, to_trip, from_end_km, to_start_km,
+    truck_id, from_id, to_id}. P&L charges each gap to the trip BEFORE it.
+    Truck Profitability counts these km ("Km between sheets": the odometer ran
+    them, no sheet holds them)."""
+    out: dict[int, dict] = {}
+    for vid, ss in _ordered_sheets(db, vehicle_ids).items():
+        for a, b in zip(ss, ss[1:]):
+            if a["end_km"] and b["start_km"]:
+                out[b["id"]] = {"km": b["start_km"] - a["end_km"], "from_trip": a["trip_code"], "to_trip": b["trip_code"],
+                                "from_end_km": a["end_km"], "to_start_km": b["start_km"], "truck_id": vid,
+                                "from_id": a["id"], "to_id": b["id"]}
+    return out
+
+
+def _ordered_sheets(db: Session, vehicle_ids) -> dict[str, list[dict]]:
+    """Each truck's trip sheets with readings, in trip order (truck_sheets' order)."""
+    vehicle_ids = [v for v in set(vehicle_ids or []) if v]
+    if not vehicle_ids:
+        return {}
+    rows = (db.query(models.Trip, models.TripSheet)
+            .join(models.TripSheet, models.TripSheet.trip_id == models.Trip.id)
+            .filter(models.Trip.vehicle_id.in_(vehicle_ids), models.Trip.deleted_at.is_(None),
+                    models.Trip.status != "Cancelled").all())
+    by_truck: dict[str, list[dict]] = {}
+    for trip, sheet in rows:
+        s, e = _km(sheet.start_km), _km(sheet.end_km)
+        if s <= 0 and e <= 0:
+            continue                      # no readings (a Return Trip whose km are on its Outstation sheet)
+        by_truck.setdefault(trip.vehicle_id, []).append(
+            {"trip_code": trip.trip_id, "date": sheet_date(sheet, trip), "start_km": s, "end_km": e, "id": trip.id})
+    for ss in by_truck.values():
+        ss.sort(key=lambda r: (r["date"] or date_type.min, r["start_km"], r["id"]))
+    return by_truck
+
+
+def sheet_gaps(db: Session, vehicle_ids, start: date_type, end: date_type, min_km: float = SHEET_GAP_MIN_KM) -> list[dict]:
+    """The gaps between trip sheets worth checking: over min_km, where the later
+    sheet falls in the period. Largest first: {truck_id, from_trip, to_trip,
+    from_end_km, to_start_km, km, date, counted (False: over SHEET_GAP_MAX_KM)}."""
+    out = []
+    for vid, ss in _ordered_sheets(db, vehicle_ids).items():
+        for a, b in zip(ss, ss[1:]):
+            if not (b["date"] and start <= b["date"] <= end) or not a["end_km"] or not b["start_km"]:
+                continue
+            gap = b["start_km"] - a["end_km"]
+            if gap > min_km:
+                out.append({"truck_id": vid, "from_trip": a["trip_code"], "to_trip": b["trip_code"],
+                            "from_end_km": a["end_km"], "to_start_km": b["start_km"], "km": gap, "date": b["date"].isoformat(),
+                            "counted": gap <= SHEET_GAP_MAX_KM})
+    out.sort(key=lambda g: -g["km"])
     return out
 
 
@@ -135,10 +200,13 @@ ASKED_CATEGORIES = {"OUTSTATION", "LOCAL", "LOCAL CFS", "SHIFTING"}
 
 
 def legs_for(category: str | None, basis: str | None) -> int | None:
-    """1 or 2 legs for this sheet — None when the sheet hasn't answered yet (all but Return Trip)."""
+    """1 or 2 legs for this sheet. The question is no longer asked (2026-11-23):
+    every sheet is one way, to the drop - the empty run after it is counted on
+    the next trip (Assign Trip links). An old sheet that answered "both ways"
+    keeps 2, since its km really cover the way back."""
     c = (category or "").upper()
-    if c in ASKED_CATEGORIES:
-        return {"one_way": 1, "two_way": 2}.get(basis or "")
+    if c in ASKED_CATEGORIES and basis == "two_way":
+        return 2
     return 2 if c in BOTH_WAYS_CATEGORIES else 1
 
 
@@ -148,11 +216,22 @@ def expected_km(db: Session, trip: models.Trip, allow_geo: bool = False, basis: 
     the sheet is far off — or None. An unanswered sheet (not a Return Trip) gets
     legs=None and pending=True (no hint, no check until answered).
     allow_geo: Geoapify may be asked (credits) — only for a sheet open for editing."""
+    import journey
+    # A Return Trip in a journey has no km of its own (they're on the Outstation sheet).
+    if journey.km_on_head(db, trip):
+        return None
     base = _one_way_km(db, trip, allow_geo)
     if not base:
         return None
-    legs = legs_for(trip.trip_category, basis or (trip.sheet.km_basis if trip.sheet else None))
     one_way = base["km"]
+    # An Outstation sheet covers the whole journey: its Return Trips and the empty
+    # runs, or (none) back to base.
+    if (trip.trip_category or "").upper() == "OUTSTATION":
+        p = journey.planned(db, trip, own=one_way, allow_geo=allow_geo)
+        if p:
+            return {**base, "km": p["km"], "one_way_km": one_way, "legs": 1, "pending": False,
+                    "journey": p["legs"], "detail": base["detail"] + f", the whole journey: {p['text']}"}
+    legs = legs_for(trip.trip_category, basis or (trip.sheet.km_basis if trip.sheet else None))
     if legs is None:
         return {**base, "one_way_km": one_way, "legs": None, "pending": True}
     return {**base, "km": one_way * legs, "one_way_km": one_way, "legs": legs, "pending": False,
@@ -170,7 +249,9 @@ def _one_way_km(db: Session, trip: models.Trip, allow_geo: bool = False) -> dict
 
     # Geoapify: the route's pins, else the trip's own text (the route's states help the lookup).
     pins = None
-    if route is not None and None not in (route.origin_lat, route.origin_lon, route.destination_lat, route.destination_lon):
+    if None not in (trip.origin_lat, trip.origin_lon, trip.destination_lat, trip.destination_lon):
+        pins = ((float(trip.origin_lat), float(trip.origin_lon)), (float(trip.destination_lat), float(trip.destination_lon)))
+    elif route is not None and None not in (route.origin_lat, route.origin_lon, route.destination_lat, route.destination_lon):
         pins = ((float(route.origin_lat), float(route.origin_lon)), (float(route.destination_lat), float(route.destination_lon)))
     o_addr = (trip.origin or (route.origin_address if route else "") or "").strip()
     d_addr = (trip.destination or (route.destination_address if route else "") or "").strip()
@@ -244,6 +325,10 @@ def missing_sheets(db: Session, trip: models.Trip, vehicle_id: str | None, sched
         d = trip_day(t)
         if not d:
             continue
+        if t.trip_category == "RETURN TRIP":
+            import journey
+            if journey.km_on_head(db, t):
+                continue
         # Before this trip (same day: booked earlier), and not before the last trip with km.
         if d > day or (d == day and t.id > trip.id):
             continue
@@ -275,10 +360,18 @@ def check(db: Session, trip: models.Trip, vehicle_id: str | None, scheduled_date
         return result
     start, end = _km(start_km), _km(end_km)
     d = scheduled_date or sheet_date(trip.sheet, trip)
-    key = (d or date_type.min, start or end)
     others = truck_sheets(db, truck.truck_id, exclude_trip_id=trip.id)
-    prev = next((o for o in reversed(others) if (o["date"] or date_type.min, o["start_km"]) <= key), None)
-    nxt = next((o for o in others if (o["date"] or date_type.min, o["start_km"]) > key), None)
+    if start or end:
+        # Readings typed: same-day sheets are placed by their km.
+        key = (d or date_type.min, start or end)
+        before = lambda o: (o["date"] or date_type.min, o["start_km"]) <= key
+    else:
+        # No readings yet (Auto Calculate): same-day sheets are placed by booking
+        # order - one booked earlier the same day comes before this trip.
+        key = (d or date_type.min, trip.id)
+        before = lambda o: (o["date"] or date_type.min, o["trip_db_id"]) < key
+    prev = next((o for o in reversed(others) if before(o)), None)
+    nxt = next((o for o in others if not before(o)), None)
     result["previous"], result["next"] = prev, nxt
     # The truck's real previous trip: the latest Closed trip with no sheet, if it is after `prev`.
     result["missing"] = missing_sheets(db, trip, vehicle_id, d)

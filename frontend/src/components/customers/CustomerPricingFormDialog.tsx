@@ -28,6 +28,7 @@ const emptyForm: Omit<CustomerPricing, "id"> = {
   customerDestination: "",
   rate: "",
   commissionAmount: "",
+  remarks: "",
   status: "ACTIVE",
 };
 
@@ -269,7 +270,7 @@ export function CustomerPricingFormDialog({
             // Legacy row created before pricing linked to a specific
             // destination id — its old text label matched more than one
             // route, so pick which one this entry actually belongs to.
-            <Field label="Confirm Route" required>
+            <Field label="Confirm Route" group required>
               <p className="mb-2 rounded-lg border border-warning-border bg-warning-surface px-3 py-2 text-xs text-warning-text">
                 This pricing entry predates route linking and matches more than one destination
                 named &quot;{initialData.customerDestination}&quot;. Pick which route it&apos;s actually for.
@@ -324,7 +325,7 @@ export function CustomerPricingFormDialog({
             </Field>
           )
         ) : (
-          <Field label="Available Routes" required>
+          <Field label="Available Routes" group required>
             <span className="mb-2 block text-xs text-text-tertiary">
               Only routes without a Hire Amount set yet are shown. Select one card.
             </span>
@@ -419,6 +420,17 @@ export function CustomerPricingFormDialog({
             />
           </Field>
         </div>
+
+        <Field label="Remarks">
+          <textarea
+            value={form.remarks ?? ""}
+            onChange={(e) => update("remarks", e.target.value)}
+            maxLength={500}
+            rows={3}
+            className={inputClass}
+            placeholder="e.g. Rate agreed with the customer in March; includes loading at the CFS"
+          />
+        </Field>
 
         <div className="flex justify-end gap-3 pt-2">
           <button

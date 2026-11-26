@@ -28,6 +28,7 @@ export function KeyboardShortcuts() {
       // came from the text box. Skip copies, and go by where the cursor is.
       if (!e.isTrusted) return;
       if (isTypingTarget(e.target) || isTypingTarget(document.activeElement)) return;
+      if (!e.key) return;   // autofill picks fire a keydown with no key
       const key = e.key.toUpperCase();
       if (key === SHORTCUTS.theme.key) toggleTheme();
       else if (key === SHORTCUTS.todo.key) toggleShortcutPanel("todo");

@@ -16,7 +16,8 @@ import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { RiEyeLine as Eye, RiCheckboxCircleLine as CheckCircle2, RiDownloadLine as Download, RiInboxLine as Inbox, RiFileList3Line as ClipboardList, RiNavigationLine as Navigation, RiCloseLine as X, RiDeleteBinLine as Trash2, RiHistoryLine as History, RiAddLine as Plus, RiPencilLine as Pencil, RiCloseCircleLine as XCircle, RiArrowGoBackLine as RotateCcw, RiCheckLine as OkIcon, RiCloseLine as NoIcon, RiTimeLine as WaitIcon } from "@remixicon/react";
 import { CurrentTripsCard } from "@/components/dashboard/CurrentTripsCard";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
-import { showSuccess, showError } from "@/lib/feedback";
+import { showSuccess, showError, prompt } from "@/lib/feedback";
+import { confirmJourneyBreak } from "@/lib/journey";
 import { DateRangePill } from "@/components/ui/DateRangePill";
 import { PillSearch } from "@/components/ui/PillSearch";
 import { ReportViewButton } from "@/components/ui/ReportViewButton";
@@ -108,6 +109,8 @@ export default function TripReconciliationPage() {
 
   // Booking Sheet dialog
   const [bookingSheetTrip, setBookingSheetTrip] = useState<Trip | null>(null);
+  // Mark as Received → first check the physical sheet: Accept Sheet or Reject Sheet.
+  const [checkingTrip, setCheckingTrip] = useState<Trip | null>(null);
   const [bookingSheetReadOnly, setBookingSheetReadOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   // Trip Category — stays set across the status cards, and scopes the View report too.
@@ -294,6 +297,7 @@ export default function TripReconciliationPage() {
   }
 
   async function handleDeleteSubmit(trip: Trip, reason: string) {
+    if (!(await confirmJourneyBreak(trip.id, "Delete"))) return;
     try {
       if (isAdmin) {
         await tripsApi.remove(trip.id, reason);
@@ -359,6 +363,29 @@ export default function TripReconciliationPage() {
         next.delete(trip.id);
         return next;
       });
+    }
+  }
+
+  // Reject Sheet: asks why, then sends the sheet back to Sheet Collection as Rejected.
+  async function handleRejectSheet(trip: Trip) {
+    const reason = await prompt({
+      title: `Reject the trip sheet for ${trip.tripId}?`,
+      description: "Say why this sheet is being rejected.",
+      inputLabel: "Reason",
+      required: true,
+      confirmLabel: "Reject Sheet",
+      tone: "danger",
+    });
+    if (reason === null || !reason.trim()) return;
+    setToggling((prev) => new Set([...prev, trip.id]));
+    try {
+      await tripsApi.rejectSheet(trip.id, reason.trim());
+      setTrips((prev) => prev.filter((t) => t.id !== trip.id));
+      showSuccess(`Trip sheet for ${trip.tripId} rejected. It's back in Sheet Collection as Rejected.`);
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Failed to reject the trip sheet.");
+    } finally {
+      setToggling((prev) => { const next = new Set(prev); next.delete(trip.id); return next; });
     }
   }
 
@@ -798,7 +825,7 @@ export default function TripReconciliationPage() {
                           <button
                             type="button"
                             disabled={toggling.has(trip.id)}
-                            onClick={() => handleMarkReceived(trip)}
+                            onClick={() => setCheckingTrip(trip)}
                             className="rounded-lg bg-accent-solid px-2.5 py-1 text-caption-1-semibold text-on-solid hover:bg-accent-solid-hover disabled:opacity-50 w-fit"
                           >
                             {toggling.has(trip.id) ? "..." : "Mark as Received"}
@@ -1305,6 +1332,38 @@ export default function TripReconciliationPage() {
           </div>
         );
       })()}
+
+      {/* Mark as Received → check the sheet first: accept it, or reject it with a reason. */}
+      <Dialog
+        open={checkingTrip !== null}
+        onClose={() => setCheckingTrip(null)}
+        title={checkingTrip ? `Trip sheet for ${checkingTrip.tripId}` : "Trip sheet"}
+        className="sm:max-w-md"
+      >
+        {checkingTrip && (
+          <div className="flex flex-col gap-4">
+            <p className="text-body-regular text-text-secondary">
+              Is this trip sheet complete and correct? Accept it to mark it as received, or reject it if something is wrong or missing.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => { const t = checkingTrip; setCheckingTrip(null); handleRejectSheet(t); }}
+                className="rounded-lg bg-danger-solid px-4 py-2 text-body-medium text-on-solid hover:bg-danger-solid-hover"
+              >
+                Reject Sheet
+              </button>
+              <button
+                type="button"
+                onClick={() => { const t = checkingTrip; setCheckingTrip(null); handleMarkReceived(t); }}
+                className="rounded-lg bg-success-solid px-4 py-2 text-body-medium text-on-solid hover:bg-success-solid-hover"
+              >
+                Accept Sheet
+              </button>
+            </div>
+          </div>
+        )}
+      </Dialog>
 
       {/* Edit History — every Create/Edit/Sheet/Close/Verify/Delete/Restore
           ever logged, across every trip (the same log shown on Trip

@@ -21,7 +21,11 @@ type Props = {
   sheets: PreviewSheet[];
   onClose: () => void;
   /** A page's own PDF report (e.g. Profitability), instead of printing the sheet on screen. */
-  onPdf?: () => Promise<void>;
+  onPdf?: (option: boolean) => Promise<void>;
+  /** What the page's PDF is, under the buttons. */
+  pdfNote?: string;
+  /** A tick box for the page's PDF (e.g. "Include each journey part by part"). */
+  pdfOption?: { label: string; defaultOn: boolean };
 };
 
 const PREVIEW_ROW_LIMIT = 200;
@@ -29,8 +33,9 @@ const PDF_ROW_LIMIT = 3000;
 
 // Read-only preview of an export (same data the Excel file contains) with the
 // choice to download it as Excel (the original file) or PDF (rendered here).
-export function ExportPreviewDialog({ title, filename, blob, sheets, onClose, onPdf }: Props) {
+export function ExportPreviewDialog({ title, filename, blob, sheets, onClose, onPdf, pdfNote, pdfOption }: Props) {
   const [active, setActive] = useState(0);
+  const [optionOn, setOptionOn] = useState(pdfOption?.defaultOn ?? false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const sheet = sheets[active] ?? { name: "", rows: [] };
   const [header, ...body] = sheet.rows;
@@ -55,7 +60,7 @@ export function ExportPreviewDialog({ title, filename, blob, sheets, onClose, on
     if (onPdf) {
       setPdfBusy(true);
       try {
-        await onPdf();
+        await onPdf(optionOn);
       } catch {
         showError("Failed to generate PDF.");
       } finally {
@@ -204,9 +209,16 @@ export function ExportPreviewDialog({ title, filename, blob, sheets, onClose, on
         {/* Footer */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-separator-border px-6 py-3.5">
           <p className="text-xs text-text-tertiary">
-            Downloads include every row{sheets.length > 1 ? " and sheet" : ""}{onPdf ? " · the PDF is the full report (summary, trucks and trips)" : ""}.
+            Downloads include every row{sheets.length > 1 ? " and sheet" : ""}{onPdf ? ` · the PDF is ${pdfNote ?? "the full report (summary, trucks and trips)"}` : ""}.
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+          {onPdf && pdfOption && (
+            <label className="mr-1 flex cursor-pointer items-center gap-2 text-caption-1-medium text-text-secondary">
+              <input type="checkbox" checked={optionOn} disabled={pdfBusy} onChange={(e) => setOptionOn(e.target.checked)}
+                className="h-4 w-4 rounded border-separator-border-strong accent-accent-solid" />
+              {pdfOption.label}
+            </label>
+          )}
           <button
             type="button"
             onClick={() => saveBlob(blob, filename)}

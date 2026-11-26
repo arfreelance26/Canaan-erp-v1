@@ -87,3 +87,9 @@ def test_pack_rules(api, api_as, db, monkeypatch):
     monkeypatch.setattr(documents, "PACK_MAX_FILES", 2)
     assert api.get("/documents/pack/summary", params=q)["too_big"]
     api.get("/documents/pack", params=q, expect=413)
+
+
+def test_pack_order_compares_ids_as_numbers():
+    """Same type and day: upload order, so "mp-99" comes before "mp-100" (not text order)."""
+    items = [{"category": "maintenance", "date": "2031-05-10", "key": k} for k in ("mp-100", "mp-99", "mp-1000")]
+    assert [d["key"] for d in proof_pack.order(items, ["maintenance"])] == ["mp-99", "mp-100", "mp-1000"]

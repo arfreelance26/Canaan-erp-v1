@@ -123,12 +123,38 @@ def _run_schema_migrations():
         "ALTER TABLE repair_types ADD COLUMN version INT NOT NULL DEFAULT 1",
         "ALTER TABLE sac_codes ADD COLUMN version INT NOT NULL DEFAULT 1",
         "ALTER TABLE sac_codes DROP INDEX code",
+        # Trips marked "No In-Trip Repair"
+        "ALTER TABLE trips ADD COLUMN no_in_trip_repair BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE trips ADD COLUMN no_in_trip_repair_by VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN no_in_trip_repair_at DATETIME NULL",
+        # A trip's in-trip repairs marked complete → verified as one set
+        "ALTER TABLE trips ADD COLUMN in_trip_state VARCHAR(12) NULL",
+        "ALTER TABLE trips ADD COLUMN in_trip_completed_by VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN in_trip_completed_at DATETIME NULL",
+        "ALTER TABLE trips ADD COLUMN in_trip_decided_by VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN in_trip_decided_at DATETIME NULL",
+        "ALTER TABLE trips ADD COLUMN in_trip_return_reason TEXT NULL",
+        "ALTER TABLE trips ADD COLUMN invoice_waived_reason TEXT NULL",
+        "ALTER TABLE trips ADD COLUMN invoice_waived_by VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN invoice_waived_at DATETIME NULL",
+        "ALTER TABLE trips ADD COLUMN trip_sheet_collected_by VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN trip_sheet_received_by VARCHAR(100) NULL",
+        "ALTER TABLE trip_edit_events ADD COLUMN changes JSON NULL",
+        # Maintenance Approvals — in-trip repairs (recorded straight away, a notice to check)
+        "ALTER TABLE maintenance_requests ADD COLUMN kind VARCHAR(20) NULL",
+        "ALTER TABLE maintenance_requests ADD COLUMN seen_at DATETIME NULL",
+        "ALTER TABLE maintenance_requests ADD COLUMN seen_by_name VARCHAR(100) NULL",
         # Yard Staff workflow
         "ALTER TABLE trips ADD COLUMN trip_sheet_collected BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE trips ADD COLUMN trip_sheet_collected_at DATETIME NULL",
         # Trip Sheet Register receive-confirmation workflow
         "ALTER TABLE trips ADD COLUMN trip_sheet_received BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE trips ADD COLUMN trip_sheet_received_at DATETIME NULL",
+        # Reconciliation → Reject Sheet: back to Sheet Collection with the reason
+        "ALTER TABLE trips ADD COLUMN trip_sheet_rejected BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE trips ADD COLUMN trip_sheet_reject_reason TEXT NULL",
+        "ALTER TABLE trips ADD COLUMN trip_sheet_rejected_by VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN trip_sheet_rejected_at DATETIME NULL",
         # Trip category — ensure column exists before modifying enum
         "ALTER TABLE trips ADD COLUMN trip_category ENUM('LOCAL','LOCAL CFS','OUTSTATION','SHIFTING','RETURN TRIP')",
         "ALTER TABLE trips MODIFY COLUMN trip_category ENUM('LOCAL','LOCAL CFS','OUTSTATION','SHIFTING','RETURN TRIP')",
@@ -449,6 +475,7 @@ def _run_schema_migrations():
         "    d.weight_in_tons = p.weight_in_tons "
         "WHERE d.cargo_classification IS NULL",
         "ALTER TABLE customer_pricing ADD COLUMN commission_amount DECIMAL(10,2) NULL",
+        "ALTER TABLE customer_pricing ADD COLUMN remarks VARCHAR(500) NULL",
         "ALTER TABLE trips ADD COLUMN transport_commission_amount DECIMAL(10,2) NULL",
         # Edit-approval workflow (previously Customer/Vendor only, gated to the
         # "Trip Sheet Register" role) now also covers Driver and Truck edits,
@@ -594,6 +621,30 @@ def _run_schema_migrations():
         "ALTER TABLE trip_edit_events ADD COLUMN remark VARCHAR(300) NULL",
         # Outstation sheets: km counted one way (a Return Trip follows) or both ways
         "ALTER TABLE trip_sheets ADD COLUMN km_basis VARCHAR(10) NULL",
+        "ALTER TABLE trip_sheets ADD COLUMN km_auto VARCHAR(10) NULL",
+        "ALTER TABLE cfs_yard_entries ADD COLUMN address VARCHAR(500) NULL",
+        "ALTER TABLE cfs_yard_entries ADD COLUMN lat DECIMAL(9,6) NULL",
+        "ALTER TABLE cfs_yard_entries ADD COLUMN lon DECIMAL(9,6) NULL",
+        "ALTER TABLE cfs_yard_entries ADD COLUMN pin_label VARCHAR(300) NULL",
+        "ALTER TABLE trips ADD COLUMN approx_km_source VARCHAR(20) NULL",
+        "ALTER TABLE trips ADD COLUMN approx_km_by VARCHAR(120) NULL",
+        "ALTER TABLE trips ADD COLUMN return_of_trip_id INT NULL",
+        "ALTER TABLE trips ADD COLUMN no_return_confirmed_by VARCHAR(120) NULL",
+        "ALTER TABLE trips ADD COLUMN journey_home_from VARCHAR(200) NULL",
+        "ALTER TABLE trips ADD COLUMN journey_home_to VARCHAR(200) NULL",
+        "ALTER TABLE trips ADD COLUMN journey_home_km DECIMAL(10,2) NULL",
+        "ALTER TABLE trips ADD COLUMN no_return_confirmed_at DATETIME NULL",
+        "ALTER TABLE trips ADD COLUMN origin_state VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN destination_state VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN origin_lat DECIMAL(9,6) NULL",
+        "ALTER TABLE trips ADD COLUMN origin_lon DECIMAL(9,6) NULL",
+        "ALTER TABLE trips ADD COLUMN destination_lat DECIMAL(9,6) NULL",
+        "ALTER TABLE trips ADD COLUMN destination_lon DECIMAL(9,6) NULL",
+        "ALTER TABLE trips ADD COLUMN origin_typed BOOLEAN NULL",
+        "ALTER TABLE trips ADD COLUMN destination_typed BOOLEAN NULL",
+        "ALTER TABLE trips ADD COLUMN empty_km_before DECIMAL(10,2) NULL",
+        "ALTER TABLE trips ADD COLUMN empty_km_source VARCHAR(20) NULL",
+        "ALTER TABLE trips ADD COLUMN empty_km_by VARCHAR(120) NULL",
         # Event Management — "Mark as Completed" (any participant) moves a meeting
         # from Upcoming into the History tab (own history for everyone, all-users
         # history for Admin).
@@ -1102,8 +1153,9 @@ def _run_staff_history_migrations():
             "ALTER TABLE trips ADD COLUMN custom_customer_name VARCHAR(200) NULL",
             "ALTER TABLE deletion_approval_requests MODIFY COLUMN resource_type "
             "ENUM('FuelLog','MaintenanceRecord','Trip','Driver','Truck','Staff','Customer','Vendor','TyreInventory','CfsYardEntry','AdBlueLog') NOT NULL",
+            # (CfsYardEntry: Our Facilities — a non-Admin's CFS / Yard rename goes through Edit Approvals)
             "ALTER TABLE edit_approval_requests MODIFY COLUMN resource_type "
-            "ENUM('Customer','Vendor','BookingSheet','TripSheet','TripData','Trip','FuelLog','Driver','Truck','MaintenanceRecord','AdBlueLog') NOT NULL",
+            "ENUM('Customer','Vendor','BookingSheet','TripSheet','TripData','Trip','FuelLog','Driver','Truck','MaintenanceRecord','AdBlueLog','CfsYardEntry') NOT NULL",
             "ALTER TABLE tyre_movement_events ADD COLUMN retread_done_by VARCHAR(200) NULL",
             "ALTER TABLE activity_minutes ADD COLUMN first_at DATETIME NULL",
             "ALTER TABLE activity_minutes ADD COLUMN last_at DATETIME NULL",
@@ -1668,6 +1720,7 @@ def _drop_adblue_tables():
 
 
 _drop_adblue_tables()
+
 
 
 def _seed_batta_fee_history():
@@ -2326,6 +2379,8 @@ app.include_router(settings.router, dependencies=AUTH)
 app.include_router(running_cost.router, dependencies=AUTH)
 from routers import cfs_yard
 app.include_router(cfs_yard.router, dependencies=AUTH)
+from routers import places as _places_router
+app.include_router(_places_router.router, dependencies=AUTH)
 app.include_router(tyre_range_config.router, dependencies=AUTH)
 app.include_router(tyre_layout_type_config.router, dependencies=AUTH)
 app.include_router(deletion_approvals.router, dependencies=AUTH)
@@ -2507,3 +2562,25 @@ def _backfill_retread_vendors():
 
 
 _backfill_retread_vendors()
+
+
+def _clear_typed_route_km():
+    """Once: drop the km typed by hand on customer routes (distance_source
+    'typed', or none — routes from before the source was kept). Measured km
+    ('map', 'address', 'auto') stay. The Assign Trip form measures the rest from
+    the map the first time each route is used, and saves it on the route."""
+    with engine.begin() as conn:
+        try:
+            if conn.execute(text("SELECT 1 FROM app_settings WHERE `key` = 'route_typed_km_cleared'")).first():
+                return
+            n = conn.execute(text(
+                "UPDATE customer_destinations SET approx_distance_km = NULL, distance_source = NULL "
+                "WHERE approx_distance_km IS NOT NULL AND (distance_source IS NULL OR distance_source = 'typed')"
+            )).rowcount
+            conn.execute(text("INSERT INTO app_settings (`key`, value, updated_at) VALUES ('route_typed_km_cleared', '1', UTC_TIMESTAMP())"))
+            print(f"[migration] cleared the typed km on {n} customer route(s)")
+        except Exception as e:
+            print(f"[migration] clearing typed route km skipped: {e}")
+
+
+_clear_typed_route_km()

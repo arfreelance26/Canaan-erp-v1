@@ -1,0 +1,78 @@
+
+Flow test 6074 - test records in the database (canaan on localhost)
+-------------------------------------------------------------------
+   Truck A: CGI-T066 (TN99FT60741), driver Flow Test Driver A 6074 (CGI-D080)
+   Truck B: CGI-T067 (TN99FT60742), driver Flow Test Driver B 6074 (CGI-D081)
+   Truck C: CGI-T068 (TN99FT60743), driver Flow Test Driver C 6074 (CGI-D082)
+   Truck D: CGI-T069 (TN99FT60744), driver Flow Test Driver D 6074 (CGI-D083)
+   Running costs (Manual mode) copied from CGI-T0042 - view Profitability in Manual mode.
+
+Scenario 1 - two Outstation trips, their Return Trips booked out of order (truck A)
+-----------------------------------------------------------------------------------
+ [PASS] Booking out2: the form finds out1 as the truck's last trip (asks 'no Return Trip?')
+ [PASS] Empty run before out2 = back to base, out1's own km (373)
+ [PASS] out1 is marked 'no Return Trip' when out2 is booked
+ [PASS] Return Trip dated 8th: offered out2 (the trip just before)
+ [PASS] Return Trip dated 3rd: offered out1, replacing its 'no Return Trip'
+ [PASS] Pick list: out1 suggested; out2 left out (it has its Return Trip); ret2 (8th) offered with a date warning
+ [PASS] out2 is unhooked from out1 (it just comes next now)
+ [PASS] out1's 'no Return Trip' is cleared
+ [PASS] out1's journey: out1 -> its Return Trip
+ [PASS] out2's journey: out2 -> its Return Trip
+   Planned km out1: 373 + 0 empty + 373 (FLOW-6074-04) = 746
+   Planned km out2: 600 + 0 empty + 600 (FLOW-6074-03) = 1,200
+ [PASS] ret1's sheet keeps no km (they're on out1's sheet)
+ [PASS] Profitability: out1 373 km, ret1 373 km
+ [PASS] Profitability: out2 600 km, ret2 600 km
+ [PASS] Empty running: none on out1's sheet (746 = 373 + 373), 4 km on out2's (1,204 - 1,200)
+ [PASS] Journey Profitability: 2 journeys of 2 trips each
+   Profitability row FLOW-6074-01: 373 km (approx), hire Rs 30,000, expenses Rs 2,300, diesel Rs 18,758, final Rs 1,482
+   Profitability row FLOW-6074-04: 373 km (approx), hire Rs 28,000, expenses Rs 2,300, diesel Rs 18,758, final Rs -518
+   Profitability row FLOW-6074-02: 600 km (approx), hire Rs 45,000, expenses Rs 2,300, diesel Rs 30,174, final Rs 526
+   Profitability row FLOW-6074-03: 600 km (approx), hire Rs 40,000, expenses Rs 2,300, diesel Rs 30,174, final Rs -4,474
+   Empty running on FLOW-6074-02's sheet: 1,204 - 1,200 = 4 km, cost Rs 281
+
+Scenario 2 - no Return Trip (truck B)
+-------------------------------------
+ [PASS] Planned: 330 there + 330 back to base
+ [PASS] Profitability charges the trip its 330 km
+ [PASS] Empty running 380 km (710 - 330): the way back
+ [PASS] Journey Profitability: a journey of one, trip 330 + empty return 380
+ [PASS] Next Outstation trip: linked after it as 'came back empty' (330 km back to base)
+ [PASS] Its own sheet: 373 km + 373 km empty back
+   Profitability row FLOW-6074-05: 330 km (approx), hire Rs 26,000, expenses Rs 2,300, diesel Rs 16,596, final Rs 504
+   Profitability row FLOW-6074-06: 373 km (approx), hire Rs 30,000, expenses Rs 2,300, diesel Rs 18,758, final Rs 1,482
+   Empty running on FLOW-6074-05's sheet: 710 - 330 = 380 km, cost Rs 26,710
+   Empty running on FLOW-6074-06's sheet: 746 - 373 = 373 km, cost Rs 26,218
+
+Scenario 3 - Tuticorin -> Coimbatore, Return load Tiruppur -> Madurai (truck C)
+-------------------------------------------------------------------------------
+ [PASS] Assign Trip measures the empty run Coimbatore -> Tiruppur: 55 km
+ [PASS] The journey closes with Madurai -> Tuticorin 145 km empty back to base
+ [PASS] Planned journey: 373 + 55 empty + 172 + 145 empty = 745
+   Trip Sheet of FLOW-6074-07 shows: 373 + 55 empty + 172 (FLOW-6074-08) + 145 empty back to base
+ [PASS] Profitability: Outstation 373 km, Return 172 km (their own)
+ [PASS] Empty running 200 km = 55 (to Tiruppur) + 145 (home)
+ [PASS] Trip Breakdown of the Return Trip: 172 km, from its Approx KM
+ [PASS] Journey Profitability: one journey, 745 km of which 200 empty
+   Profitability row FLOW-6074-07: 373 km (approx), hire Rs 30,000, expenses Rs 2,300, diesel Rs 18,758, final Rs 1,482
+   Profitability row FLOW-6074-08: 172 km (approx), hire Rs 18,000, expenses Rs 2,300, diesel Rs 8,650, final Rs 3,610
+   Empty running on FLOW-6074-07's sheet: 745 - 545 = 200 km, cost Rs 14,058
+
+Scenario 4 - one Outstation trip, two Return Trips (truck D)
+------------------------------------------------------------
+ [PASS] Attaching the 2nd Return Trip to the Outstation trip again is refused ('already has a Return Trip')
+ [PASS] The form offers the 1st Return Trip instead (a chain)
+ [PASS] Journey: Outstation -> Return 1 -> Return 2
+ [PASS] Planned: 373 + 55 empty + 172 + 145 = 745 (ends at base, no run home)
+ [PASS] Profitability: 373 / 172 / 145 km
+ [PASS] Empty running 55 km (Coimbatore -> Tiruppur)
+ [PASS] Journey Profitability: one journey of 3 trips
+   Profitability row FLOW-6074-09: 373 km (approx), hire Rs 30,000, expenses Rs 2,300, diesel Rs 18,758, final Rs 1,482
+   Profitability row FLOW-6074-10: 172 km (approx), hire Rs 18,000, expenses Rs 2,300, diesel Rs 8,650, final Rs 3,610
+   Profitability row FLOW-6074-11: 145 km (approx), hire Rs 12,000, expenses Rs 2,300, diesel Rs 7,292, final Rs -492
+   Empty running on FLOW-6074-09's sheet: 745 - 690 = 55 km, cost Rs 3,866
+
+Result: 35 passed, 0 failed
+---------------------------
+   Look them up in the ERP: search FLOW-6074 (trips) or TN99FT6074 (trucks); Profitability: November 2026, Manual mode.
