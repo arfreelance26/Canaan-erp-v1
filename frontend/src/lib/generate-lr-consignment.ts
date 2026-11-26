@@ -1,3 +1,4 @@
+import { trackExport } from "@/hooks/useActivityTracking";
 export type LRConsignmentData = {
   no: string;
   date: string;
@@ -304,6 +305,7 @@ export async function generateLRConsignment(data: LRConsignmentData, tripId: str
       }
     }
 
+    trackExport(`LR-${tripId}.pdf`);
     pdf.save(`LR-${tripId}.pdf`);
   } finally {
     iframe.remove();

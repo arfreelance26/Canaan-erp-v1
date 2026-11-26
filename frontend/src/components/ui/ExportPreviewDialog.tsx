@@ -12,6 +12,7 @@ import { Segmented } from "@/components/ui/Segmented";
 const VIEW_KEY = "report-preview-view";
 
 import { EmptyState } from "@/components/ui/EmptyState";
+import { trackExport } from "@/hooks/useActivityTracking";
 export type PreviewSheet = { name: string; rows: string[][] };
 
 type Props = {
@@ -128,6 +129,7 @@ export function ExportPreviewDialog({ title, filename, blob, sheets, onClose, on
         y += rowH;
       });
 
+      trackExport(`${filename.replace(/\.xlsx$/i, "")}.pdf`);
       pdf.save(`${filename.replace(/\.xlsx$/i, "")}.pdf`);
     } catch {
       showError("Failed to generate PDF.");

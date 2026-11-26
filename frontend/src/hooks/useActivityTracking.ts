@@ -5,7 +5,7 @@ import { activityApi } from "@/lib/api";
 
 // Page views and clicks are queued in memory and sent in batches, so the app never
 // waits on tracking. A failed batch is dropped: tracking must never disturb the user.
-type Pending = { kind: "view" | "click"; route: string; label?: string };
+type Pending = { kind: "view" | "click" | "export"; route: string; label?: string };
 
 const FLUSH_MS = 10_000;
 const MAX_QUEUE = 500;
@@ -23,6 +23,13 @@ export function routeTemplate(path: string): string {
 
 function push(item: Pending) {
   if (queue.length < MAX_QUEUE) queue.push(item);
+}
+
+/** A PDF made in the browser was downloaded: the server never sees those, so the
+ * Activity Log hears it from here (as an export, named by its file). */
+export function trackExport(fileName: string) {
+  if (typeof window === "undefined") return;
+  push({ kind: "export", route: routeTemplate(window.location.pathname), label: fileName.slice(0, 120) });
 }
 
 async function flush(keepalive = false) {

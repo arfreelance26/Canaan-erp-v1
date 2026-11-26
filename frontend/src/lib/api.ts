@@ -4303,6 +4303,8 @@ export type ActivityEventRow = {
   method: string | null;
   route: string;
   label: string | null;
+  /** The plain name of a save/delete ("Trip sheet rejected"), when known. */
+  action?: string | null;
   status: number | null;
   durationMs: number | null;
   ip: string | null;
@@ -4345,6 +4347,8 @@ export type ActivityTimelineItem = {
   method: string | null;
   route: string;
   label: string | null;
+  /** The plain name of a save/delete ("Trip sheet rejected"), when known. */
+  action?: string | null;
   status: number | null;
   count: number | null;
   last?: string | null;
@@ -4503,6 +4507,7 @@ export const activityApi = {
         method: (r.method as string | null) ?? null,
         route: String(r.route),
         label: (r.label as string | null) ?? null,
+        action: (r.action as string | null) ?? null,
         status: (r.status as number | null) ?? null,
         durationMs: (r.duration_ms as number | null) ?? null,
         ip: (r.ip as string | null) ?? null,

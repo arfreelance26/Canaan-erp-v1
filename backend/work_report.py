@@ -328,6 +328,25 @@ _LOOKUPS = {
     "vendor": (models.Vendor, models.Vendor.name, "vendor_id"),
 }
 _ROUTE_TEMPLATES = {re.sub(r"\{[^}]+\}", "{id}", k.split(" ", 1)[1]): k for k in WORK}
+# (method, "/trips/{id}/reject-sheet") -> "Trip sheet rejected": the Activity Log's name for an event.
+_ACTION_NAMES = {(k.split(" ", 1)[0], re.sub(r"\{[^}]+\}", "{id}", k.split(" ", 1)[1])): w.label for k, w in WORK.items()}
+# A save that also does a second piece of work when a query flag is on.
+EXTRA_WORK = {
+    ("POST /maintenance-requests", "complete"): Work("In-trip repairs marked complete", "Maintenance"),
+}
+
+
+def action_name(method: str | None, route: str | None) -> str | None:
+    """The plain name of a logged save/delete ("Trip sheet rejected"), or None."""
+    if not method or not route:
+        return None
+    return _ACTION_NAMES.get((method.upper(), route.split("?")[0]))
+
+
+def extra_work(key: str, query: dict) -> list[tuple[str, Work]]:
+    """Second pieces of work done by the same request (e.g. Add & Mark as Complete)."""
+    return [(f"{key}?{flag}", w) for (k, flag), w in EXTRA_WORK.items()
+            if k == key and str(query.get(flag, "")).lower() in ("1", "true", "yes")]
 
 
 def entry_for(method: str, route) -> tuple[str, Work] | None:

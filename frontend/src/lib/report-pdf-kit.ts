@@ -8,6 +8,7 @@
  * can draw, so nothing prints as garbage.
  */
 import type { jsPDF } from "jspdf";
+import { trackExport } from "@/hooks/useActivityTracking";
 
 export type RGB = [number, number, number];
 export type Cell = { text: string; align?: "left" | "right" | "center"; color?: RGB; bold?: boolean; fill?: RGB };
@@ -192,7 +193,7 @@ export async function createReportPdf({ reportName, period, orientation = "lands
       text(`${COMPANY} | ${reportName} | ${period}`, M, H - 6, { size: 7, color: GREY });
     }
     if (deliver) deliver(pdf, name);
-    else pdf.save(name);
+    else { trackExport(name); pdf.save(name); }
   };
 
   return { pdf, W, H, M, BOTTOM, text, para, fit, pageTitle, newPage, ensure, section, tiles, pairs, table, finish };

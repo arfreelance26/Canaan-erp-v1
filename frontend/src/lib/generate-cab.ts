@@ -1,3 +1,4 @@
+import { trackExport } from "@/hooks/useActivityTracking";
 export type CABData = {
   customerName: string;
   vehicleNo: string;
@@ -271,6 +272,7 @@ export async function generateCABPdf(data: Omit<CABData, "logoSrc">, tripId: str
       }
     }
 
+    trackExport(`CAB-${tripId}.pdf`);
     pdf.save(`CAB-${tripId}.pdf`);
   } finally {
     document.body.removeChild(iframe);

@@ -28,6 +28,7 @@ export type OverviewDocsInput = {
 
 // The look and the values: the Overview Reports' shared kit.
 import { C, TONE, COST_COLORS, SMALL_GAP_KM, rs, n0, pct, f, toDate, when, gap, days, type RGB, type Tone } from "./overview-pdf-kit";
+import { trackExport } from "@/hooks/useActivityTracking";
 export { when };
 
 const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}(T|$)/.test(s);
@@ -1025,7 +1026,7 @@ export async function buildTripOverviewPdf(ov: TripOverview, docs: OverviewDocsI
     T(`${i} / ${total}`, W - M, H - 6.5, { size: 7, bold: true, color: C.muted, align: "right" });
   }
   const name = `Trip_Overview_${code}.pdf`;
-  if (deliver) deliver(pdf, name); else pdf.save(name);
+  if (deliver) deliver(pdf, name); else { trackExport(name); pdf.save(name); }
 }
 
 // ============================================================== documents

@@ -18,6 +18,7 @@
  */
 import type { PlComputed } from "@/lib/api";
 import { emptyLegs, placeEmpties, readIncludeEmpty, type TripOrEmpty } from "@/lib/pl-empty-rows";
+import { trackExport } from "@/hooks/useActivityTracking";
 
 type Report = {
   /** View's choice: Trip Profitability, Truck Profitability, or both (the full report). */
@@ -385,5 +386,5 @@ export async function downloadPlReportPdf({ computed, startDate, endDate, mode, 
   }
   const name = `${filename.replace(/\.xlsx$/i, "")}.pdf`;
   if (deliver) deliver(pdf, name);
-  else pdf.save(name);
+  else { trackExport(name); pdf.save(name); }
 }

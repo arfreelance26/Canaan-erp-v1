@@ -2,6 +2,7 @@ import type { Trip } from "@/types/trip";
 import type { Driver } from "@/types/driver";
 import type { Truck } from "@/types/truck";
 import type { Customer } from "@/types/customer";
+import { trackExport } from "@/hooks/useActivityTracking";
 
 export async function generateLR(
   trip: Trip,
@@ -188,5 +189,6 @@ export async function generateLR(
   pdf.setTextColor(130, 160, 210);
   pdf.text("This is a computer generated document and does not require a physical signature when sent digitally.", margin, footerY + 9);
 
+  trackExport(`LR-${trip.tripId}.pdf`);
   pdf.save(`LR-${trip.tripId}.pdf`);
 }

@@ -12,6 +12,7 @@ import type { jsPDF } from "jspdf";
 import type { JourneyProfitability, JourneyRow } from "./api";
 import { dmy } from "./report-pdf-kit";
 import { C, TONE, COST_COLORS, TRIP_COLORS, overviewKit, rs, n0, when, type RGB, type Tone } from "./overview-pdf-kit";
+import { trackExport } from "@/hooks/useActivityTracking";
 
 export type JourneyPlReport = {
   data: JourneyProfitability;
@@ -506,6 +507,6 @@ export async function downloadJourneyPlReportPdf(o: JourneyPlReport) {
 
   k.footer(`Canaan Global International   |   Journey Profitability Report   |   ${period}, ${o.mode} mode   |   made ${when(new Date().toISOString())}`);
   const name = o.filename ?? `Journey_Profitability_${o.startDate}_to_${o.endDate}.pdf`;
-  if (o.deliver) o.deliver(pdf, name); else pdf.save(name);
+  if (o.deliver) o.deliver(pdf, name); else { trackExport(name); pdf.save(name); }
   void dot;
 }

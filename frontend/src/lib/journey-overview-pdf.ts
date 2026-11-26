@@ -15,6 +15,7 @@ import type { TripOverview } from "@/types/trip-overview";
 import { dmy } from "./report-pdf-kit";
 import { C, TONE, COST_COLORS, TRIP_COLORS, SMALL_GAP_KM, overviewKit, rs, n0, pct, f, toDate, when, gap, days, type RGB, type Tone } from "./overview-pdf-kit";
 import { addDocuments, dieselLitres, lifecycle, type OverviewDocsInput } from "./trip-overview-pdf";
+import { trackExport } from "@/hooks/useActivityTracking";
 
 // ============================================================== the journey's parts, in the order they were run
 export type Part = {
@@ -708,6 +709,6 @@ export async function buildJourneyOverviewPdf(j: JourneyOverview, docs: (Overvie
 
   k.footer(`Canaan Global International   |   Journey Overview Report   |   ${code}   |   made ${when(new Date().toISOString())}`);
   const name = `Journey_Overview_${code}.pdf`;
-  if (deliver) deliver(pdf, name); else pdf.save(name);
+  if (deliver) deliver(pdf, name); else { trackExport(name); pdf.save(name); }
   void gap; void dashed;
 }

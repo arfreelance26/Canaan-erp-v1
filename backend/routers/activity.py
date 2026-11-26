@@ -28,7 +28,8 @@ M = models.ActivityMinute
 
 
 class ClientEvent(BaseModel):
-    kind: str = Field(pattern="^(view|click)$")
+    # export: a PDF made in the browser (the server never sees those downloads).
+    kind: str = Field(pattern="^(view|click|export)$")
     route: str = Field(max_length=200, pattern=r"^/[^\n]{0,199}$")
     label: str | None = Field(default=None, max_length=120)
 
@@ -92,6 +93,7 @@ def _real_events(db: Session):
 
 def _event_dict(r: models.ActivityEvent) -> dict:
     return {
+        "action": work_report.action_name(r.method, r.route),
         "id": r.id,
         "created_at": _iso(r.created_at),
         "user_name": r.user_name,
@@ -252,6 +254,7 @@ def employee_timeline(
             "time": _iso(e.created_at),
             "type": "event",
             "kind": e.kind,
+            "action": work_report.action_name(e.method, e.route),
             "method": e.method,
             "route": e.route,
             "label": e.label,

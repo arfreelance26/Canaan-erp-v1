@@ -159,8 +159,9 @@ def record_request(method: str, path: str, status: int, duration_ms: float,
 
     if path == "/auth/logout":
         kind = "logout"
-    elif "export" in path:
+    elif "export" in path and not path.rstrip("/").endswith("/search"):
         # Excel downloads are GETs, so this must come before the read counting.
+        # A report window's search box (/exports/…/search) is a read, not an export.
         kind = "export"
     elif method == "GET":
         # Reads are counted per minute, with the first and last time inside that minute.

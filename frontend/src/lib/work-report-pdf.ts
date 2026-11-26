@@ -1,5 +1,6 @@
 import type { WorkReport, WorkReportPerson } from "@/lib/api";
 import { formatDate } from "@/lib/format-date";
+import { trackExport } from "@/hooks/useActivityTracking";
 
 export function duration(minutes: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
@@ -146,5 +147,7 @@ export async function savePdf(report: WorkReport, people: WorkReportPerson[]) {
         report.range ? [0.25, 0.25, 0.25, 0.25] : [0.34, 0.33, 0.33]);
     }
   });
-  pdf.save(`Staff_Work_Report_${report.range ? `${report.range.from}_to_${report.range.to}` : report.day}.pdf`);
+  const fileName = `Staff_Work_Report_${report.range ? `${report.range.from}_to_${report.range.to}` : report.day}.pdf`;
+  trackExport(fileName);
+  pdf.save(fileName);
 }

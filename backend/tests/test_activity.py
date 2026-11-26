@@ -87,3 +87,30 @@ def test_presence_for_the_invite_dialog(api, api_as, db):
     assert online.get(active["name"]) == "active" and online.get(idle["name"]) == "idle"
     assert earlier["name"] not in online and never["name"] not in online
     api_as("Accounts").get("/activity/presence", expect=403)
+
+
+def test_a_report_window_search_is_a_read_not_an_export(captured, token):
+    activity_tracker.record_request("GET", "/exports/journey-overview/search", 200, 5.0, token, None)
+    activity_tracker.record_request("GET", "/exports/trip-overview/search", 200, 5.0, token, None)
+    assert captured == []                                   # counted as reads, not "Exported a file"
+    activity_tracker.record_request("GET", "/exports/journey-overview", 200, 5.0, token, None)
+    assert [r["kind"] for r in captured] == ["export"]
+
+
+def test_each_logged_save_has_its_own_name():
+    import work_report
+    assert work_report.action_name("POST", "/trips/{id}/reject-sheet") == "Trip sheet rejected"
+    assert work_report.action_name("PUT", "/maintenance-requests/trips/{id}/in-trip-return") == "In-trip repairs sent back"
+    assert work_report.action_name("GET", "/trucks") is None and work_report.action_name(None, None) is None
+
+
+def test_add_and_mark_as_complete_counts_as_both_pieces_of_work():
+    import work_report
+    extra = work_report.extra_work("POST /maintenance-requests", {"complete": "true", "kind": "in_trip"})
+    assert [w.label for _, w in extra] == ["In-trip repairs marked complete"]
+    assert work_report.extra_work("POST /maintenance-requests", {"kind": "in_trip"}) == []
+
+
+def test_the_browser_can_report_a_pdf_it_made(api):
+    api.post("/activity/batch", json={"events": [{"kind": "export", "route": "/insights/pl-summary", "label": "PDF: Profitability"}]})
+    api.post("/activity/batch", json={"events": [{"kind": "delete", "route": "/x"}]}, expect=422)

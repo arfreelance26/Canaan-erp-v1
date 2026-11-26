@@ -1,3 +1,4 @@
+import { trackExport } from "@/hooks/useActivityTracking";
 export type DABData = {
   customerName: string;
   vehicleNo: string;
@@ -275,6 +276,7 @@ export async function generateDABPdf(data: Omit<DABData, "logoSrc">, tripId: str
       }
     }
 
+    trackExport(`DAB-${tripId}.pdf`);
     pdf.save(`DAB-${tripId}.pdf`);
   } finally {
     document.body.removeChild(iframe);

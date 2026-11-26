@@ -76,7 +76,7 @@ const SEVERITY_STYLE: Record<ActivityAlert["severity"], string> = {
   low: "border-separator-border bg-fill-1 text-text-primary",
 };
 
-type Describable = { kind: string; route: string; label: string | null; status: number | null };
+type Describable = { kind: string; route: string; label: string | null; status: number | null; action?: string | null };
 
 function describeActivity(e: Describable): string {
   const failed = e.status != null && e.status >= 400;
@@ -84,9 +84,17 @@ function describeActivity(e: Describable): string {
     case "login": return "Logged in";
     case "login_failed": return "Failed login attempt";
     case "logout": return "Logged out";
-    case "save": return failed ? `Tried to save in ${areaName(e.route)} — didn't go through` : `Saved changes in ${areaName(e.route)}`;
-    case "delete": return failed ? `Tried to delete in ${areaName(e.route)} — didn't go through` : `Deleted something in ${areaName(e.route)}`;
-    case "export": return `Exported a file from ${areaName(e.route)}`;
+    // action: the plain name of that save/delete ("Trip sheet rejected"), from the server.
+    case "save":
+      if (e.action) return failed ? `Tried: ${e.action} — didn't go through` : e.action;
+      return failed ? `Tried to save in ${areaName(e.route)} — didn't go through` : `Saved changes in ${areaName(e.route)}`;
+    case "delete":
+      if (e.action) return failed ? `Tried: ${e.action} — didn't go through` : e.action;
+      return failed ? `Tried to delete in ${areaName(e.route)} — didn't go through` : `Deleted something in ${areaName(e.route)}`;
+    case "export":
+      // label: a PDF made in the browser, named by its file.
+      if (e.label) return `Downloaded ${e.label} from ${screenName(e.route)}`;
+      return `Exported a file from ${areaName(e.route)}`;
     case "view": return `Opened ${screenName(e.route)}`;
     case "click":
       if (e.label === TAB_CLOSED_LABEL) return `Left ${screenName(e.route)} (closed tab or navigated away)`;

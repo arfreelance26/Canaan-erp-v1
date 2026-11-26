@@ -2294,6 +2294,8 @@ async def activity_tracking(request: Request, call_next):
         try:
             import activity_tracker
             activity_tracker.record_work(work[0], work[1], request.path_params, body, request.headers.get("authorization"))
+            for extra_key, extra in work_report.extra_work(work[0], dict(request.query_params)):
+                activity_tracker.record_work(extra_key, extra, request.path_params, None, request.headers.get("authorization"))
         except Exception:
             _log.exception("recording work failed")
 
