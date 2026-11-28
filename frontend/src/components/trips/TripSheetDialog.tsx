@@ -50,6 +50,7 @@ function recalcDerived(s: TripSheetData, haltPay: number): TripSheetData {
 const noRepairsYet = (tripId: string): InTripRepairStatus => ({
   tripId, repairCount: 0, status: "unchecked", markedBy: null, markedAt: null,
   completedBy: null, completedAt: null, decidedBy: null, decidedAt: null, returnReason: null, scheduledCount: 0,
+  resent: false, lastReturnReason: null, lastReturnedBy: null, lastReturnedAt: null,
 });
 
 function tripMirroredFields(trip: Trip): Partial<TripSheetData> {

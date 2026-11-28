@@ -19,6 +19,7 @@ import { formatDateTime } from "@/lib/format-date";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 const ALLOWED_ROLES = ["Admin"];
 
 const EDIT_EVENT_ICON: Record<TripEditEventRow["event"], typeof Plus> = {
@@ -64,10 +65,10 @@ export default function DeletedTripsPage() {
   const isAdmin = authUser?.softwareDesignation === "Admin";
   const { user } = useAuth();
   const router = useRouter();
-  const isAllowed = !user || ALLOWED_ROLES.includes(user.softwareDesignation);
+  const isAllowed = !user || hasRole(user.softwareDesignation, ALLOWED_ROLES);
 
   useEffect(() => {
-    if (user && !ALLOWED_ROLES.includes(user.softwareDesignation)) {
+    if (user && !hasRole(user.softwareDesignation, ALLOWED_ROLES)) {
       router.replace("/");
     }
   }, [user, router]);

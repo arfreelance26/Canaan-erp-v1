@@ -138,12 +138,40 @@ def validate_password_strength(password: str) -> None:
     pass
 
 
+# A role that also holds other roles' pages and permissions: a Yard
+# Coordinator counts as a Yard Supervisor AND as Maintenance everywhere a role
+# is checked (frontend lib/roles.ts ROLE_INCLUDES mirrors this). Anything later
+# given to either role reaches the Yard Coordinator too.
+ROLE_INCLUDES: dict[str, tuple[str, ...]] = {
+    "Yard Coordinator": ("Yard Supervisor", "Maintenance"),
+}
+
+
+def roles_of(role: str | None) -> set[str]:
+    """The role itself plus every role it includes."""
+    return {role or "", *ROLE_INCLUDES.get(role or "", ())}
+
+
+def has_role(user_or_role, roles) -> bool:
+    """Is this user (or role name) one of `roles`, counting included roles?
+    Use instead of `user.role in (...)`. Admin is NOT added here — callers that
+    let Admin through list it (require_roles adds it itself)."""
+    role = user_or_role if isinstance(user_or_role, str) or user_or_role is None else user_or_role.role
+    if isinstance(roles, str):
+        roles = (roles,)
+    return bool(roles_of(role) & set(roles))
+
+
 @dataclass
 class TokenUser:
     id: int | None
     name: str
     role: str
     staff_id: str | None
+
+    @property
+    def roles(self) -> set[str]:
+        return roles_of(self.role)
 
 
 def create_access_token(*, user_id: int | None, name: str, role: str, staff_id: str | None, token_version: int = 0) -> str:
@@ -240,7 +268,7 @@ def require_roles(*roles: str):
     allowed = set(roles) | {"Admin"}
 
     def checker(user: TokenUser = Depends(get_current_user)) -> TokenUser:
-        if user.role not in allowed:
+        if not has_role(user, allowed):
             raise HTTPException(
                 status_code=403,
                 detail=f"Your role ({user.role}) does not have permission for this action.",

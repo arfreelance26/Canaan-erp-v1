@@ -111,6 +111,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Correct Approx KM typos (e.g. the hire typed into Approx KM).")
     ap.add_argument("--apply", action="store_true", help="save the corrections (default: check only)")
     a = ap.parse_args(argv)
+    # Print place names safely even when the output goes to a file or a server log.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
 
     from dotenv import load_dotenv
     load_dotenv(os.path.join(os.path.dirname(HERE), ".env"))

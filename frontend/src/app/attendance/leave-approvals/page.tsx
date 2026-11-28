@@ -41,6 +41,7 @@ const categoryLabels: Record<LeaveApplicantCategory, string> = {
   Maintenance: "Maintenance",
   "Trip Sheet Register": "Trip Sheet Registers",
   "Yard Supervisor": "Yard Supervisors",
+  "Yard Coordinator": "Yard Coordinators",
   Auditor: "Auditors",
 };
 
@@ -114,6 +115,7 @@ export default function LeaveApprovalsPage() {
       Maintenance: 0,
       "Trip Sheet Register": 0,
       "Yard Supervisor": 0,
+      "Yard Coordinator": 0,
       Auditor: 0,
     };
     for (const request of datedRequests) {

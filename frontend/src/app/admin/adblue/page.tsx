@@ -21,6 +21,7 @@ import { formatDateTime, inDateRange } from "@/lib/format-date";
 import { EmptyState } from "@/components/ui/EmptyState";
 import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const AdBlueLogFormDialog = dynamic(() => import("@/components/fleet/AdBlueLogFormDialog").then((m) => m.AdBlueLogFormDialog));
@@ -359,7 +360,7 @@ function TruckCard({
   const { user: authUser } = useAuth();
   const isAdmin = authUser?.softwareDesignation === "Admin";
   // AdBlue history is open to the Maintenance team as well as Admin.
-  const canViewAdblueHistory = isAdmin || authUser?.softwareDesignation === "Maintenance";
+  const canViewAdblueHistory = isAdmin || hasRole(authUser?.softwareDesignation, "Maintenance");
   const layout = truck.tyreLayout ? getTyreLayout(truck.tyreLayout) : null;
   const totalTyres = layout ? totalTyresFromLayout(layout.id) : null;
 

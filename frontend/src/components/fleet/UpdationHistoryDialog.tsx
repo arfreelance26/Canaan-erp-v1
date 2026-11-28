@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { RiArrowLeftLine as ArrowLeft, RiFileAddLine as FilePlus2, RiFileTextLine as FileText, RiFileCloseLine as FileX2, RiLoader4Line as Loader2, RiEditLine as PencilLine, RiRestartLine as RotateCw, RiDeleteBinLine as Trash2, RiArrowGoBackLine as Undo2, RiUserLine as User } from "@remixicon/react";
+import { RiArrowLeftLine as ArrowLeft, RiFileAddLine as FilePlus2, RiFileTextLine as FileText, RiFileCloseLine as FileX2, RiLoader4Line as Loader2, RiEditLine as PencilLine, RiRestartLine as RotateCw, RiDeleteBinLine as Trash2, RiArrowGoBackLine as Undo2, RiUserLine as User, RiForbidLine as NotNeeded } from "@remixicon/react";
 import { useAuth } from "@/context/AuthContext";
 import { Dialog } from "@/components/ui/Dialog";
 import { ComplianceDocForm } from "@/components/fleet/ComplianceDocForm";
@@ -293,6 +293,10 @@ export function UpdationHistoryDialog({ truck, onClose, onSaved }: { truck: Truc
                       ? { label: "Corrected", Icon: PencilLine, dot: "bg-accent-solid", chip: "bg-accent-surface text-accent-text" }
                       : l.action === "Renewal undone"
                         ? { label: "Renewal undone", Icon: Undo2, dot: "bg-danger-solid", chip: "bg-danger-surface text-danger-text" }
+                      : l.action === "Not Applicable"
+                        ? { label: "Marked Not Applicable", Icon: NotNeeded, dot: "bg-fill-4", chip: "bg-fill-2 text-text-tertiary" }
+                      : l.action === "Applicable again"
+                        ? { label: "Applicable again", Icon: Undo2, dot: "bg-accent-solid", chip: "bg-accent-surface text-accent-text" }
                         : l.id === firstSetId
                           ? { label: "Added", Icon: FilePlus2, dot: "bg-fill-4", chip: "bg-fill-2 text-text-secondary" }
                           : { label: "Renewed / updated", Icon: RotateCw, dot: "bg-success-solid", chip: "bg-success-surface text-success-text" };

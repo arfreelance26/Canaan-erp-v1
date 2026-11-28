@@ -20,6 +20,7 @@ import type { MaintenanceCategory } from "@/types/maintenance-category";
 import type { Truck } from "@/types/truck";
 import { useFormDraft, clearFormDraft } from "@/hooks/useFormDraft";
 import { DecimalInput } from "@/components/ui/DecimalInput";
+import { hasRole } from "@/lib/roles";
 
 type MaintenanceRecordFormDialogProps = {
   open: boolean;
@@ -143,7 +144,7 @@ export function MaintenanceRecordFormDialog({
   const [pendingComplete, setPendingComplete] = useState(false);
   const { user: authUser } = useAuth();
   // "No In-Trip Repair": Admin and Maintenance only (the server checks too).
-  const canMarkNoRepair = ["Admin", "Maintenance"].includes(authUser?.softwareDesignation ?? "");
+  const canMarkNoRepair = hasRole(authUser?.softwareDesignation, ["Admin", "Maintenance"]);
   const inTrip = !isEdit && !prefilled && kind === "IN-TRIP REPAIR";
   // The picked trip's in-trip repairs so far ("Already recorded on this trip"; null: loading).
   const [soFar, setSoFar] = useState<InTripRepairSoFar[] | null>(null);
@@ -471,7 +472,7 @@ export function MaintenanceRecordFormDialog({
     const n = (tripStatus[chosenTrip.id]?.repairCount ?? 0) + 1;
     const { isConfirmed } = await confirmAction(
       `Add this repair and mark ${chosenTrip.tripId}'s in-trip repairs as complete?`,
-      `${n === 1 ? "This repair goes" : `Its ${n} repairs go`} to Maintenance Approvals for verification, and no more repairs can be added to this trip. You can undo it until it's verified.`,
+      `${n === 1 ? "This repair goes" : `Its ${n} repairs go`} to Trip Verification, to be verified with the trip, and no more repairs can be added to this trip. You can undo it until it's verified.`,
       "Add & Mark as Complete",
     );
     if (!isConfirmed) return;
@@ -643,7 +644,7 @@ export function MaintenanceRecordFormDialog({
   async function markComplete(t: Trip, count: number) {
     const { isConfirmed } = await confirmAction(
       `Mark ${t.tripId}'s in-trip repairs as complete?`,
-      `Its ${count} repair${count === 1 ? "" : "s"} go to Maintenance Approvals for verification, and no more repairs can be added to this trip.`,
+      `Its ${count} repair${count === 1 ? "" : "s"} go to Trip Verification, to be verified with the trip, and no more repairs can be added to this trip.`,
       "Mark as Complete",
     );
     if (!isConfirmed) return;

@@ -27,6 +27,7 @@ import { PagedTbody } from "@/components/ui/PagedTbody";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 import type { MaintenanceKind } from "@/components/maintenance/MaintenanceRecordFormDialog";
+import { hasRole } from "@/lib/roles";
 const MaintenanceRecordFormDialog = dynamic(() => import("@/components/maintenance/MaintenanceRecordFormDialog").then((m) => m.MaintenanceRecordFormDialog));
 const MaintenanceRecordHistoryDialog = dynamic(() => import("@/components/maintenance/MaintenanceRecordHistoryDialog").then((m) => m.MaintenanceRecordHistoryDialog));
 const TruckStatusDialog = dynamic(() => import("@/components/maintenance/TruckStatusDialog").then((m) => m.TruckStatusDialog));
@@ -49,7 +50,7 @@ export default function TruckMaintenancePage() {
   const [trucks, setTrucks] = useState<Truck[]>([]);
   // Jobs saved before their cost was known (Scheduled Records), every truck's.
   const [scheduledJobs, setScheduledJobs] = useState<MaintenanceRequest[]>([]);
-  // In-trip repair sets sent back to fix (Maintenance Approvals → Send Back): a red count on the truck.
+  // In-trip repair sets sent back to fix (Verify Trip → in-trip repairs ✗): a red count on the truck.
   const [sentBack, setSentBack] = useState<SentBackSet[]>([]);
   // Scheduled Records → Add costs: the job the form is pricing.
   const [costJob, setCostJob] = useState<MaintenanceRequest | null>(null);
@@ -119,7 +120,7 @@ export default function TruckMaintenancePage() {
   const isOwnJob = (job: MaintenanceRequest) =>
     authUser?.id != null ? job.submittedById === String(authUser.id) : job.submittedByName === authUser?.name;
   const canAddCosts = (job: MaintenanceRequest) =>
-    isOwnJob(job) || ["Admin", "Maintenance"].includes(authUser?.softwareDesignation ?? "");
+    isOwnJob(job) || hasRole(authUser?.softwareDesignation, ["Admin", "Maintenance"]);
   const canRemoveJob = (job: MaintenanceRequest) => isOwnJob(job) || isAdmin;
 
   function handleAddCosts(job: MaintenanceRequest) {
@@ -183,7 +184,7 @@ export default function TruckMaintenancePage() {
       } else if (schedule) {
         showSuccess("Saved to Scheduled Records. Add the costs there when the bill comes in.", "Scheduled");
       } else if (request.status === "Approved" && inTrip && opts?.complete) {
-        showSuccess("Repair added and the trip's in-trip repairs marked complete. They're in Maintenance Approvals for verification.", "Recorded & complete");
+        showSuccess("Repair added and the trip's in-trip repairs marked complete. Accounts will verify them with the trip in Trip Verification.", "Recorded & complete");
       } else if (request.status === "Approved") {
         showSuccess("In-trip repair added to the truck's record. Admin and Accounts will see it in Maintenance Approvals.", "Recorded");
       } else {

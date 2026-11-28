@@ -7,6 +7,7 @@ import type { TyreData, TyreMovementEvent } from "@/types/tyre-inventory";
 import { Dialog } from "@/components/ui/Dialog";
 import { formatDate, formatDateTime } from "@/lib/format-date";
 import { useAuth } from "@/context/AuthContext";
+import { hasRole } from "@/lib/roles";
 import { confirmDelete, showError, showSuccess } from "@/lib/feedback";
 import { PROOF_MAX_BYTES, proofAccepted, fileSize } from "@/components/tyre-inventory/TyreInventoryFormDialog";
 import dynamic from "next/dynamic";
@@ -37,7 +38,7 @@ export function TyreDataDialog({ tyreId, onClose }: Props) {
   // A retread's Proof of Payment/Invoice: view it, or add/replace it afterwards.
   const { user } = useAuth();
   const role = user?.softwareDesignation;
-  const canUpload = role === "Admin" || role === "Maintenance";
+  const canUpload = hasRole(role, ["Admin", "Maintenance"]);
   const [viewingProof, setViewingProof] = useState<TyreMovementEvent | null>(null);
   const [uploadingFor, setUploadingFor] = useState<number | null>(null);
 

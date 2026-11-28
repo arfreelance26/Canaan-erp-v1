@@ -18,6 +18,7 @@ import { formatDate, inDateRange } from "@/lib/format-date";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 const ALLOWED_ROLES = ["Auditor", "Admin"];
 
 const n = (v: string | number | undefined | null) => {
@@ -54,10 +55,10 @@ function StatCard({ icon: Icon, label, value, accent }: { icon: typeof TruckIcon
 export default function TruckFuelRecordPage() {
   const { user } = useAuth();
   const router = useRouter();
-  const isAllowed = !user || ALLOWED_ROLES.includes(user.softwareDesignation);
+  const isAllowed = !user || hasRole(user.softwareDesignation, ALLOWED_ROLES);
 
   useEffect(() => {
-    if (user && !ALLOWED_ROLES.includes(user.softwareDesignation)) {
+    if (user && !hasRole(user.softwareDesignation, ALLOWED_ROLES)) {
       router.replace("/");
     }
   }, [user, router]);

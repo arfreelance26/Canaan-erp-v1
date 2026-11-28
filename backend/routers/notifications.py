@@ -5,7 +5,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from database import get_db
-from security import get_current_user, TokenUser
+from sqlalchemy import or_
+from security import get_current_user, roles_of, TokenUser
+
+
+def _for_my_roles(user: TokenUser):
+    """Notifications aimed at this user's role, or a role it includes
+    (a Yard Coordinator gets Yard Supervisor's and Maintenance's)."""
+    return or_(*[models.Notification.target_roles.contains(r) for r in sorted(roles_of(user.role)) if r])
 import models, schemas
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
@@ -38,9 +45,7 @@ def list_notifications(
     """Notifications targeted at the current user's role (newest first, max 50).
     Read state is per person — one person opening an alert doesn't clear it
     for the others in that role."""
-    q = db.query(models.Notification).filter(
-        models.Notification.target_roles.contains(current_user.role)
-    )
+    q = db.query(models.Notification).filter(_for_my_roles(current_user))
     unread = _unread_filter(db, current_user)
     if unread_only:
         rows = q.filter(unread).order_by(models.Notification.created_at.desc()).limit(50).all()
@@ -118,7 +123,7 @@ def mark_all_read(
     comma-separated list of event types to leave unread (e.g. the bell's
     "clear trip sheet alerts" mustn't clear maintenance alerts)."""
     q = db.query(models.Notification.id).filter(
-        models.Notification.target_roles.contains(current_user.role),
+        _for_my_roles(current_user),
         _unread_filter(db, current_user),
     )
     skip = [t.strip() for t in exclude.split(",") if t.strip()]
@@ -197,6 +202,8 @@ def list_reminders(
                 ("local_permit", "Local Permit", t.local_permit_date),
                 ("pollution", "Pollution Certificate", t.pollution_certificate_date),
             ):
+                if t.doc_not_applicable("pollution_cert" if kind == "pollution" else kind):
+                    continue   # Admin marked it Not Applicable for this truck
                 r = _doc_reminder(kind, label, entity, expiry, "/maintenance/compliance")
                 if r:
                     reminders.append(r)

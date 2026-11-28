@@ -1,4 +1,5 @@
 import { visibleSections } from "@/lib/nav-config";
+import { hasRole } from "@/lib/roles";
 import { PAGE_GUIDES } from "@/lib/page-tours";
 import { SHORTCUTS } from "@/lib/shortcuts";
 import type { Tour, TourStep } from "@/lib/tours";
@@ -46,6 +47,7 @@ const CM = ["Commercial Manager", "Assistant Commercial Manager"];
 const ROLE_NOTES: Record<string, Note[]> = {
   "/": [
     { roles: ["Admin"], text: "As Admin you can also switch to each team's dashboard to see what they see." },
+    { roles: ["Yard Coordinator"], text: "As Yard Coordinator you have every Yard Supervisor and Maintenance page, and your dashboard shows both desks' work side by side." },
   ],
   "/personal/edit-delete-requests": [
     { roles: ["Admin"], text: "You decide requests in the Approvals pages; this is the record, with everyone's maintenance requests." },
@@ -152,7 +154,7 @@ export function appTourFor(role: string | undefined, { pagesOnly = false } = {})
       align: "start",
     });
     for (const item of section.items) {
-      const note = (ROLE_NOTES[item.href] ?? []).find((n) => n.roles.includes(r));
+      const note = (ROLE_NOTES[item.href] ?? []).find((n) => hasRole(r, n.roles));
       steps.push({
         target: `nav:${item.href}`,
         title: item.label,

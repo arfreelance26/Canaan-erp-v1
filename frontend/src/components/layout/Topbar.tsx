@@ -13,7 +13,7 @@ import { CalculatorButton } from "./CalculatorButton";
 import { AlertsButton } from "./AlertsButton";
 import { UniversalSearch } from "./UniversalSearch";
 import { PrivacyNoticeButton } from "./PrivacyNoticeButton";
-import { attendanceApi, editApprovalsApi, deletionApprovalsApi, maintenanceRequestsApi, notificationsApi, type SentBackSet } from "@/lib/api";
+import { attendanceApi, editApprovalsApi, deletionApprovalsApi, maintenanceRequestsApi, notificationsApi, type ResentInTripSet, type SentBackSet } from "@/lib/api";
 import { SCHEDULED_REMIND_DAYS, type MaintenanceRequest } from "@/types/maintenance-request";
 import type { LeaveRequest } from "@/types/leave-request";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
@@ -33,6 +33,7 @@ import { useFounding } from "@/context/FoundingContext";
 import dynamic from "next/dynamic";
 import { NoticeBoard } from "./NoticeBoard";
 import { openNoticeBoard, useUnseenNotices } from "@/lib/notice-board";
+import { hasRole } from "@/lib/roles";
 
 // Celebration decor only draws on festive days, so it loads on demand.
 const GoldWave = dynamic(() => import("./FoundingDecor").then((m) => m.GoldWave));
@@ -65,6 +66,7 @@ const SEARCH_TARGET_BY_ROLE: Record<string, string> = {
   "Assistant Commercial Manager": "/trips/current",
   Accounts: "/trips/verification",
   "Yard Supervisor": "/trips/sheet-collection",
+  "Yard Coordinator": "/trips/sheet-collection",
   "Trip Sheet Register": "/trips/reconciliation",
 };
 
@@ -140,6 +142,7 @@ const BELL_KEY = {
   maintReq: (n: Keyed) => `maint-req-${n.id}`,
   sched: (j: Keyed) => `sched-${j.id}`,
   sentBack: (s: { tripId: string; decidedAt: string | null }) => `sentback-${s.tripId}-${s.decidedAt ?? ""}`,
+  resent: (s: { tripId: string; sentAt: string | null }) => `resent-${s.tripId}-${s.sentAt ?? ""}`,
   deletion: (n: Keyed) => `del-req-${n.id}`,
   summary: (a: { serverId: number }) => `summary-${a.serverId}`,
   reverify: (a: { serverId: number }) => `reverify-${a.serverId}`,
@@ -266,7 +269,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
   const isFleetManager   = user?.softwareDesignation === "Commercial Manager" || user?.softwareDesignation === "Assistant Commercial Manager";
   const isFinanceManager = user?.softwareDesignation === "Accounts";
   const isStaff          = user?.softwareDesignation === "Trip Sheet Register";
-  const isMaintenance    = user?.softwareDesignation === "Maintenance";
+  const isMaintenance    = hasRole(user?.softwareDesignation, "Maintenance");
   // Maintenance Requests (fix a rejected record and send it back) is theirs.
   const canOpenMaintenanceRequests = isAdmin || isMaintenance || isStaff;
   // Notice Board (B): notices not seen yet show in the bell.
@@ -289,6 +292,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
   const [myWaitingJobs, setMyWaitingJobs] = useState<MaintenanceRequest[]>([]);
   // In-trip repair sets sent back to fix (Admin / Maintenance): stays until marked complete again.
   const [sentBackSets, setSentBackSets] = useState<SentBackSet[]>([]);
+  const [resentSets, setResentSets] = useState<ResentInTripSet[]>([]);   // Accounts + Admin
   // Items this person removed from the bell (BELL_KEY), saved on the server.
   const [bellHidden, setBellHidden] = useState<Set<string>>(() => new Set());
 
@@ -492,6 +496,31 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
     const id = setInterval(loadSentBack, 60_000);
     return () => clearInterval(id);
   }, [loadSentBack]);
+
+  // In-trip repairs sent back from Verify Trip and sent again by Maintenance:
+  // the verifiers (Accounts / Admin) can verify the trip now.
+  const canVerifyInTrip = isAdmin || isFinanceManager;
+  const loadResent = useCallback(() => {
+    if (!canVerifyInTrip) { setResentSets([]); return; }
+    maintenanceRequestsApi.resent().then(setResentSets).catch(() => {});
+  }, [canVerifyInTrip]);
+  useEffect(() => {
+    loadResent();
+    const id = setInterval(loadResent, 60_000);
+    return () => clearInterval(id);
+  }, [loadResent]);
+  useWebSocketEvent("trip_updated", () => { loadSentBack(); loadResent(); });
+  useWebSocketEvent("in_trip_resent", (payload) => {
+    if (!canVerifyInTrip) return;
+    loadResent();
+    const p = payload as { trip_id_str?: string; by?: string };
+    showToast(
+      "You can try verifying the trip now.",
+      "success",
+      `In-Trip Expenses for ${p.trip_id_str ?? ""} have been sent again${p.by ? ` by ${p.by}` : ""}`,
+      12_000,
+    );
+  });
   useWebSocketEvent("maintenance_request_updated", () => { loadMaintRequests(); loadMyDecidedRequests(); loadMyWaitingJobs(); });
 
   // Mark seen once the bell is actually opened — clears the badge server-side
@@ -577,7 +606,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
   // Reconciliation rejected a delivered sheet — tell the Yard Supervisor straight away
   // (they have no bell; it stays until closed, and Sheet Collection lists it too).
   useWebSocketEvent("sheet_rejected", (payload) => {
-    if (user?.softwareDesignation !== "Yard Supervisor") return;
+    if (!hasRole(user?.softwareDesignation, "Yard Supervisor")) return;
     const p = payload as { trip_id_str?: string; reason?: string; rejected_by?: string; vehicle_id?: string };
     showToast(
       `${p.rejected_by ? `${p.rejected_by}: ` : ""}"${p.reason ?? ""}". Fix it and mark it as delivered again in Sheet Collection.`,
@@ -741,6 +770,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
   const bellMaintRequests = maintRequestNotifs.filter((n) => shown(BELL_KEY.maintReq(n)));
   const bellWaitingJobs = myWaitingJobs.filter((j) => shown(BELL_KEY.sched(j)));
   const bellSentBack = sentBackSets.filter((x) => shown(BELL_KEY.sentBack(x)));
+  const bellResent = resentSets.filter((x) => shown(BELL_KEY.resent(x)));
   const bellSummary = summaryAlerts.filter((a) => shown(BELL_KEY.summary(a)));
   const bellReverify = reverificationAlerts.filter((a) => shown(BELL_KEY.reverify(a)));
   const bellMaintAlerts = maintenanceAlerts.filter((a) => shown(BELL_KEY.maintAlert(a)));
@@ -748,6 +778,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
     ...bellNotices.map(BELL_KEY.notice),
     ...((isAdmin || isFleetManager) ? recentEditRequestNotifs.map(BELL_KEY.edit) : []),
     ...bellMaintRequests.map(BELL_KEY.maintReq), ...bellWaitingJobs.map(BELL_KEY.sched), ...bellSentBack.map(BELL_KEY.sentBack),
+    ...bellResent.map(BELL_KEY.resent),
     ...(isAdmin ? recentDeletionRequestNotifs.map(BELL_KEY.deletion) : []),
     ...bellSummary.map(BELL_KEY.summary), ...bellReverify.map(BELL_KEY.reverify), ...bellMaintAlerts.map(BELL_KEY.maintAlert),
     ...recentSheetAlerts.map(BELL_KEY.sheet), ...recentKmVarianceAlerts.map(BELL_KEY.km),
@@ -911,6 +942,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
               bellMaintRequests.length +
               bellWaitingJobs.length +
               bellSentBack.length +
+              bellResent.length +
               (isAdmin ? recentLeaveRequests.length + recentDeletionRequestNotifs.length : 0) +
               ((isAdmin || isFleetManager) ? recentEditRequestNotifs.length : 0) +
               recentMyDecidedRequests.length;
@@ -951,6 +983,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                     bellMaintRequests.length +
                     bellWaitingJobs.length +
                     bellSentBack.length +
+                    bellResent.length +
                     (isAdmin ? recentLeaveRequests.length + recentEditRequestNotifs.length + recentDeletionRequestNotifs.length : 0) +
                     recentMyDecidedRequests.length +
                     bellNotices.length;
@@ -1184,8 +1217,56 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                     </div>
                   )}
 
-                  {/* ── Sent back to fix — in-trip repair sets Admin / Accounts sent
-                      back from Maintenance Approvals; until marked complete again. ── */}
+                  {/* ── Sent again — in-trip repair sets sent back from Verify Trip and
+                      sent again by Maintenance; until the trip is verified. ── */}
+                  {bellResent.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-success-text">In-trip expenses sent again</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(bellResent.map(BELL_KEY.resent))} /></span>
+                      </div>
+                      <ul className="divide-y divide-separator-border">
+                        {bellResent.slice(0, NOTIF_ROW_CAP).map((s) => (
+                          <li key={`resent-${s.tripId}`} className="group/row relative">
+                            <button
+                              type="button"
+                              onClick={() => { setIsNotifOpen(false); router.push(`/trips/verification?q=${encodeURIComponent(s.tripCode)}`); }}
+                              className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-success-surface-strong/60"
+                            >
+                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-success-surface-strong">
+                                <Wrench className="h-3.5 w-3.5 text-success-text" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[12px] font-semibold text-text-primary">
+                                  In-Trip Expenses for <span className="text-success-text">{s.tripCode}</span> sent again{s.sentBy ? <> by {s.sentBy}</> : null}
+                                </p>
+                                <p className="truncate text-[11px] text-text-secondary">
+                                  You can try verifying the trip now
+                                  {s.sentAt ? <> · {timeAgo(s.sentAt)}</> : null}
+                                  {s.reason ? <> · sent back for &ldquo;{s.reason}&rdquo;</> : null}
+                                </p>
+                              </div>
+                            </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.resent(s)])} />
+                          </li>
+                        ))}
+                      </ul>
+                      {bellResent.length > NOTIF_ROW_CAP && (
+                        <div className="border-t border-separator-border px-4 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => { setIsNotifOpen(false); router.push("/trips/verification"); }}
+                            className="text-caption-1-medium text-success-text transition-colors hover:text-success-text-strong"
+                          >
+                            +{bellResent.length - NOTIF_ROW_CAP} more — open Trip Verification →
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ── Sent back to fix — in-trip repair sets sent back from Verify
+                      Trip; until marked complete again. ── */}
                   {bellSentBack.length > 0 && (
                     <div>
                       <div className="flex items-center justify-between pr-4">
@@ -1723,6 +1804,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
                    bellMaintRequests.length === 0 &&
                    bellWaitingJobs.length === 0 &&
                    bellSentBack.length === 0 &&
+                   bellResent.length === 0 &&
                    (isStaff || isFinanceManager || isMaintenance || (isFleetManager && recentEditRequestNotifs.length === 0) || (isAdmin && recentLeaveRequests.length === 0 && recentEditRequestNotifs.length === 0 && recentDeletionRequestNotifs.length === 0)) && (
                     <EmptyState size="compact" illustration="inbox-empty" title="No notifications" />
                   )}

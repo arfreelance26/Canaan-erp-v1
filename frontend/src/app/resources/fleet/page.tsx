@@ -149,7 +149,7 @@ export default function FleetPage() {
   }, []);
 
   useWebSocketEvent("truck_updated", () => setRefreshKey(k => k + 1));
-  const { expiredItems: complianceExpired, expiringSoonItems: complianceExpiringSoon, notUploadedItems, noCostItems } = useComplianceAlerts(trucks);
+  const { expiredItems: complianceExpired, expiringSoonItems: complianceExpiringSoon, notUploadedItems, noCostItems, notApplicableItems } = useComplianceAlerts(trucks);
 
   // Load and refresh active edit approvals for non-Admin roles
   useEffect(() => {
@@ -522,6 +522,7 @@ export default function FleetPage() {
         expiringSoon={complianceExpiringSoon}
         notUploaded={notUploadedItems}
         noCost={noCostItems}
+        notApplicable={notApplicableItems}
       />
 
       {/* Toolbar: search on the left, View on the right (same place as on the other pages) */}

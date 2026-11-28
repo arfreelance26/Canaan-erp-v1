@@ -9,7 +9,7 @@ import { CurrentTripsCard } from "./CurrentTripsCard";
 import { ComplianceAlertBanner } from "./ComplianceAlertBanner";
 import { FleetStatusPanel } from "./FleetStatusPanel";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
-import { getComplianceStatus } from "@/lib/compliance";
+import { getComplianceStatus, isNotApplicable } from "@/lib/compliance";
 import { useComplianceAlerts } from "@/hooks/useComplianceAlerts";
 import { cn } from "@/lib/utils";
 import { useRouter } from "next/navigation";
@@ -114,7 +114,7 @@ export function FinanceManagerDashboard() {
   useWebSocketEvent("truck_updated", () => setRefreshKey(k => k + 1));
 
   const router = useRouter();
-  const { expiredItems: complianceExpired, expiringSoonItems: complianceExpiringSoon, notUploadedItems, noCostItems } = useComplianceAlerts(trucks);
+  const { expiredItems: complianceExpired, expiringSoonItems: complianceExpiringSoon, notUploadedItems, noCostItems, notApplicableItems } = useComplianceAlerts(trucks);
 
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const todayStr = today.toISOString().slice(0, 10);
@@ -149,9 +149,9 @@ export function FinanceManagerDashboard() {
     for (const truck of trucks) {
       for (const { label, key } of DOC_FIELDS) {
         const date = truck[key] as string;
-        if (!date) continue;
+        if (!date || isNotApplicable(truck, String(key))) continue;
         const status = getComplianceStatus(date);
-        if (status === "Valid" || status === "Not Uploaded") continue;
+        if (status !== "Expired" && status !== "Expiring Soon") continue;
         alerts.push({ truck, doc: label, date, status });
       }
     }
@@ -186,6 +186,7 @@ export function FinanceManagerDashboard() {
         expiringSoon={complianceExpiringSoon}
         notUploaded={notUploadedItems}
         noCost={noCostItems}
+        notApplicable={notApplicableItems}
         href="/maintenance/compliance"
         actionLabel="View Compliance"
       />

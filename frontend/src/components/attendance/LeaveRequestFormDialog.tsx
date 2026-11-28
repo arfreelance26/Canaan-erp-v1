@@ -31,7 +31,7 @@ function Field({ label, required, children }: { label: string; required?: boolea
   );
 }
 
-const SELF_CATEGORIES = ["Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor"];
+const SELF_CATEGORIES = ["Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Yard Coordinator", "Auditor"];
 
 export function LeaveRequestFormDialog({ open, onClose, onSave }: LeaveRequestFormDialogProps) {
   const { user } = useAuth();

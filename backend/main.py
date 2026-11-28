@@ -134,6 +134,8 @@ def _run_schema_migrations():
         "ALTER TABLE trips ADD COLUMN in_trip_decided_by VARCHAR(100) NULL",
         "ALTER TABLE trips ADD COLUMN in_trip_decided_at DATETIME NULL",
         "ALTER TABLE trips ADD COLUMN in_trip_return_reason TEXT NULL",
+        "ALTER TABLE trips ADD COLUMN in_trip_returned_by VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN in_trip_returned_at DATETIME NULL",
         "ALTER TABLE trips ADD COLUMN invoice_waived_reason TEXT NULL",
         "ALTER TABLE trips ADD COLUMN invoice_waived_by VARCHAR(100) NULL",
         "ALTER TABLE trips ADD COLUMN invoice_waived_at DATETIME NULL",
@@ -619,6 +621,22 @@ def _run_schema_migrations():
         "'Trip Deleted','Trip Restored') NOT NULL",
         # Why a save needed a reason (Admin saving a trip sheet over a skipped trip)
         "ALTER TABLE trip_edit_events ADD COLUMN remark VARCHAR(300) NULL",
+        # Our Customers Edit History: every change (details, pricing, final pricing,
+        # routes, origins, permanent delete) with before → after, and the customer's
+        # name kept so the history outlives a permanent delete.
+        "ALTER TABLE customer_edit_events ADD COLUMN details TEXT NULL",
+        "ALTER TABLE customer_edit_events ADD COLUMN customer_name VARCHAR(200) NULL",
+        # Truck documents marked Not Applicable by Admin (with the reason)
+        "ALTER TABLE trucks ADD COLUMN docs_not_applicable JSON NULL",
+        # New role: Yard Coordinator (= Yard Supervisor + Maintenance, security.ROLE_INCLUDES).
+        # Widens both role-list enums that mirror staff.software_designation.
+        "ALTER TABLE staff MODIFY COLUMN software_designation "
+        "ENUM('Admin','Commercial Manager','Assistant Commercial Manager','Accounts','Maintenance','Trip Sheet Register','Yard Supervisor','Auditor','Yard Coordinator') "
+        "NOT NULL DEFAULT 'Trip Sheet Register'",
+        "ALTER TABLE leave_requests MODIFY COLUMN category "
+        "ENUM('Driver','Commercial Manager','Assistant Commercial Manager','Accounts','Maintenance','Trip Sheet Register','Yard Supervisor','Auditor','Yard Coordinator') "
+        "NOT NULL",
+        "ALTER TABLE customer_edit_events MODIFY COLUMN event ENUM('Customer Created','Customer Edited','Customer Deleted','Customer Restored','Customer Permanently Deleted','Pricing Added','Pricing Edited','Pricing Deleted','Final Pricing Added','Final Pricing Edited','Final Pricing Deleted','Route Added','Route Edited','Route Deleted','Origin Added','Origin Deleted') NOT NULL",
         # Outstation sheets: km counted one way (a Return Trip follows) or both ways
         "ALTER TABLE trip_sheets ADD COLUMN km_basis VARCHAR(10) NULL",
         "ALTER TABLE trip_sheets ADD COLUMN km_auto VARCHAR(10) NULL",
@@ -866,6 +884,23 @@ def _chat_column_exists(conn, table: str, column: str) -> bool:
         "SELECT COUNT(*) FROM information_schema.COLUMNS "
         "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :t AND COLUMN_NAME = :c"
     ), {"t": table, "c": column}).scalar())
+
+
+def _keep_customer_history():
+    """customer_edit_events outlives a permanent customer delete: drop its old
+    ON DELETE CASCADE foreign key to customers (once; nothing to do after)."""
+    try:
+        with engine.connect() as conn:
+            fk = conn.execute(text(
+                "SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'customer_edit_events' "
+                "AND COLUMN_NAME = 'customer_id' AND REFERENCED_TABLE_NAME = 'customers'"
+            )).scalar()
+            if fk:
+                conn.execute(text(f"ALTER TABLE customer_edit_events DROP FOREIGN KEY `{fk}`"))
+                conn.commit()
+    except Exception as e:
+        print(f"customer_edit_events foreign key not dropped: {e}")
 
 
 def _run_chat_migrations():
@@ -1405,6 +1440,7 @@ def _widen_blob_columns():
 
 
 _run_schema_migrations()
+_keep_customer_history()
 _run_chat_migrations()
 _run_staff_history_migrations()
 _widen_blob_columns()

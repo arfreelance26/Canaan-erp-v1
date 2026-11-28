@@ -13,6 +13,7 @@ import { formatDate } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 
 import { EmptyState } from "@/components/ui/EmptyState";
+import { hasRole } from "@/lib/roles";
 // The Topbar bell is deliberately a short, capped preview (see its own
 // grouping/cap logic) — this page is its uncapped counterpart: literally
 // every notification across every category the bell tracks, in one
@@ -193,7 +194,7 @@ export default function NotificationsPage() {
                 detail: `${r.registrationNumber || r.truckIdStr} · ${r.maintenanceType}${r.status === "Rejected" && r.rejectReason ? ` — ${r.rejectReason}` : ""}`,
                 time: r.decidedAt ?? "",
                 // My Requests → Maintenance Requests is where a rejected one is fixed and sent back.
-                href: ["Admin", "Maintenance", "Trip Sheet Register"].includes(user?.softwareDesignation ?? "")
+                href: hasRole(user?.softwareDesignation, ["Admin", "Maintenance", "Trip Sheet Register"])
                   ? `/personal/edit-delete-requests?tab=maintenance&focus=${r.id}`
                   : "/maintenance/trucks",
               }))

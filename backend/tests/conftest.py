@@ -41,7 +41,7 @@ PRODUCTION_SQL_MODE = "NO_ENGINE_SUBSTITUTION"
 
 ROLES = (
     "Admin", "Commercial Manager", "Assistant Commercial Manager", "Accounts",
-    "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor",
+    "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor", "Yard Coordinator",
 )
 
 

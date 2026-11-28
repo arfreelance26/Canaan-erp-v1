@@ -17,6 +17,7 @@ import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 const COLUMNS = ["Trip ID", "Driver", "Truck", "Route", "Date"];
 const ALLOWED_ROLES = ["Admin", "Accounts", "Yard Supervisor", "Trip Sheet Register"];
 
@@ -24,7 +25,7 @@ const ALLOWED_ROLES = ["Admin", "Accounts", "Yard Supervisor", "Trip Sheet Regis
 export default function PendingAuditPage() {
   const { user } = useAuth();
   const router = useRouter();
-  const isAllowed = !user || ALLOWED_ROLES.includes(user.softwareDesignation);
+  const isAllowed = !user || hasRole(user.softwareDesignation, ALLOWED_ROLES);
   const [trips, setTrips] = useState<PendingAuditTrip[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");

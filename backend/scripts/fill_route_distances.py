@@ -18,8 +18,15 @@ How each route is measured:
             Trip form; every answer is cached, so a re-run costs nothing for
             routes already looked up.
   saved     only when the map is sure (both ends found exactly) with nothing to
-            double-check (no warnings: wrong state, off-road pin...). Rough
+            double-check (no warnings: wrong state, off-road pin...), AND the km
+            fits what the route's trips really ran: between 0.3x and 1.15x the
+            middle of their trip sheets' km (a one-way road can't be longer than
+            the trucks ran, nor a sliver of it). The map can be sure and still
+            wrong: "CHENNAI TO METTUR" typed as a destination is found as Chennai
+            (4 km), and RAJAPALAIYAM as a namesake town 500 km away. Rough
             answers are listed in the CSV for someone to check and type in by hand.
+  "A TO B"  a destination typed as a whole route ("CHENNAI TO METTUR") is
+            measured to the place after the last " TO " (Mettur).
             A route that already has a distance is never touched.
   order     routes that trips use first, busiest first (what Profitability
             needs); routes no trip uses come last.
@@ -36,6 +43,7 @@ from __future__ import annotations
 import argparse
 import csv
 import os
+import re
 import sys
 from collections import Counter
 from datetime import datetime
@@ -46,6 +54,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 SCRIPT_NAME = "Route distance script"      # how its Geoapify use shows on Admin's usage line
 PER_ROUTE = 5                              # the most one route can cost (2 lookups + route + a retry)
+SHEET_LOW, SHEET_HIGH = 0.3, 1.15          # the km must be this share of its trips' middle sheet km
 
 
 def _pin(lat, lon):
@@ -81,6 +90,37 @@ def place_pin(db, name: str, state: str | None):
     return (float(h["lat"]), float(h["lon"]))
 
 
+def to_part(name: str) -> str:
+    """ "CHENNAI TO METTUR" (a whole route typed as the destination) -> "METTUR"."""
+    parts = re.split(r"\s+TO\s+", name or "", flags=re.IGNORECASE)
+    return parts[-1].strip() if len(parts) > 1 and parts[-1].strip() else (name or "")
+
+
+def sheet_middle(db, route_ids) -> dict:
+    """The middle (median) trip-sheet km of each route's trips."""
+    import statistics
+    import models
+    km: dict[int, list[float]] = {}
+    q = (db.query(models.Trip.customer_destination_id, models.TripSheet.total_km)
+         .join(models.TripSheet, models.TripSheet.trip_id == models.Trip.id)
+         .filter(models.Trip.deleted_at.is_(None), models.Trip.customer_destination_id.in_(list(route_ids))))
+    for rid, k in q.all():
+        if k is not None and float(k) > 0:
+            km.setdefault(rid, []).append(float(k))
+    return {rid: statistics.median(v) for rid, v in km.items()}
+
+
+def misfit(km: float, middle: float | None) -> str | None:
+    """Why this km can't be the route's one-way distance, given what its trips ran."""
+    if not middle:
+        return None
+    if km > middle * SHEET_HIGH:
+        return f"longer than its trips ran: their sheets' middle is {middle:,.0f} km"
+    if km < middle * SHEET_LOW:
+        return f"far shorter than its trips ran: their sheets' middle is {middle:,.0f} km"
+    return None
+
+
 def route_ends(db, r) -> dict:
     """Where a route starts and ends: pins, names and states (the route's own,
     else its trips')."""
@@ -100,6 +140,7 @@ def route_ends(db, r) -> dict:
             o_state = next((t.origin_state for t in mine if t.origin_state), None) or o_state
             o_pin = next((_pin(t.origin_lat, t.origin_lon) for t in mine if t.origin_lat is not None), None)
     d_addr = _clean(r.destination_address) or _clean(r.destination_name)
+    d_addr = to_part(d_addr)
     d_state = r.destination_state
     d_pin = _pin(r.destination_lat, r.destination_lon)
     # The place list's pin for a bare name (free, and spelling-tolerant).
@@ -125,8 +166,6 @@ def credits_used_today(db) -> int:
 
 def run(db, apply: bool = False, limit: int | None = None, max_credits: int = 1000,
         out_path: str | None = None, log=print) -> dict:
-    import geo_distance
-    import geo_usage
     import models
 
     todo = (db.query(models.CustomerDestination)
@@ -147,6 +186,27 @@ def run(db, apply: bool = False, limit: int | None = None, max_credits: int = 10
     log(f"{len(todo)} route(s) with no distance. {'Saving' if apply else 'Check only (nothing is saved; add --apply to save)'}.")
     me = SimpleNamespace(id=None, name=SCRIPT_NAME)
 
+    middle = sheet_middle(db, [r.id for r in todo]) if todo else {}
+    try:
+        _measure_all(db, todo, used, customers, me, apply, max_credits, rows, counts, log, middle)
+    finally:
+        # Written even when the run stops partway (Ctrl+C, a lost connection), so
+        # nothing measured is lost.
+        with open(out_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["route_id"])
+            w.writeheader()
+            w.writerows(rows)
+    used = credits_used_today(db)
+    log("")
+    log("Done: " + ", ".join(f"{n} {k}" for k, n in counts.most_common()) if counts else "Done: nothing to do.")
+    log(f"Geoapify credits used by this script today: {used} (cap {max_credits}).")
+    log(f"Every route and what happened to it: {out_path}")
+    return {"counts": dict(counts), "rows": rows, "out": out_path, "credits": used}
+
+
+def _measure_all(db, todo, used, customers, me, apply, max_credits, rows, counts, log, middle):
+    import geo_distance
+    import geo_usage
     for r in todo:
         cust = customers.get(r.customer_id, "?")
         e = route_ends(db, r)
@@ -172,8 +232,9 @@ def run(db, apply: bool = False, limit: int | None = None, max_credits: int = 10
                 km = round(m["km"])
                 row["km"] = km
                 warnings = m.get("warnings") or []
-                if not m.get("sure") or warnings or km < 1:
-                    row.update(result="rough", note=" | ".join(warnings) or "a place wasn't found exactly")
+                odd = misfit(km, middle.get(r.id))
+                if not m.get("sure") or warnings or km < 1 or odd:
+                    row.update(result="rough", note=" | ".join(warnings + ([odd] if odd else [])) or "a place wasn't found exactly")
                 else:
                     db.refresh(r)
                     if r.approx_distance_km is not None and float(r.approx_distance_km) > 0:
@@ -193,17 +254,6 @@ def run(db, apply: bool = False, limit: int | None = None, max_credits: int = 10
         log(f"  {label} · {str(row['km']) + ' km · ' if row['km'] != '' else ''}{row['result']}"
             + (f" ({row['note']})" if row["note"] and row["result"] != "saved" else ""))
 
-    with open(out_path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["route_id"])
-        w.writeheader()
-        w.writerows(rows)
-    used = credits_used_today(db)
-    log("")
-    log("Done: " + ", ".join(f"{n} {k}" for k, n in counts.most_common()) if counts else "Done: nothing to do.")
-    log(f"Geoapify credits used by this script today: {used} (cap {max_credits}).")
-    log(f"Every route and what happened to it: {out_path}")
-    return {"counts": dict(counts), "rows": rows, "out": out_path, "credits": used}
-
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Fill in customer routes' road distance from the map.")
@@ -212,6 +262,13 @@ def main(argv=None) -> int:
     p.add_argument("--max-credits", type=int, default=1000, help="Geoapify credits this script may use today")
     p.add_argument("--out", default=None, help="where to write the CSV")
     a = p.parse_args(argv)
+    # Its lines have → and ·: print them even when the output goes to a file or a
+    # server log whose encoding can't (Windows, or a server with no UTF-8 locale).
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     from dotenv import load_dotenv
     load_dotenv(os.path.join(os.path.dirname(HERE), ".env"))
     import database

@@ -10,6 +10,7 @@ import { formatDate } from "@/lib/format-date";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 type TyreInventoryTableProps = {
   tyres: TyreInventoryItem[];
   fitments: TyreFitmentRecord[];
@@ -47,7 +48,7 @@ export function TyreInventoryTable({
 }: TyreInventoryTableProps) {
   const { user: authUser } = useAuth();
   const isAdmin = authUser?.softwareDesignation === "Admin";
-  const canViewTyreHistory = isAdmin || authUser?.softwareDesignation === "Maintenance";
+  const canViewTyreHistory = isAdmin || hasRole(authUser?.softwareDesignation, "Maintenance");
   if (tyres.length === 0) {
     return (
       <EmptyState size="compact" illustration="logistics" title="No tyres yet" description="Click &ldquo;Add Tyre&rdquo; to create one" />

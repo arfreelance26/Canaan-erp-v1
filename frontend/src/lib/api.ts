@@ -379,7 +379,7 @@ export type ComplianceLogEntry = {
   id: number;
   docType: ComplianceDocType | null;
   documentType: string;
-  /** null = document added / renewed / updated; "Corrected"; "Renewal undone". */
+  /** null = document added / renewed / updated; "Corrected"; "Renewal undone"; "Not Applicable"; "Applicable again". */
   action: string | null;
   note: string | null;
   actorName: string;
@@ -469,6 +469,18 @@ export const complianceRecordsApi = {
     const form = new FormData();
     form.append("reason", reason);
     return postComplianceForm(`/compliance-records/truck/${truckId}/${doc}/undo-renewal`, form);
+  },
+  /** Admin only — this truck doesn't need this document (a reason is required). */
+  markNotApplicable: (truckId: string, doc: ComplianceDocType, reason: string) => {
+    const form = new FormData();
+    form.append("reason", reason);
+    return postComplianceForm(`/compliance-records/truck/${truckId}/${doc}/not-applicable`, form);
+  },
+  /** Admin only — undo Not Applicable: the document is counted and reminded again. */
+  clearNotApplicable: async (truckId: string, doc: ComplianceDocType) => {
+    await req(`/compliance-records/truck/${truckId}/${doc}/not-applicable`, { method: "DELETE" });
+    cacheInvalidate("/trucks");
+    cacheInvalidate("/compliance-records");
   },
   /** A past or current document's file (token in the URL, like fileUrl). */
   fileUrl: (recordId: number) => {
@@ -562,6 +574,7 @@ function toTruck(b: B): Truck {
     leftViewFileName: b.left_view_file_name ?? null,
     rightViewFileName: b.right_view_file_name ?? null,
     version: typeof b.version === "number" ? b.version : undefined,
+    docsNotApplicable: b.docs_not_applicable ?? undefined,
     disposalType: b.disposal_type ?? null,
     soldDate: b.sold_date ?? null,
     soldOdometer: b.sold_odometer ?? null,
@@ -2174,7 +2187,12 @@ export const staffApi = {
 // Customers API
 // ---------------------------------------------------------------------------
 
-export type CustomerEditEventType = "Customer Created" | "Customer Edited" | "Customer Deleted" | "Customer Restored";
+export type CustomerEditEventType = "Customer Created" | "Customer Edited" | "Customer Deleted" | "Customer Restored"
+  | "Customer Permanently Deleted"
+  | "Pricing Added" | "Pricing Edited" | "Pricing Deleted"
+  | "Final Pricing Added" | "Final Pricing Edited" | "Final Pricing Deleted"
+  | "Route Added" | "Route Edited" | "Route Deleted"
+  | "Origin Added" | "Origin Deleted";
 
 // One row in the page-wide "Edit History" log on Our Customers — every
 // Create/Edit/Delete/Restore ever logged, across every customer. See
@@ -2187,6 +2205,8 @@ export type CustomerEditEventRow = {
   actorName: string;
   actorRole: string | null;
   createdAt: string;
+  /** What changed, " · "-separated: e.g. route · "Hire Amount ₹22,000 → ₹24,000" (· where, for final pricing). */
+  details: string | null;
 };
 
 /** One end of a route as the map service found it (backend geo_distance.py). */
@@ -2301,6 +2321,7 @@ export const customersApi = {
         actorName: String(r.actor_name ?? ""),
         actorRole: (r.actor_role as string | null) ?? null,
         createdAt: String(r.created_at ?? ""),
+        details: (r.details as string | null) ?? null,
       }))
     ),
 
@@ -2392,8 +2413,9 @@ export const customersApi = {
 
   listFinalPricing: (customerId: string) =>
     req<B[]>(`/customers/${customerId}/final-pricing`).then((d) => d.map(toFinalCustomerPricing)),
-  createFinalPricing: (customerId: string, data: { customerDestinationId: string; customerDestination: string; actualHireAmount: string | null; accountsHireAmount: string | null }) =>
-    req<B>(`/customers/${customerId}/final-pricing`, {
+  // source: where the change was made, for the Edit History ("Verify Trip TRP-2624"); default "Our Customers".
+  createFinalPricing: (customerId: string, data: { customerDestinationId: string; customerDestination: string; actualHireAmount: string | null; accountsHireAmount: string | null }, source?: string) =>
+    req<B>(`/customers/${customerId}/final-pricing${source ? `?source=${encodeURIComponent(source)}` : ""}`, {
       method: "POST",
       body: JSON.stringify({
         customer_destination_id: parseInt(data.customerDestinationId),
@@ -2402,8 +2424,8 @@ export const customersApi = {
         accounts_hire_amount: data.accountsHireAmount ? parseFloat(data.accountsHireAmount) : null,
       }),
     }).then(toFinalCustomerPricing),
-  updateFinalPricing: (customerId: string, pricingId: string, data: { actualHireAmount: string | null; accountsHireAmount: string | null; clientVersion?: number; customerDestinationId?: string }) =>
-    req<B>(`/customers/${customerId}/final-pricing/${pricingId}`, {
+  updateFinalPricing: (customerId: string, pricingId: string, data: { actualHireAmount: string | null; accountsHireAmount: string | null; clientVersion?: number; customerDestinationId?: string }, source?: string) =>
+    req<B>(`/customers/${customerId}/final-pricing/${pricingId}${source ? `?source=${encodeURIComponent(source)}` : ""}`, {
       method: "PUT",
       body: JSON.stringify({
         actual_hire_amount: data.actualHireAmount ? parseFloat(data.actualHireAmount) : null,
@@ -2790,7 +2812,9 @@ export const tripsApi = {
     bulkByTripId(dbIds, "/trips/bulk/invoices", (b) => b as Record<string, unknown>),
 
   // Workflow
-  verify: (dbId: string) => req<B>(`/trips/${dbId}/verify`, { method: "POST" }).then(toTrip),
+  /** inTripOk: the verifier ticked the trip's in-trip repairs; they're verified with the trip. */
+  verify: (dbId: string, inTripOk = false) =>
+    req<B>(`/trips/${dbId}/verify`, { method: "POST", body: JSON.stringify({ in_trip_ok: inTripOk }) }).then(toTrip),
   waiveInvoice: (dbId: string, reason: string) =>
     req<B>(`/trips/${dbId}/waive-invoice`, { method: "POST", body: JSON.stringify({ reason }) }).then(toTrip),
   flag: (dbId: string) => req<B>(`/trips/${dbId}/flag`, { method: "POST" }).then(toTrip),
@@ -3643,6 +3667,11 @@ export type InTripRepairStatus = {
   returnReason: string | null;
   /** In-trip repairs still waiting for their cost (Scheduled Records): it can't be marked complete yet. */
   scheduledCount: number;
+  /** Sent back earlier and sent again by Maintenance: what to re-check. */
+  resent: boolean;
+  lastReturnReason: string | null;
+  lastReturnedBy: string | null;
+  lastReturnedAt: string | null;
 };
 const IN_TRIP_STATES: InTripState[] = ["repairs", "complete", "verified", "returned", "none", "unchecked"];
 function toInTripStatus(b: B): InTripRepairStatus {
@@ -3658,9 +3687,18 @@ function toInTripStatus(b: B): InTripRepairStatus {
     decidedAt: b.decided_at ?? null,
     returnReason: b.return_reason ?? null,
     scheduledCount: Number(b.scheduled_count ?? 0),
+    resent: Boolean(b.resent),
+    lastReturnReason: b.last_return_reason ?? null,
+    lastReturnedBy: b.last_returned_by ?? null,
+    lastReturnedAt: b.last_returned_at ?? null,
   };
 }
-/** An in-trip repair set sent back to fix (Maintenance Approvals → Send Back). */
+/** A sent-back in-trip set Maintenance sent again: waiting in Trip Verification (Accounts / Admin bell). */
+export type ResentInTripSet = {
+  tripId: string; tripCode: string; vehicleId: string; sentBy: string | null; sentAt: string | null;
+  reason: string; returnedBy: string | null;
+};
+/** An in-trip repair set sent back to fix (Verify Trip → in-trip repairs ✗). */
 export type SentBackSet = {
   tripId: string; tripCode: string; truckDbId: string | null; truckId: string; registrationNumber: string;
   reason: string; decidedBy: string | null; decidedAt: string | null; repairCount: number;
@@ -3671,7 +3709,7 @@ export type InTripRepairSoFar = {
   date: string | null; repairType: string; maintenanceType: string; cost: number | null;
   enteredBy: string; createdAt: string | null; rejectReason: string | null;
 };
-/** Maintenance Approvals: a trip's in-trip repairs, marked complete, verified as one set. */
+/** A trip's in-trip repairs, marked complete, verified as one set in Verify Trip (listed on Maintenance Approvals). */
 export type InTripSet = InTripRepairStatus & {
   tripIdStr: string;
   origin: string;
@@ -3778,6 +3816,12 @@ export const maintenanceRequestsApi = {
       tripId: String(b.trip_id), tripCode: String(b.trip_code ?? ""), truckDbId: b.truck_db_id == null ? null : String(b.truck_db_id),
       truckId: String(b.truck_id ?? ""), registrationNumber: String(b.registration_number ?? ""), reason: String(b.reason ?? ""),
       decidedBy: b.decided_by ?? null, decidedAt: b.decided_at ?? null, repairCount: Number(b.repair_count ?? 0),
+    }))),
+  /** Sent-back sets Maintenance sent again, newest first (Accounts / Admin). */
+  resent: (): Promise<ResentInTripSet[]> =>
+    rawReq<B[]>("/maintenance-requests/in-trip-resent").then((d) => d.map((b) => ({
+      tripId: String(b.trip_id), tripCode: String(b.trip_code ?? ""), vehicleId: String(b.vehicle_id ?? ""),
+      sentBy: b.sent_by ?? null, sentAt: b.sent_at ?? null, reason: String(b.reason ?? ""), returnedBy: b.returned_by ?? null,
     }))),
   /** A trip's in-trip repairs so far, oldest first (the form's "Already recorded on this trip"). */
   tripRepairs: (tripId: string): Promise<InTripRepairSoFar[]> =>

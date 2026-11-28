@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from database import get_db
 import models, schemas
-from security import get_current_user, TokenUser
+from security import get_current_user, has_role, TokenUser
 
 router = APIRouter(prefix="/repair-types", tags=["Repair Types"])
 
@@ -29,7 +29,7 @@ def list_all_repair_type_edit_events(db: Session = Depends(get_db)):
 
 @router.post("", response_model=schemas.RepairTypeOut, status_code=201)
 def create_repair_type(payload: schemas.RepairTypeCreate, db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
-    if current_user.role not in _REPAIRS_ROLES:
+    if not has_role(current_user, _REPAIRS_ROLES):
         raise HTTPException(403, "Not authorized to manage Repair Types.")
     if db.query(models.RepairType).filter(models.RepairType.name == payload.name).first():
         raise HTTPException(400, f"Repair type '{payload.name}' already exists")
@@ -47,7 +47,7 @@ def create_repair_type(payload: schemas.RepairTypeCreate, db: Session = Depends(
 
 @router.put("/{repair_type_id}", response_model=schemas.RepairTypeOut)
 def update_repair_type(repair_type_id: int, payload: schemas.RepairTypeUpdate, db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
-    if current_user.role not in _REPAIRS_ROLES:
+    if not has_role(current_user, _REPAIRS_ROLES):
         raise HTTPException(403, "Not authorized to manage Repair Types.")
     record = db.query(models.RepairType).with_for_update().filter(models.RepairType.id == repair_type_id).first()
     if not record:
@@ -72,7 +72,7 @@ def update_repair_type(repair_type_id: int, payload: schemas.RepairTypeUpdate, d
 
 @router.delete("/{repair_type_id}", status_code=204)
 def delete_repair_type(repair_type_id: int, db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
-    if current_user.role not in _REPAIRS_ROLES:
+    if not has_role(current_user, _REPAIRS_ROLES):
         raise HTTPException(403, "Not authorized to manage Repair Types.")
     record = db.get(models.RepairType, repair_type_id)
     if not record:

@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import { useAuth } from "@/context/AuthContext";
 import { FleetManagerDashboard } from "@/components/dashboard/FleetManagerDashboard";
 import { TyreManagerDashboard } from "@/components/dashboard/TyreManagerDashboard";
+import { YardCoordinatorDashboard } from "@/components/dashboard/YardCoordinatorDashboard";
 import { FinanceManagerDashboard } from "@/components/dashboard/FinanceManagerDashboard";
 import { StaffDashboard } from "@/components/dashboard/StaffDashboard";
 import { TripSheetCoordinatorDashboard } from "@/components/dashboard/TripSheetCoordinatorDashboard";
@@ -37,7 +38,7 @@ import {
   downloadExcel,
   type AuditVerifiedTrip,
 } from "@/lib/api";
-import { getComplianceStatus } from "@/lib/compliance";
+import { getComplianceStatus, isNotApplicable } from "@/lib/compliance";
 import type { Truck as TruckType } from "@/types/truck";
 import type { Driver } from "@/types/driver";
 import type { Staff } from "@/types/staff";
@@ -62,6 +63,7 @@ import { PendingLeaveCard } from "@/components/dashboard/PendingLeaveCard";
 import { FleetConstellationCard } from "@/components/dashboard/FleetConstellationCard";
 import { TripTrendChart } from "@/components/dashboard/TripTrendChart";
 import { showError } from "@/lib/feedback";
+import { hasRole } from "@/lib/roles";
 
 function formatCurrency(value: number): string {
   return `₹${Math.round(value).toLocaleString("en-IN")}`;
@@ -119,10 +121,13 @@ export default function DashboardPage() {
 function RoleDashboard() {
   const { user } = useAuth();
 
+  if (user?.softwareDesignation === "Yard Coordinator") {
+    return <YardCoordinatorDashboard />;
+  }
   if (user?.softwareDesignation === "Commercial Manager" || user?.softwareDesignation === "Assistant Commercial Manager") {
     return <FleetManagerDashboard />;
   }
-  if (user?.softwareDesignation === "Maintenance") {
+  if (hasRole(user?.softwareDesignation, "Maintenance")) {
     return <TyreManagerDashboard />;
   }
   if (user?.softwareDesignation === "Accounts") {
@@ -131,7 +136,7 @@ function RoleDashboard() {
   if (user?.softwareDesignation === "Trip Sheet Register") {
     return <StaffDashboard />;
   }
-  if (user?.softwareDesignation === "Yard Supervisor") {
+  if (hasRole(user?.softwareDesignation, "Yard Supervisor")) {
     return <TripSheetCoordinatorDashboard />;
   }
   if (user?.softwareDesignation === "Auditor") {
@@ -161,7 +166,7 @@ function AdminDashboard() {
   const [recurringPayments, setRecurringPayments] = useState<RecurringPayment[]>([]);
   const [auditVerifiedTrips, setAuditVerifiedTrips] = useState<AuditVerifiedTrip[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [activeTab, setActiveTab] = useState<"overview" | "commercial" | "accounts" | "yard" | "tripsheet" | "maintenance">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "commercial" | "accounts" | "yard" | "tripsheet" | "maintenance" | "yardcoord" | "auditor">("overview");
   const [sheetDeliveredFilter, setSheetDeliveredFilter] = useState<"All" | "Awaiting Receipt" | "Received">("All");
   const [sheetDeliveredDate, setSheetDeliveredDate] = useState("");
   const [sheetReceivedFilter, setSheetReceivedFilter] = useState<"All" | "Pending Entry" | "Entered">("All");
@@ -223,7 +228,7 @@ function AdminDashboard() {
   useWebSocketEvent("leave_request_created", () => setRefreshKey(k => k + 1));
   useWebSocketEvent("leave_request_updated", () => setRefreshKey(k => k + 1));
   useWebSocketEvent("maintenance_updated", () => setRefreshKey(k => k + 1));
-  const { expiredItems: complianceExpired, expiringSoonItems: complianceExpiringSoon, notUploadedItems: complianceNotUploaded, noCostItems: complianceNoCost } = useComplianceAlerts(trucks);
+  const { expiredItems: complianceExpired, expiringSoonItems: complianceExpiringSoon, notUploadedItems: complianceNotUploaded, noCostItems: complianceNoCost, notApplicableItems: complianceNotApplicable } = useComplianceAlerts(trucks);
   useWebSocketEvent("finance_updated", () => setRefreshKey(k => k + 1));
   useWebSocketEvent("tyre_updated", () => setRefreshKey(k => k + 1));
   useWebSocketEvent("attendance_updated", () => setRefreshKey(k => k + 1));
@@ -300,6 +305,7 @@ function AdminDashboard() {
     for (const truck of trucks) {
       for (const doc of COMPLIANCE_DOCS) {
         const val = truck[doc.field] as string | undefined;
+        if (isNotApplicable(truck, String(doc.field))) continue;   // Admin: the truck doesn't need it
         counts[getComplianceStatus(val ?? "")] += 1;
       }
     }
@@ -429,6 +435,8 @@ function AdminDashboard() {
     { key: "yard"         as const, label: "Yard Supervisor", icon: CheckCircle2 },
     { key: "tripsheet"    as const, label: "Trip Sheet Reg.", icon: Inbox },
     { key: "maintenance"  as const, label: "Maintenance",     icon: Wrench },
+    { key: "yardcoord"    as const, label: "Yard Coordinator", icon: Truck },
+    { key: "auditor"      as const, label: "Auditor",         icon: ShieldCheck },
   ];
 
   const tabBar = (
@@ -508,6 +516,8 @@ function AdminDashboard() {
       {activeTab === "yard" && <TripSheetCoordinatorDashboard />}
       {activeTab === "tripsheet" && <StaffDashboard />}
       {activeTab === "maintenance" && <TyreManagerDashboard />}
+      {activeTab === "yardcoord" && <YardCoordinatorDashboard />}
+      {activeTab === "auditor" && <AuditorDashboard />}
 
       {activeTab === "overview" && <>
       {/* ── Hero ────────────────────────────────────────────────────────── */}
@@ -579,6 +589,7 @@ function AdminDashboard() {
         expiringSoon={complianceExpiringSoon}
         notUploaded={complianceNotUploaded}
         noCost={complianceNoCost}
+          notApplicable={complianceNotApplicable}
         href="/resources/fleet"
         actionLabel="View Fleet"
       />

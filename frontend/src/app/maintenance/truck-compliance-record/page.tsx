@@ -6,7 +6,7 @@ import { RiSearchLine as Search, RiShieldCheckLine as ShieldCheck, RiShieldFlash
 import { useAuth } from "@/context/AuthContext";
 import { trucksApi } from "@/lib/api";
 import type { Truck } from "@/types/truck";
-import { getComplianceStatus, isMissingCost, NO_COST_TAG, type ComplianceField, type ComplianceStatus } from "@/lib/compliance";
+import { getComplianceStatus, isMissingCost, isNotApplicable, NO_COST_TAG, NOT_APPLICABLE_TAG, type ComplianceField, type ComplianceStatus } from "@/lib/compliance";
 import { useAutoRefresh } from "@/hooks/useAutoRefresh";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
@@ -17,6 +17,7 @@ import { formatDate } from "@/lib/format-date";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
+import { hasRole } from "@/lib/roles";
 const ALLOWED_ROLES = ["Auditor", "Admin"];
 
 const n = (v: string | number | undefined | null) => {
@@ -52,10 +53,19 @@ const STATUS_BADGE: Record<ComplianceStatus, string> = {
   "Expiring Soon": "bg-warning-surface-strong text-warning-text",
   Expired: "bg-danger-surface-strong text-danger-text",
   "Not Uploaded": "bg-fill-2 text-text-secondary",
+  "Not Applicable": NOT_APPLICABLE_TAG,
 };
 // Worst first: a real expiry outranks a document that was never entered.
-const STATUS_RANK: Record<ComplianceStatus, number> = { Expired: 3, "Expiring Soon": 2, "Not Uploaded": 1, Valid: 0 };
-const STATUS_ICON: Record<ComplianceStatus, typeof ShieldCheck> = { Valid: ShieldCheck, "Expiring Soon": ShieldAlert, Expired: ShieldX, "Not Uploaded": FileUpload };
+// Not Applicable (Admin: the truck doesn't need it) is never worse than Valid.
+const STATUS_RANK: Record<ComplianceStatus, number> = { Expired: 3, "Expiring Soon": 2, "Not Uploaded": 1, Valid: 0, "Not Applicable": -1 };
+const STATUS_ICON: Record<ComplianceStatus, typeof ShieldCheck> = {
+  Valid: ShieldCheck, "Expiring Soon": ShieldAlert, Expired: ShieldX, "Not Uploaded": FileUpload, "Not Applicable": ShieldCheck,
+};
+
+/** A document's status on this truck, Not Applicable included. */
+function statusOf(truck: Truck, spec: DocSpec): ComplianceStatus {
+  return getComplianceStatus(spec.date(truck), spec.field, isNotApplicable(truck, spec.field));
+}
 
 function DetailChip({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
@@ -83,10 +93,10 @@ function StatCard({ icon: Icon, label, value, accent }: { icon: typeof TruckIcon
 export default function TruckComplianceRecordPage() {
   const { user } = useAuth();
   const router = useRouter();
-  const isAllowed = !user || ALLOWED_ROLES.includes(user.softwareDesignation);
+  const isAllowed = !user || hasRole(user.softwareDesignation, ALLOWED_ROLES);
 
   useEffect(() => {
-    if (user && !ALLOWED_ROLES.includes(user.softwareDesignation)) {
+    if (user && !hasRole(user.softwareDesignation, ALLOWED_ROLES)) {
       router.replace("/");
     }
   }, [user, router]);
@@ -131,9 +141,9 @@ export default function TruckComplianceRecordPage() {
 
   // Overall fleet summary — every document on every truck counted once.
   const summary = useMemo(() => {
-    const counts: Record<ComplianceStatus, number> = { Valid: 0, "Expiring Soon": 0, Expired: 0, "Not Uploaded": 0 };
+    const counts: Record<ComplianceStatus, number> = { Valid: 0, "Expiring Soon": 0, Expired: 0, "Not Uploaded": 0, "Not Applicable": 0 };
     for (const truck of trucks) {
-      for (const spec of DOC_SPECS) counts[getComplianceStatus(spec.date(truck), spec.field)] += 1;
+      for (const spec of DOC_SPECS) counts[statusOf(truck, spec)] += 1;
     }
     return counts;
   }, [trucks]);
@@ -204,7 +214,7 @@ export default function TruckComplianceRecordPage() {
         <div className="flex flex-col gap-3">
           {visibleTrucks.map((truck) => {
             const isOpen = expanded.has(truck.id);
-            const docStatuses = DOC_SPECS.map((spec) => ({ spec, status: getComplianceStatus(spec.date(truck), spec.field) }));
+            const docStatuses = DOC_SPECS.map((spec) => ({ spec, status: statusOf(truck, spec) }));
             const worst = docStatuses.reduce<ComplianceStatus>(
               (acc, d) => (STATUS_RANK[d.status] > STATUS_RANK[acc] ? d.status : acc),
               "Valid"
@@ -212,7 +222,7 @@ export default function TruckComplianceRecordPage() {
             const expiredCount = docStatuses.filter((d) => d.status === "Expired").length;
             const expiringCount = docStatuses.filter((d) => d.status === "Expiring Soon").length;
             const missingCount = docStatuses.filter((d) => d.status === "Not Uploaded").length;
-            const noCostCount = DOC_SPECS.filter((spec) => isMissingCost(spec.date(truck), spec.cost(truck))).length;
+            const noCostCount = DOC_SPECS.filter((spec) => isMissingCost(spec.date(truck), spec.cost(truck), isNotApplicable(truck, spec.field))).length;
             const WorstIcon = STATUS_ICON[worst];
 
             return (
@@ -284,7 +294,7 @@ export default function TruckComplianceRecordPage() {
                               <td className="px-3 py-2.5 font-mono text-xs text-text-secondary">{spec.number ? spec.number(truck) || "—" : "—"}</td>
                               <td className="px-3 py-2.5 text-text-secondary">{date ? formatDate(date) : "—"}</td>
                               <td className="px-3 py-2.5 text-right tabular-nums text-text-secondary">
-                                {isMissingCost(date, spec.cost(truck)) ? (
+                                {isMissingCost(date, spec.cost(truck), status === "Not Applicable") ? (
                                   <span className={`inline-flex rounded-full px-2 py-0.5 text-caption-2-semibold ${NO_COST_TAG}`}>No Cost</span>
                                 ) : fmtCur(spec.cost(truck))}
                               </td>

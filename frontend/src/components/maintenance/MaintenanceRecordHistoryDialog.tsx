@@ -23,6 +23,7 @@ import { showSuccess, showError, confirm } from "@/lib/feedback";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 type MaintenanceRecordHistoryDialogProps = {
   open: boolean;
   onClose: () => void;
@@ -175,7 +176,7 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
   // An in-trip repair of a sent-back set: Maintenance edits it straight away, no Edit Request
   // (the set is verified again once marked complete; the server checks this too).
   const canFix = (r: MaintenanceRecord) =>
-    !isAdmin && user?.softwareDesignation === "Maintenance" && !!r.inTrip && !!r.tripIdStr && sentBackTrips.includes(r.tripIdStr);
+    !isAdmin && hasRole(user?.softwareDesignation, "Maintenance") && !!r.inTrip && !!r.tripIdStr && sentBackTrips.includes(r.tripIdStr);
 
   // Same date range + View (Excel/PDF) as every other page — the range filters
   // the table below and the export identically.

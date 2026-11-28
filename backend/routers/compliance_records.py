@@ -352,6 +352,13 @@ async def renew_document(
     setattr(truck, spec["blob"], data)
     if spec["number"]:
         setattr(truck, spec["number"], number)
+    # The truck has this document now: it's no longer Not Applicable.
+    if truck.doc_not_applicable(doc_type):
+        _set_not_applicable(truck, doc_type, None)
+        db.add(models.ComplianceUpdateHistory(
+            truck_id=truck.id, document_type=spec["history"], updated_at=now, updated_by_name=actor,
+            action="Applicable again", note="Renewed, so it's no longer Not Applicable",
+        ))
     if spec["issue"]:
         # Profitability amortises RC / FC from this issue date — never leave it
         # blank: without a Valid From the new document counts from today.
@@ -444,6 +451,79 @@ async def correct_document(
     db.add(models.ComplianceUpdateHistory(
         truck_id=truck.id, document_type=spec["history"], updated_at=rec.corrected_at,
         updated_by_name=actor, action="Corrected", note=entry,
+    ))
+    db.commit()
+    emit("truck_updated", {"id": truck.id})
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Not Applicable  (Admin only) — a document this truck doesn't need
+# ---------------------------------------------------------------------------
+
+def _set_not_applicable(truck: models.Truck, doc_type: str, value: Optional[dict]) -> None:
+    """Set (value) or clear (None) one document's mark. A new dict each time so
+    the JSON column is saved."""
+    marks = dict(truck.docs_not_applicable or {})
+    if value is None:
+        marks.pop(doc_type, None)
+    else:
+        marks[doc_type] = value
+    truck.docs_not_applicable = marks or None
+
+
+@router.post("/truck/{truck_id}/{doc_type}/not-applicable")
+def mark_not_applicable(
+    truck_id: int,
+    doc_type: str,
+    reason: str = Form(...),
+    db: Session = Depends(get_db),
+    current_user: TokenUser = Depends(require_roles()),  # Admin only
+):
+    """This truck doesn't need this document (e.g. no National Permit): it's
+    left out of every expired / not uploaded / no cost count and reminder.
+    A reason is required. Renewing the document later clears it."""
+    spec = _doc(doc_type)
+    reason = (reason or "").strip()
+    if len(reason) < 3:
+        raise HTTPException(400, "Please give a reason (a few words) why this truck doesn't need it.")
+    if len(reason) > 300:
+        raise HTTPException(400, "Please keep the reason under 300 characters.")
+    truck = _locked_truck(db, truck_id)
+    if truck.doc_not_applicable(doc_type):
+        raise HTTPException(409, f"{spec['label']} is already marked Not Applicable for this truck.")
+    now = datetime.now(timezone.utc)
+    actor = current_user.name or "Unknown"
+    _set_not_applicable(truck, doc_type, {"reason": reason, "by": actor, "at": now.isoformat()})
+    truck.version = (truck.version or 1) + 1
+    db.add(models.ComplianceUpdateHistory(
+        truck_id=truck.id, document_type=spec["history"], updated_at=now, updated_by_name=actor,
+        action="Not Applicable", note=reason,
+    ))
+    db.commit()
+    emit("truck_updated", {"id": truck.id})
+    return {"ok": True}
+
+
+@router.delete("/truck/{truck_id}/{doc_type}/not-applicable")
+def clear_not_applicable(
+    truck_id: int,
+    doc_type: str,
+    db: Session = Depends(get_db),
+    current_user: TokenUser = Depends(require_roles()),  # Admin only
+):
+    """Undo: the truck needs this document again — it's counted and reminded again."""
+    spec = _doc(doc_type)
+    truck = _locked_truck(db, truck_id)
+    old = (truck.docs_not_applicable or {}).get(doc_type)
+    if not old:
+        raise HTTPException(409, f"{spec['label']} isn't marked Not Applicable for this truck.")
+    _set_not_applicable(truck, doc_type, None)
+    truck.version = (truck.version or 1) + 1
+    db.add(models.ComplianceUpdateHistory(
+        truck_id=truck.id, document_type=spec["history"], updated_at=datetime.now(timezone.utc),
+        updated_by_name=current_user.name or "Unknown", action="Applicable again",
+        note=f"Was Not Applicable: {old.get('reason') or '—'}",
     ))
     db.commit()
     emit("truck_updated", {"id": truck.id})

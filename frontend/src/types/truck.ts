@@ -1,3 +1,5 @@
+export type NotApplicableMark = { reason: string; by: string; at: string };
+
 export type Truck = {
   id: string;
   truckId: string;
@@ -44,6 +46,9 @@ export type Truck = {
   leftViewFileName: string | null;
   rightViewFileName: string | null;
   version?: number;
+  /** Documents Admin marked Not Applicable (this truck doesn't need them), by
+   *  document key ("national_permit"): who, when and why. */
+  docsNotApplicable?: Record<string, NotApplicableMark>;
   /** How the truck left the fleet — only on Sold Trucks rows. */
   disposalType?: "Sold" | "Deleted" | null;
   soldDate?: string | null;

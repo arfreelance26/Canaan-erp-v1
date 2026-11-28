@@ -23,6 +23,7 @@ import { formatDateTime, inDateRange } from "@/lib/format-date";
 import { EmptyState } from "@/components/ui/EmptyState";
 import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const FuelLogFormDialog = dynamic(() => import("@/components/fleet/FuelLogFormDialog").then((m) => m.FuelLogFormDialog));
@@ -42,7 +43,7 @@ const EDIT_EVENT_COLOR: Record<FuelLogEditEventRow["event"], string> = {
 export default function FuelHistoryPage() {
   const { user: authUser } = useAuth();
   // Edit History is open to Admin and Maintenance (the team that enters fuel logs).
-  const canViewEditHistory = authUser?.softwareDesignation === "Admin" || authUser?.softwareDesignation === "Maintenance";
+  const canViewEditHistory = authUser?.softwareDesignation === "Admin" || hasRole(authUser?.softwareDesignation, "Maintenance");
   const [trucks, setTrucks] = useState<Truck[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");

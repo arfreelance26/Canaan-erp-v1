@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 const EDIT_EVENT_ICON: Record<PaymentRequestEditEventRow["event"], typeof Check> = {
   "Approved for Payment": Check,
   "Rejected by Accounts": X,
@@ -112,10 +113,10 @@ export default function PaymentRequestsPage() {
   const [exportFrom, setExportFrom] = useState("");
   const [exportTo, setExportTo] = useState("");
   const router = useRouter();
-  const isAllowed = !user || ALLOWED_ROLES.includes(user.softwareDesignation);
+  const isAllowed = !user || hasRole(user.softwareDesignation, ALLOWED_ROLES);
 
   useEffect(() => {
-    if (user && !ALLOWED_ROLES.includes(user.softwareDesignation)) {
+    if (user && !hasRole(user.softwareDesignation, ALLOWED_ROLES)) {
       router.replace("/");
     }
   }, [user, router]);

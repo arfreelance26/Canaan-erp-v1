@@ -5,6 +5,7 @@ import { notificationsApi, remindersApi, type Reminder } from "@/lib/api";
 import { subscribeRealtime } from "@/lib/realtime";
 import { useAuth } from "./AuthContext";
 import { showToast } from "@/lib/feedback";
+import { hasRole } from "@/lib/roles";
 
 export type SheetAlertNotif = {
   serverId?: number;          // present when persisted in the DB
@@ -64,7 +65,7 @@ export const MAINTENANCE_ALERT_TYPES = ["maintenance_due", "maintenance_due_soon
 
 /** Where clicking a maintenance alert goes — Commercial Managers can't open Truck Maintenance. */
 export function maintenanceAlertHref(role: string | undefined, registration: string): string {
-  return role === "Admin" || role === "Maintenance"
+  return hasRole(role, ["Admin", "Maintenance"])
     ? `/maintenance/trucks?search=${encodeURIComponent(registration)}`
     : "/resources/fleet";
 }
@@ -116,7 +117,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     user?.softwareDesignation === "Commercial Manager" ||
     user?.softwareDesignation === "Assistant Commercial Manager" ||
     user?.softwareDesignation === "Accounts" ||
-    user?.softwareDesignation === "Maintenance";
+    hasRole(user?.softwareDesignation, "Maintenance");
 
   // The provider is mounted once in the root layout and stays mounted across
   // a logout→login cycle (logout is a client-side route replace, not a page

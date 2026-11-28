@@ -154,3 +154,22 @@ def test_routes_trips_use_come_first(api, world, script, monkeypatch, tmp_path):
         assert [r["route_id"] for r in res["rows"]] == [busy.id, idle.id] and res["rows"][0]["trips"] == 1
     finally:
         db.close()
+
+
+def test_a_destination_typed_as_a_whole_route_is_measured_to_its_end():
+    import fill_route_distances as f
+    assert f.to_part("CHENNAI TO METTUR") == "METTUR"
+    assert f.to_part("Chennai to Salem") == "Salem"
+    for name in ("TUTICORIN", "TOTO", "STATION ROAD", ""):
+        assert f.to_part(name) == name
+
+
+def test_a_sure_answer_that_doesnt_fit_the_trips_is_not_saved():
+    """Found on a copy of the real data: Geoapify was sure of 4 km for
+    "CHENNAI TO METTUR" (trips ran ~790 km) and of 567 km for RAJAPALAIYAM
+    (a namesake town; trips ran ~284 km there and back)."""
+    import fill_route_distances as f
+    assert f.misfit(4, 791) and f.misfit(567, 284)
+    assert f.misfit(350, 791) is None       # one way of a round trip
+    assert f.misfit(21, 64) is None         # a local run with extra moves
+    assert f.misfit(500, None) is None      # no trips to compare with

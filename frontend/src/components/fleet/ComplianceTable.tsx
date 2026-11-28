@@ -3,7 +3,7 @@
 import { useState, useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
-import { getComplianceStatus, isMissingCost, NO_COST_TAG, type ComplianceField } from "@/lib/compliance";
+import { getComplianceStatus, isMissingCost, notApplicableMark, NO_COST_TAG, NOT_APPLICABLE_TAG, type ComplianceField } from "@/lib/compliance";
 import { formatDate } from "@/lib/format-date";
 import { trucksApi, complianceRecordsApi } from "@/lib/api";
 
@@ -103,7 +103,17 @@ const TABLE_STATUS: Record<string, string> = {
 // Inline table cell
 // ---------------------------------------------------------------------------
 
-function ComplianceCell({ date, cost, field = "default" }: { date: string; cost: string | number; field?: ComplianceField }) {
+function ComplianceCell({ date, cost, field = "default", truck }: { date: string; cost: string | number; field?: ComplianceField; truck?: Truck }) {
+  // Admin marked it Not Applicable: the truck doesn't need it.
+  const mark = notApplicableMark(truck, field);
+  if (mark) {
+    return (
+      <span title={`Not needed: ${mark.reason} (${mark.by})`}
+        className={cn("inline-flex w-fit rounded-full px-2 py-0.5 text-caption-1-medium whitespace-nowrap", NOT_APPLICABLE_TAG)}>
+        Not Applicable
+      </span>
+    );
+  }
   const status = getComplianceStatus(date, field);
   return (
     <div className="flex flex-col gap-1">
@@ -630,13 +640,13 @@ export function ComplianceTable({ trucks, onChanged, highlight }: ComplianceTabl
               <tr key={truck.truckId} className="hover:bg-fill-2">
                 <td className="whitespace-nowrap px-4 py-3 font-medium text-text-primary">{truck.truckId}</td>
                 <td className="whitespace-nowrap px-4 py-3 text-text-secondary">{truck.registrationNumber}</td>
-                <td className={`px-4 py-3 ${hl === DOC_COLUMN.rc ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.rcValidityDate}           cost={truck.rcExpenses}                   field="rc"             /></td>
-                <td className={`px-4 py-3 ${hl === DOC_COLUMN.fc ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.fcExpiryDate}             cost={truck.fcExpenses}                   field="fc"             /></td>
-                <td className={`px-4 py-3 ${hl === DOC_COLUMN.roadTax ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.roadTaxDate}              cost={truck.roadTaxExpenses}              field="roadTax"        /></td>
-                <td className={`px-4 py-3 ${hl === DOC_COLUMN.nationalPermit ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.nationalPermitDate}       cost={truck.nationalPermitExpenses}       field="nationalPermit" /></td>
-                <td className={`px-4 py-3 ${hl === DOC_COLUMN.localPermit ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.localPermitDate}          cost={truck.localPermitExpenses}          field="localPermit"    /></td>
-                <td className={`px-4 py-3 ${hl === DOC_COLUMN.pollution ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.pollutionCertificateDate} cost={truck.pollutionCertificateExpenses} field="pollution"      /></td>
-                <td className={`px-4 py-3 ${hl === DOC_COLUMN.insurance ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.insuranceExpiryDate}      cost={truck.insuranceExpenses}            field="insurance"      /></td>
+                <td className={`px-4 py-3 ${hl === DOC_COLUMN.rc ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.rcValidityDate}           cost={truck.rcExpenses}                   field="rc" truck={truck}             /></td>
+                <td className={`px-4 py-3 ${hl === DOC_COLUMN.fc ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.fcExpiryDate}             cost={truck.fcExpenses}                   field="fc" truck={truck}             /></td>
+                <td className={`px-4 py-3 ${hl === DOC_COLUMN.roadTax ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.roadTaxDate}              cost={truck.roadTaxExpenses}              field="roadTax" truck={truck}        /></td>
+                <td className={`px-4 py-3 ${hl === DOC_COLUMN.nationalPermit ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.nationalPermitDate}       cost={truck.nationalPermitExpenses}       field="nationalPermit" truck={truck} /></td>
+                <td className={`px-4 py-3 ${hl === DOC_COLUMN.localPermit ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.localPermitDate}          cost={truck.localPermitExpenses}          field="localPermit" truck={truck}    /></td>
+                <td className={`px-4 py-3 ${hl === DOC_COLUMN.pollution ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.pollutionCertificateDate} cost={truck.pollutionCertificateExpenses} field="pollution" truck={truck}      /></td>
+                <td className={`px-4 py-3 ${hl === DOC_COLUMN.insurance ? HIGHLIGHT : ""}`}><ComplianceCell date={truck.insuranceExpiryDate}      cost={truck.insuranceExpenses}            field="insurance" truck={truck}      /></td>
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-2">
                     <button

@@ -6,11 +6,12 @@ import { RiArrowRightLine as ArrowRight, RiFileTextLine as FileText, RiLockLine 
 import { useAuth } from "@/context/AuthContext";
 import { fileUrl } from "@/lib/api";
 import { COMPLIANCE_DOCS, COMPLIANCE_MANAGER_ROLES, formatRupees } from "@/lib/compliance-docs";
-import { getComplianceStatus } from "@/lib/compliance";
+import { getComplianceStatus, isNotApplicable } from "@/lib/compliance";
 import { formatDate } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 import type { Truck } from "@/types/truck";
 import dynamic from "next/dynamic";
+import { hasRole } from "@/lib/roles";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
@@ -20,13 +21,14 @@ const STATUS_TEXT = {
   "Expiring Soon": "text-warning-text",
   Expired: "text-danger-text",
   "Not Uploaded": "text-text-tertiary",
+  "Not Applicable": "text-text-tertiary",
 } as const;
 
 /** Edit Truck → the truck's documents, view-only. Renewing / correcting
  *  happens on Compliance & Renewals so every change keeps its history. */
 export function ComplianceDocsReadOnly({ truck }: { truck: Truck }) {
   const { user } = useAuth();
-  const canManage = COMPLIANCE_MANAGER_ROLES.includes(user?.softwareDesignation ?? "");
+  const canManage = hasRole(user?.softwareDesignation, COMPLIANCE_MANAGER_ROLES);
   const [viewing, setViewing] = useState<{ url: string; title: string } | null>(null);
 
   return (
@@ -55,7 +57,7 @@ export function ComplianceDocsReadOnly({ truck }: { truck: Truck }) {
           const cost = parseFloat(truck[d.expensesKey] as string);
           const number = d.numberKey ? (truck[d.numberKey] as string) : "";
           const hasFile = !!truck[d.fileNameKey];
-          const status = date ? getComplianceStatus(date, d.statusField) : null;
+          const status = isNotApplicable(truck, d.key) ? "Not Applicable" : date ? getComplianceStatus(date, d.statusField) : null;
           return (
             <div key={d.key} className="flex flex-col gap-1 rounded-lg border border-separator-border bg-fill-1 px-3 py-2.5">
               <div className="flex items-center justify-between gap-2">

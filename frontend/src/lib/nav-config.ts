@@ -1,4 +1,5 @@
 import { RiTimerLine as Timer, RiFolderOpenLine as FolderOpen, RiCake3Line as PartyPopper, RiDashboardLine as LayoutDashboard, RiClipboardLine as ClipboardCheck, RiFileList3Line as ClipboardList, RiCalendarCheckLine as CalendarCheck, RiRouteLine as Route, RiSendPlaneLine as Send, RiGroupLine as Users, RiProfileLine as IdCard, RiToolsLine as Wrench, RiTruckLine as Truck, RiBuilding2Line as Building2, RiBuilding4Line as Facility, RiShakeHandsLine as Handshake, RiRecordCircleLine as CircleDot, RiStackLine as Boxes, RiShieldCheckLine as ShieldCheck, RiBankLine as Landmark, RiWallet3Line as Wallet, RiMoneyRupeeCircleLine as Banknote, RiGasStationLine as Fuel, RiGitBranchLine as GitBranch, RiArrowRightUpLine as TrendingUp, RiPriceTag3Line as Tag, RiHistoryLine as History, RiBarChartBoxLine as BarChart3, RiFileShieldLine as FileCheck, RiShieldFlashLine as ShieldAlert, RiShieldCrossLine as ShieldX, RiBarChart2Line as BarChart2, RiReceiptLine as Receipt, RiUserFollowLine as UserCheck, RiCalendarCloseLine as CalendarOff, RiCalculatorLine as Calculator, RiDropLine as Droplets, RiLockLine as Lock, RiCoinsLine as Coins, RiDashboard3Line as Gauge, RiPieChartLine as PieChart, RiMap2Line as Map, RiNavigationLine as Navigation, RiMoneyDollarCircleLine as DollarSign, RiLineChartLine as LineChart, RiMessage3Line as MessageSquare, RiMoneyRupeeCircleLine as IndianRupee, RiDeleteBinLine as Trash2, RiRefreshLine as RefreshCw, RiArchiveLine as Archive, RiPulseLine as Activity, RiFlagLine as Flag, RiVerifiedBadgeLine as BadgeCheck, RiHourglassLine as Hourglass, RiComputerLine as Monitor, RiNotification3Line as Bell, RiFileChart2Line as FileChart, RiFolderChartLine as FolderChart, type RemixiconComponentType as LucideIcon } from "@remixicon/react";
+import { ROLE_INCLUDES } from "@/lib/roles";
 
 export type NavItem = {
   label: string;
@@ -317,6 +318,12 @@ export const ROLE_HREFS: Record<string, string[] | "all"> = {
     "/personal/notifications",
   ],
 };
+
+// Yard Coordinator = Yard Supervisor + Maintenance (lib/roles.ts): both roles' pages.
+for (const [role, inner] of Object.entries(ROLE_INCLUDES)) {
+  const hrefs = inner.flatMap((r) => { const h = ROLE_HREFS[r]; return Array.isArray(h) ? h : []; });
+  ROLE_HREFS[role] = [...new Set(hrefs)];
+}
 
 export function getFilteredSections(role: string): NavSection[] {
   const allowed = ROLE_HREFS[role] ?? ["/"];

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo } from "react";
-import { getComplianceStatus, isMissingCost, type ComplianceField } from "@/lib/compliance";
+import { getComplianceStatus, isMissingCost, isNotApplicable, type ComplianceField } from "@/lib/compliance";
 import type { Truck } from "@/types/truck";
 import { useNotifications } from "@/context/NotificationContext";
 
@@ -48,7 +48,7 @@ export function useComplianceAlerts(trucks: Truck[]) {
     for (const truck of trucks) {
       for (const { field, label, dateKey } of COMPLIANCE_CHECKS) {
         const date = truck[dateKey] as string | undefined;
-        if (!date) continue;
+        if (!date || isNotApplicable(truck, field)) continue;   // Admin: this truck doesn't need it
         const status = getComplianceStatus(date, field);
         const id = truck.registrationNumber || truck.truckId;
         if (status === "Expired") {
@@ -63,18 +63,21 @@ export function useComplianceAlerts(trucks: Truck[]) {
   }, [trucks]);
 
   // Gaps to fill, shown in the banner but never counted as alerts (the bell).
-  const { notUploadedItems, noCostItems } = useMemo(() => {
+  // Documents Admin marked Not Applicable are listed on their own, never as a gap.
+  const { notUploadedItems, noCostItems, notApplicableItems } = useMemo(() => {
     const notUploaded: { truckId: string; label: string }[] = [];
     const noCost: { truckId: string; label: string }[] = [];
+    const notApplicable: { truckId: string; label: string }[] = [];
     for (const truck of trucks) {
       const id = truck.registrationNumber || truck.truckId;
       for (const { label, dateKey, costKey } of DOCUMENTS) {
         const date = truck[dateKey] as string | undefined;
-        if (!date) notUploaded.push({ truckId: id, label });
+        if (isNotApplicable(truck, String(dateKey))) notApplicable.push({ truckId: id, label });
+        else if (!date) notUploaded.push({ truckId: id, label });
         else if (isMissingCost(date, truck[costKey] as string | number | undefined)) noCost.push({ truckId: id, label });
       }
     }
-    return { notUploadedItems: notUploaded, noCostItems: noCost };
+    return { notUploadedItems: notUploaded, noCostItems: noCost, notApplicableItems: notApplicable };
   }, [trucks]);
 
   useEffect(() => {
@@ -88,5 +91,6 @@ export function useComplianceAlerts(trucks: Truck[]) {
     expiringSoonItems,
     notUploadedItems,
     noCostItems,
+    notApplicableItems,
   };
 }

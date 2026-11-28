@@ -277,10 +277,27 @@ export default function TripVerificationPage() {
     } catch (err: unknown) { showError(err instanceof Error ? err.message : "Failed to save trip sheet."); }
   }
 
-  async function handleConfirmVerification() {
+  // Verify Trip → Driver Batta marked wrong → corrected amount saved on the trip sheet
+  // (the server works out the sheet's totals again).
+  async function handleSaveDriverBatta(amount: string): Promise<boolean> {
+    if (!verifyTrip) return false;
+    const sheet = sheets.get(verifyTrip.id);
+    if (!sheet) return false;
+    try {
+      const saved = await tripsApi.upsertSheet(verifyTrip.id, { ...sheet, driverPay: amount });
+      setSheets((prev) => new Map([...prev, [verifyTrip.id, saved]]));
+      showSuccess(`Driver Batta for ${verifyTrip.tripId} updated to ₹${Number(amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}.`);
+      return true;
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Failed to update the Driver Batta.");
+      return false;
+    }
+  }
+
+  async function handleConfirmVerification(inTripOk = false) {
     if (!verifyTrip) return;
     try {
-      const updated = await tripsApi.verify(verifyTrip.id);
+      const updated = await tripsApi.verify(verifyTrip.id, inTripOk);
       setVerifiedIds((prev) => new Set([...prev, verifyTrip.id]));
       setRejectedIds((prev) => { const s = new Set(prev); s.delete(verifyTrip.id); return s; });
       // SHIFTING trips and "To Be Paid" trips are auto-waived by the backend on
@@ -1072,6 +1089,7 @@ export default function TripVerificationPage() {
         onEditBookingSheet={() => verifyTrip && openBookingSheet(verifyTrip, false)}
         onConfirm={handleConfirmVerification}
         onReject={handleRejectVerification}
+        onSaveDriverBatta={handleSaveDriverBatta}
       />
 
       <BookingSheetDialog

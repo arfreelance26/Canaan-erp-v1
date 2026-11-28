@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { RiShieldCheckLine as ShieldCheck, RiArrowRightUpLine as OpenIcon } from "@remixicon/react";
 import type { Truck } from "@/types/truck";
-import { getComplianceStatus, isMissingCost, NO_COST_TAG, type ComplianceField } from "@/lib/compliance";
+import { getComplianceStatus, isMissingCost, notApplicableMark, NO_COST_TAG, NOT_APPLICABLE_TAG, type ComplianceField } from "@/lib/compliance";
 import { formatDate } from "@/lib/format-date";
 import { PillSearch } from "@/components/ui/PillSearch";
 import { useAuth } from "@/context/AuthContext";
@@ -14,9 +14,10 @@ import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
 
-type Status = "valid" | "soon" | "expired" | "missing";
+/** na: Admin marked it Not Applicable (the truck doesn't need it) — never a problem. */
+type Status = "valid" | "soon" | "expired" | "missing" | "na";
 /** The header pills are the filter: click one to show only those trucks. */
-type Filter = "all" | "valid" | "soon" | "expired" | "missing" | "nocost";
+type Filter = "all" | "valid" | "soon" | "expired" | "missing" | "nocost" | "na";
 
 // All seven documents, the same set (and warning windows, lib/compliance) as
 // Compliance & Renewals and the alert banner above this card — so every count agrees.
@@ -35,6 +36,7 @@ const CHIP: Record<Status, { label: string; cls: string }> = {
   soon: { label: "Expiring", cls: "bg-warning-surface text-warning-text" },
   expired: { label: "Expired", cls: "bg-danger-surface text-danger-text" },
   missing: { label: "Not Uploaded", cls: "bg-fill-2 text-text-secondary" },
+  na: { label: "Not Applicable", cls: NOT_APPLICABLE_TAG },
 };
 
 const PILLS: { key: Exclude<Filter, "all">; word: string; on: string; off: string; dot: string }[] = [
@@ -43,12 +45,13 @@ const PILLS: { key: Exclude<Filter, "all">; word: string; on: string; off: strin
   { key: "expired", word: "expired", on: "bg-danger-solid text-on-solid", off: "bg-danger-surface text-danger-text", dot: "bg-danger-solid" },
   { key: "missing", word: "not uploaded", on: "bg-text-secondary text-on-solid", off: "bg-fill-2 text-text-secondary", dot: "bg-text-tertiary" },
   { key: "nocost", word: "no cost", on: "bg-accent-solid text-on-solid", off: NO_COST_TAG, dot: "bg-accent-solid" },
+  { key: "na", word: "not applicable", on: "bg-text-tertiary text-on-solid", off: NOT_APPLICABLE_TAG, dot: "bg-text-tertiary" },
 ];
 
-type Cell = { status: Status; date: string; noCost: boolean; days: number | null };
+type Cell = { status: Status; date: string; noCost: boolean; days: number | null; reason?: string };
 type Row = { truck: Truck; cells: Cell[]; counts: Record<Status | "nocost", number>; worst: Status };
 
-const RANK: Record<Status, number> = { expired: 3, soon: 2, missing: 1, valid: 0 };
+const RANK: Record<Status, number> = { expired: 3, soon: 2, missing: 1, valid: 0, na: -1 };
 
 function daysFromToday(date: string): number {
   const d = new Date(date);
@@ -75,11 +78,16 @@ export function ComplianceOverviewCard({ trucks }: { trucks: Truck[] }) {
   const canOpen = hrefs === "all" || (Array.isArray(hrefs) && hrefs.includes("/maintenance/compliance"));
 
   const { rows, totals } = useMemo(() => {
-    const totals: Record<Status | "nocost", number> = { valid: 0, soon: 0, expired: 0, missing: 0, nocost: 0 };
+    const totals: Record<Status | "nocost", number> = { valid: 0, soon: 0, expired: 0, missing: 0, nocost: 0, na: 0 };
     const list: Row[] = trucks.map((truck) => {
-      const counts: Record<Status | "nocost", number> = { valid: 0, soon: 0, expired: 0, missing: 0, nocost: 0 };
+      const counts: Record<Status | "nocost", number> = { valid: 0, soon: 0, expired: 0, missing: 0, nocost: 0, na: 0 };
       const cells = DOCS.map(({ field, cost, kind }): Cell => {
         const date = (truck[field] as string | undefined) ?? "";
+        const mark = notApplicableMark(truck, kind);
+        if (mark) {
+          counts.na += 1;
+          return { status: "na", date: "", noCost: false, days: null, reason: mark.reason };
+        }
         const s = getComplianceStatus(date, kind);
         const status: Status = s === "Expired" ? "expired" : s === "Expiring Soon" ? "soon" : s === "Not Uploaded" ? "missing" : "valid";
         const noCost = isMissingCost(date, truck[cost] as string | number | undefined);
@@ -217,7 +225,7 @@ export function ComplianceOverviewCard({ trucks }: { trucks: Truck[] }) {
                       </td>
                       {r.cells.map((c, i) => (
                         <td key={DOCS[i].label} className="px-3 py-2.5">
-                          <div className="flex flex-col items-start gap-0.5" title={c.date ? `${DOCS[i].title}: ${formatDate(c.date)}` : `${DOCS[i].title}: not uploaded`}>
+                          <div className="flex flex-col items-start gap-0.5" title={c.status === "na" ? `${DOCS[i].title}: not applicable — ${c.reason ?? ""}` : c.date ? `${DOCS[i].title}: ${formatDate(c.date)}` : `${DOCS[i].title}: not uploaded`}>
                             <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-caption-2-semibold", CHIP[c.status].cls)}>
                               <i className="h-1 w-1 rounded-full bg-current" />
                               {CHIP[c.status].label}

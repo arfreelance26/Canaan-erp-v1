@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiEyeLine as Eye, RiTruckLine as TruckIcon, RiDashboard3Line as Gauge, RiHistoryLine as History, RiRecordCircleLine as CircleDot, RiShieldFlashLine as ShieldAlert, RiFileHistoryLine as FileClock } from "@remixicon/react";
 import { getTyreLayout } from "@/lib/tyre-layouts";
-import { getComplianceStatus, type ComplianceField, type ComplianceStatus } from "@/lib/compliance";
+import { getComplianceStatus, isNotApplicable, type ComplianceField, type ComplianceStatus } from "@/lib/compliance";
 import { formatDate } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 import type { Truck } from "@/types/truck";
@@ -13,6 +13,7 @@ import { truckImageUrl } from "@/components/fleet/VehicleImages";
 import { COMPLIANCE_MANAGER_ROLES } from "@/lib/compliance-docs";
 
 import { EmptyState } from "@/components/ui/EmptyState";
+import { hasRole } from "@/lib/roles";
 type TruckTableProps = {
   trucks: Truck[];
   branches: Branch[];
@@ -26,7 +27,7 @@ type TruckTableProps = {
   onCorrectOdometer?: (truck: Truck) => void;
 };
 
-const ALERT_CHIP: Record<Exclude<ComplianceStatus, "Valid">, string> = {
+const ALERT_CHIP: Record<Exclude<ComplianceStatus, "Valid" | "Not Applicable">, string> = {
   "Expiring Soon": "bg-warning-solid/90 text-warning-text-strong",
   Expired:         "bg-danger-solid/90 text-on-solid",
   "Not Uploaded":  "bg-background-primary-default/90 text-text-secondary",
@@ -38,8 +39,8 @@ function ComplianceChips({ truck }: { truck: Truck }) {
     ["FC", truck.fcExpiryDate, "fc"],
     ["Insurance", truck.insuranceExpiryDate, "insurance"],
   ] as [string, string, ComplianceField][])
-    .map(([label, date, field]) => ({ label, date, status: getComplianceStatus(date, field) }))
-    .filter((i) => i.status !== "Valid");
+    .map(([label, date, field]) => ({ label, date, status: getComplianceStatus(date, field, isNotApplicable(truck, field)) }))
+    .filter((i) => i.status !== "Valid" && i.status !== "Not Applicable");
   if (items.length === 0) return null;
   return (
     <div className="absolute left-3 top-3 flex flex-wrap gap-1.5">
@@ -47,7 +48,7 @@ function ComplianceChips({ truck }: { truck: Truck }) {
         <span
           key={i.label}
           title={`${i.label} ${i.status.toLowerCase()}${i.date ? ` · ${formatDate(i.date)}` : " · no date on record"}`}
-          className={cn("flex items-center gap-1 rounded-full px-2 py-0.5 text-caption-2-semibold shadow-sm", ALERT_CHIP[i.status as Exclude<ComplianceStatus, "Valid">])}
+          className={cn("flex items-center gap-1 rounded-full px-2 py-0.5 text-caption-2-semibold shadow-sm", ALERT_CHIP[i.status as Exclude<ComplianceStatus, "Valid" | "Not Applicable">])}
         >
           <ShieldAlert className="h-3 w-3" />
           {i.label} {i.status === "Expired" ? "Expired" : i.status === "Not Uploaded" ? "Not Uploaded" : "Expiring"}
@@ -109,7 +110,7 @@ function CardImage({ truck }: { truck: Truck }) {
 export function TruckTable({ trucks, branches, onView, onEdit, onDelete, onChangeBranch, onBranchHistory, onComplianceHistory, onCorrectOdometer }: TruckTableProps) {
   const { user: authUser } = useAuth();
   const isAdmin = authUser?.softwareDesignation === "Admin";
-  const canSeeCompliance = COMPLIANCE_MANAGER_ROLES.includes(authUser?.softwareDesignation ?? "");
+  const canSeeCompliance = hasRole(authUser?.softwareDesignation, COMPLIANCE_MANAGER_ROLES);
   if (trucks.length === 0) {
     return (
       <EmptyState size="compact" illustration="logistics" title="No trucks yet" description="Click &ldquo;Add Truck&rdquo; to create one" />

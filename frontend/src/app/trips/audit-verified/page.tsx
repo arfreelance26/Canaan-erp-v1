@@ -19,6 +19,7 @@ import { showError, showSuccess } from "@/lib/feedback";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 const EVENT_ICON: Record<TripRecheckEvent["event"], typeof Flag> = {
   Flagged: Flag,
   "Returned for Review": Undo2,
@@ -40,7 +41,7 @@ const REVERIFICATION_ROLES = ["Admin", "Accounts", "Trip Sheet Register"];
 
 export default function AuditVerifiedTripsPage() {
   const { user } = useAuth();
-  const canRequest = REVERIFICATION_ROLES.includes(user?.softwareDesignation ?? "");
+  const canRequest = hasRole(user?.softwareDesignation, REVERIFICATION_ROLES);
   const [reverifyTrip, setReverifyTrip] = useState<AuditVerifiedTrip | null>(null);
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);

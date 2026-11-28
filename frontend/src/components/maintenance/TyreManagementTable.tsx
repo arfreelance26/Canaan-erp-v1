@@ -6,6 +6,7 @@ import { RiSettings3Line as Settings2, RiFileList3Line as ClipboardList, RiHisto
 import type { Truck } from "@/types/truck";
 
 import { EmptyState } from "@/components/ui/EmptyState";
+import { hasRole } from "@/lib/roles";
 type TyreManagementTableProps = {
   trucks: Truck[];
   onManageTyres: (truck: Truck) => void;
@@ -17,7 +18,7 @@ export function TyreManagementTable({ trucks, onManageTyres, onViewTyreData, onV
   const { user: authUser } = useAuth();
   const isAdmin = authUser?.softwareDesignation === "Admin";
   // Truck history is available to the Maintenance team as well as Admin.
-  const canViewTruckHistory = isAdmin || authUser?.softwareDesignation === "Maintenance";
+  const canViewTruckHistory = isAdmin || hasRole(authUser?.softwareDesignation, "Maintenance");
   if (trucks.length === 0) {
     return (
       <EmptyState size="compact" illustration="logistics" title="No trucks yet" description="Add a truck under &ldquo;Our Fleet&rdquo; to get started" />

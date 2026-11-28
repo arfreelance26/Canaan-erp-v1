@@ -82,7 +82,7 @@ function TiesToProfitability({ t }: { t: JourneyProfitability["totals"] }) {
   if (!rc && !lines.length) return null;
   const show = rc && (Math.abs(rc.betweenSheets) >= 1 || Math.abs(rc.returnsElsewhere) >= 1 || Math.abs(rc.returnsFromOutside) >= 1);
   return (
-    <div className="-mt-2 flex flex-col gap-1 px-1 text-[11px] text-text-secondary">
+    <div data-tour="journey-ties" className="-mt-2 flex flex-col gap-1 px-1 text-[11px] text-text-secondary">
       {show && rc && (
         <p>
           <b className="text-text-primary">Ties to Profitability:</b> its Final Profit (after empty running) {fmtFull(rc.profitability)}
@@ -780,7 +780,7 @@ export default function JourneyProfitabilityPage() {
 
       {t && (
         <>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
+          <div data-tour="journey-cards" className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
             <StatCard label="Journeys" value={String(t.journeys)} color="blue" icon={<Route className="h-4 w-4" />}
               sub={`${t.withReturnTrips} with Return Trips · ${t.trips} trips`} />
             <StatCard label="Profitable Journeys" value={`${t.profitable} / ${t.judged}`} color="emerald" icon={<TrendingUp className="h-4 w-4" />}
@@ -812,7 +812,7 @@ export default function JourneyProfitabilityPage() {
               Click a journey to see its trips and empty runs. Click a trip for how its numbers are worked out.
             </p>
           )}
-          <div className="rounded-xl border border-separator-border bg-background-primary-default">
+          <div data-tour="journey-table" className="rounded-xl border border-separator-border bg-background-primary-default">
             {journeys.length === 0 ? (
               <p className="py-14 text-center text-sm text-text-tertiary">No journeys found for this period.</p>
             ) : (

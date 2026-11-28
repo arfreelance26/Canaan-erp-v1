@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 /**
  * My Requests — what you asked for and what was decided: edit requests,
  * deletion requests and (for the roles that submit maintenance) maintenance
@@ -65,7 +66,7 @@ export default function MyRequestsPage() {
   const { user } = useAuth();
   const role = user?.softwareDesignation ?? "";
   const isAdmin = role === "Admin";
-  const showMaintenance = MAINTENANCE_ROLES.includes(role);
+  const showMaintenance = hasRole(role, MAINTENANCE_ROLES);
   const [tab, setTab] = useState<Tab>("edit");
   const [editRows, setEditRows] = useState<EditApprovalRequest[]>([]);
   const [deleteRows, setDeleteRows] = useState<DeletionApprovalRequest[]>([]);

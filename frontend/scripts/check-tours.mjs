@@ -12,6 +12,9 @@
  *   5. `roles` names a role that can't open the page (a step nobody sees)
  *   6. a sidebar page has no tour, or a tour's page no longer exists
  *   7. a form tour (lib/form-tours.ts) has no <Dialog tour="…"> that opens it
+ *   8. a data-tag="…" on screen that no tour step uses, so Joshine says nothing
+ *      about it (new features must come with a line from Joshine). Tags that
+ *      are reached another way are listed in UNTOURED_TAGS, with the reason.
  *
  * The tour files are read as text (they're plain data), so this needs no
  * TypeScript build. Keep step objects on one line, as they are now.
@@ -52,6 +55,14 @@ const roleBlock = nav.slice(nav.indexOf("export const ROLE_HREFS"), nav.indexOf(
 const roleHrefs = { Admin: "all" };
 for (const m of roleBlock.matchAll(/\n {2}(?:"([^"]+)"|(\w+)): \[([\s\S]*?)\]/g)) {
   roleHrefs[m[1] ?? m[2]] = [...m[3].matchAll(/"(\/[^"]*)"/g)].map((x) => x[1]);
+}
+// Combined roles (lib/roles.ts ROLE_INCLUDES): a Yard Coordinator opens both
+// roles' pages, as nav-config builds it at runtime.
+const rolesSrc = read(join(SRC, "lib", "roles.ts"));
+const includesBlock = rolesSrc.slice(rolesSrc.indexOf("ROLE_INCLUDES"), rolesSrc.indexOf("};", rolesSrc.indexOf("ROLE_INCLUDES")));
+for (const m of includesBlock.matchAll(/"([^"]+)": \[([^\]]*)\]/g)) {
+  const inner = [...m[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+  roleHrefs[m[1]] = [...new Set(inner.flatMap((r) => (Array.isArray(roleHrefs[r]) ? roleHrefs[r] : [])))];
 }
 const ROLES = Object.keys(roleHrefs);
 // Pages opened from the top bar rather than the sidebar: everyone can open them.
@@ -213,6 +224,24 @@ if (existsSync(formPath)) {
       // Whole words only: "Diesel Entri" must not pass because of "Diesel Entries".
       if (field && formText !== null && !new RegExp(`(?<![a-z])${esc}(?![a-z])`).test(formText)) fail(where, `field "${field}" isn't in the form`);
     });
+  }
+}
+
+// Tags on screen that no step uses: Joshine says nothing about them.
+const UNTOURED_TAGS = new Map([
+  ["edit-history", "reached by its button text, Edit History"],
+  ["export", "covered by the shared Excel step"],
+  ["trip-table", "covered by the shared table step"],
+  ["recap-report-card", "a wrapper around the whole Recap page"],
+  ["logout", "the account menu, not a feature"],
+  ["x", "an example in a comment in lib/tours.ts"],
+]);
+const tourText = ["page-tours.ts", "form-tours.ts", "app-tour.ts", "tours.ts"].map((f) => read(join(SRC, "lib", f)))
+  .concat(read(join(SRC, "components", "joshine", "joshine-tour.ts"))).join(" ");
+for (const id of tourIds) {
+  if (id.includes("${") || UNTOURED_TAGS.has(id)) continue;
+  if (!tourText.includes(`"${id}"`) && !tourText.includes(`'${id}'`)) {
+    fail(`data-tour="${id}"`, "no tour step uses it: give it a line from Joshine (or list it in UNTOURED_TAGS with why)");
   }
 }
 

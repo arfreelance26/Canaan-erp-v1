@@ -409,11 +409,12 @@ COMPLIANCE_DOCS = [
     ("pollution_certificate_date", "pollution_certificate_expenses", "Pollution Cert.", None, 7),
     ("insurance_expiry_date", "insurance_expenses", "Insurance", None, 7),
 ]
-COMPLIANCE_STATUSES = ["Expired", "Expiring Soon", "Not Uploaded", "Valid"]
-COMPLIANCE_TONE = {"Expired": "bad", "Expiring Soon": "warn", "Not Uploaded": None, "Valid": "good"}
+COMPLIANCE_STATUSES = ["Expired", "Expiring Soon", "Not Uploaded", "Valid", "Not Applicable"]
+COMPLIANCE_TONE = {"Expired": "bad", "Expiring Soon": "warn", "Not Uploaded": None, "Valid": "good", "Not Applicable": None}
 # The page's document filter order: what needs doing first — expired, then not
-# uploaded, then due soon, then valid (lib/compliance.ts COMPLIANCE_URGENCY).
-COMPLIANCE_URGENCY = ["Expired", "Not Uploaded", "Expiring Soon", "Valid"]
+# uploaded, then due soon, then valid; Not Applicable (Admin: the truck doesn't
+# need it) last (lib/compliance.ts COMPLIANCE_URGENCY).
+COMPLIANCE_URGENCY = ["Expired", "Not Uploaded", "Expiring Soon", "Valid", "Not Applicable"]
 
 
 def compliance_sort_key(status: str, expiry: date | None, reg: str):
@@ -422,8 +423,10 @@ def compliance_sort_key(status: str, expiry: date | None, reg: str):
     return (COMPLIANCE_URGENCY.index(status), expiry or date.max, reg or "")
 
 
-def compliance_status(expiry: date | None, warn_days: int, today: date) -> str:
+def compliance_status(expiry: date | None, warn_days: int, today: date, not_applicable: bool = False) -> str:
     """The Compliance & Renewals page's rule (lib/compliance.ts getComplianceStatus)."""
+    if not_applicable:
+        return "Not Applicable"
     if not expiry:
         return "Not Uploaded"
     left = (expiry - today).days
@@ -457,17 +460,19 @@ def _compliance(db: Session, search: str, today: date, role: str = "", opts: dic
         line = [reg, t.truck_id]
         for date_f, cost_f, label, num_f, warn in docs:
             exp, cost = getattr(t, date_f), float(getattr(t, cost_f) or 0)
-            st = compliance_status(exp, warn, today)
+            na = t.doc_not_applicable(date_f)
+            st = compliance_status(exp, warn, today, na)
             counts[label][st] += 1
-            missing_cost = exp is not None and cost <= 0
+            missing_cost = exp is not None and cost <= 0 and not na
             no_cost[label] += missing_cost
             yearly += cost
             left = (exp - today).days if exp else None
             status_cell = {"v": st, "tone": COMPLIANCE_TONE[st]}
             per_doc_rows[label].append([reg, t.truck_id, clean(getattr(t, num_f)) if num_f else "", _iso(exp), left, status_cell,
                                         {"v": "No Cost", "tone": "warn"} if missing_cost else cost if exp else None])
-            line.append({"v": _iso(exp) or "Not Uploaded", "tone": COMPLIANCE_TONE[st]} if exp else {"v": "Not Uploaded", "tone": None})
-            if exp and win_start <= exp <= win_end:
+            line.append({"v": "Not Applicable", "tone": None} if na else
+                        {"v": _iso(exp) or "Not Uploaded", "tone": COMPLIANCE_TONE[st]} if exp else {"v": "Not Uploaded", "tone": None})
+            if exp and not na and win_start <= exp <= win_end:
                 due.append([_iso(exp), {"v": reg, "link": sheet_of[label]}, label, left, status_cell, cost or None])
         side_by_side.append(line)
     due.sort(key=lambda r: r[0])
@@ -484,6 +489,7 @@ def _compliance(db: Session, search: str, today: date, role: str = "", opts: dic
                                      ("Expiring soon", c["Expiring Soon"], "num", "warn" if c["Expiring Soon"] else None),
                                      ("Not uploaded", c["Not Uploaded"], "num"),
                                      ("Valid", c["Valid"], "num", "good" if c["Valid"] else None),
+                                     ("Not applicable", c["Not Applicable"], "num"),
                                      ("Uploaded, no cost", no_cost[label], "num", "warn" if no_cost[label] else None),
                                      ("Cost of the current documents (₹)", cost_total, "money")])],
             "tables": [table(label.upper(), [("Truck", "text"), ("Truck ID", "text"), ("Number", "text", bool(num_f)), ("Expiry", "date"),
@@ -498,7 +504,7 @@ def _compliance(db: Session, search: str, today: date, role: str = "", opts: dic
         })
 
     status_rows = [[{"v": d[2], "link": sheet_of[d[2]]}, counts[d[2]]["Expired"], counts[d[2]]["Expiring Soon"], counts[d[2]]["Not Uploaded"],
-                    counts[d[2]]["Valid"], no_cost[d[2]]] for d in docs]
+                    counts[d[2]]["Valid"], no_cost[d[2]], counts[d[2]]["Not Applicable"]] for d in docs]
     total = {s: sum(counts[d[2]][s] for d in docs) for s in COMPLIANCE_STATUSES}
     window_label = _label(start, end) if (start or end) else "the next 60 days"
     return {
@@ -508,12 +514,14 @@ def _compliance(db: Session, search: str, today: date, role: str = "", opts: dic
                  {"label": "Expiring soon", "value": str(total["Expiring Soon"]), "tone": "warn" if total["Expiring Soon"] else None,
                   "note": "within each document's warning window"},
                  {"label": "Not uploaded", "value": str(total["Not Uploaded"]), "note": "no expiry date entered"},
+                 {"label": "Not applicable", "value": str(total["Not Applicable"]), "note": "trucks that don't need the document"},
                  {"label": "Uploaded, no cost", "value": str(sum(no_cost.values())), "tone": "warn" if sum(no_cost.values()) else None,
                   "note": "count as ₹0 in Profitability"}],
         "tables": [
             table("BY DOCUMENT — click to open its sheet", [("Document", "link"), ("Expired", "num"), ("Expiring soon", "num"),
-                                                            ("Not uploaded", "num"), ("Valid", "num"), ("No cost", "num")],
-                  status_rows, total=["TOTAL", total["Expired"], total["Expiring Soon"], total["Not Uploaded"], total["Valid"], sum(no_cost.values())]),
+                                                            ("Not uploaded", "num"), ("Valid", "num"), ("No cost", "num"), ("Not applicable", "num")],
+                  status_rows, total=["TOTAL", total["Expired"], total["Expiring Soon"], total["Not Uploaded"], total["Valid"],
+                                      sum(no_cost.values()), total["Not Applicable"]]),
             table(f"RENEWALS DUE — {window_label}", [("Expiry", "date"), ("Truck", "link"), ("Document", "text"), ("Days left", "num"),
                                                      ("Status", "text"), ("Last cost (₹)", "money")], due,
                   total=["TOTAL", f"{len(due)} documents", "", None, "", sum(r[5] or 0 for r in due)]),

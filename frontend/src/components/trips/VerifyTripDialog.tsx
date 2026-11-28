@@ -8,8 +8,14 @@ import type { TripSheetData } from "@/types/trip-sheet";
 import type { Customer } from "@/types/customer";
 import { n, calcTripExpenses } from "@/types/trip-sheet";
 import { haltPayFromClosure } from "@/lib/halt-pay";
+import { BattaPricingPanel } from "@/components/trips/BattaPricingPanel";
+import { maintenanceRequestsApi, type InTripRepairStatus, type InTripRepairSoFar } from "@/lib/api";
+import { prompt, showError, showSuccess } from "@/lib/feedback";
+import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
+import { formatDateTime } from "@/lib/format-date";
 
 import { RiCheckLine as OkIcon, RiCloseLine as NoIcon } from "@remixicon/react";
+const DRIVER_BATTA = "Driver Batta";
 export type InvoiceHint = { label: string; value: number };
 export const INVOICE_HINTS_KEY = (tripId: string) => `erp_invoice_hints_${tripId}`;
 
@@ -25,8 +31,11 @@ type VerifyTripDialogProps = {
   onEditSheet: () => void;
   onViewBookingSheet: () => void;
   onEditBookingSheet: () => void;
-  onConfirm: () => void;
+  /** inTripOk: the in-trip repairs (marked complete) were ticked — verify them with the trip. */
+  onConfirm: (inTripOk: boolean) => void;
   onReject: (reason: string) => void;
+  /** Driver Batta marked wrong: save the corrected amount on the trip sheet. True when saved. */
+  onSaveDriverBatta?: (amount: string) => Promise<boolean>;
 };
 
 function SectionCard({ title, accent, children }: { title: string; accent: string; children: React.ReactNode }) {
@@ -53,12 +62,36 @@ function Row({ label, value, mono }: { label: string; value: string; mono?: bool
 
 export function VerifyTripDialog({
   open, trip, closure, sheet, customer, readOnly = false,
-  onClose, onViewSheet, onEditSheet, onViewBookingSheet, onEditBookingSheet, onConfirm, onReject,
+  onClose, onViewSheet, onEditSheet, onViewBookingSheet, onEditBookingSheet, onConfirm, onReject, onSaveDriverBatta,
 }: VerifyTripDialogProps) {
   const [markedLabels, setMarkedLabels] = useState<Set<string>>(new Set());
   const [expenseMarks, setExpenseMarks] = useState<Record<string, "tick" | "untick">>({});
   const [rejectionReason, setRejectionReason] = useState("");
   const [directReject, setDirectReject] = useState(false);
+  // Driver Batta marked wrong → corrected here instead of rejecting the trip.
+  const [battaDraft, setBattaDraft] = useState("");
+  const [battaSaving, setBattaSaving] = useState(false);
+  // In-trip repairs Maintenance recorded on this trip: checked here, with the trip.
+  const [inTrip, setInTrip] = useState<{ status: InTripRepairStatus | null; repairs: InTripRepairSoFar[] } | null>(null);
+  const [inTripTicked, setInTripTicked] = useState(false);
+  const [inTripSending, setInTripSending] = useState(false);
+  const [inTripKey, setInTripKey] = useState(0);
+
+  useEffect(() => {
+    if (!open || !trip) return;
+    let live = true;
+    Promise.all([maintenanceRequestsApi.inTripStatus([trip.id]), maintenanceRequestsApi.tripRepairs(trip.id)])
+      .then(([st, reps]) => {
+        if (!live) return;
+        const status = st[0] ?? null;
+        setInTrip({ status, repairs: reps.filter((r) => r.status !== "Rejected") });
+        if (status?.status !== "complete") setInTripTicked(false);
+      })
+      // Couldn't load: shown as unknown; the server still checks on Confirm.
+      .catch(() => { if (live) setInTrip({ status: null, repairs: [] }); });
+    return () => { live = false; };
+  }, [open, trip?.id, inTripKey]);
+  useWebSocketEvent("trip_updated", (p) => { if (open && trip && String(p.id) === trip.id) setInTripKey((k) => k + 1); });
 
   useEffect(() => {
     if (!trip) return;
@@ -78,6 +111,9 @@ export function VerifyTripDialog({
       setExpenseMarks({});
       setRejectionReason("");
       setDirectReject(false);
+      setBattaDraft("");
+      setInTrip(null);
+      setInTripTicked(false);
     }
   }, [open]);
 
@@ -112,7 +148,7 @@ export function VerifyTripDialog({
 
   const expenses: { label: string; value: number; note?: string }[] = sheet
     ? [
-        { label: "Driver Batta",           value: n(sheet.driverPay) },
+        { label: DRIVER_BATTA,             value: n(sheet.driverPay) },
         { label: "Halt Pay (Company)",      value: haltPay,                      note: compHD > 0 ? `${compHD} day${compHD > 1 ? "s" : ""}` : undefined },
         { label: "Port Pass Expense",       value: n(sheet.portPassExpense) },
         { label: "Weight Sheet Expense",    value: n(sheet.weightSheetExpense) },
@@ -134,8 +170,59 @@ export function VerifyTripDialog({
   const nonZeroExpenses = expenses.filter((e) => e.value > 0);
   const verifiedCount   = nonZeroExpenses.filter((e) => expenseMarks[e.label] !== undefined).length;
   const allMarked       = nonZeroExpenses.length === 0 || nonZeroExpenses.every((e) => expenseMarks[e.label] !== undefined);
-  const anyUnticked     = nonZeroExpenses.some((e) => expenseMarks[e.label] === "untick");
-  const autoDecision: "approve" | "reject" | null = allMarked ? (anyUnticked ? "reject" : "approve") : null;
+  // A Driver Batta marked wrong is corrected (Edit), not rejected: the decision waits for it.
+  const battaWrong      = expenseMarks[DRIVER_BATTA] === "untick";
+  const anyUnticked     = nonZeroExpenses.some((e) => e.label !== DRIVER_BATTA && expenseMarks[e.label] === "untick");
+  // In-trip repairs: what holds up Confirm Verification (soft: "not checked" only warns).
+  const inTripState = inTrip?.status?.status ?? null;
+  const inTripHold: string | null =
+    readOnly ? null
+    : inTrip === null ? "Checking this trip's in-trip repairs…"
+    : inTripState === "repairs" ? "Maintenance is still entering this trip's in-trip repairs. You can confirm once they mark them complete."
+    : inTripState === "returned" ? "In-trip repairs sent back to Maintenance — waiting for the corrected version."
+    : inTripState === "complete" && !inTripTicked ? "Check the In-Trip Repairs above (tick or cross) to continue."
+    : null;
+  const autoDecision: "approve" | "reject" | null =
+    allMarked ? (anyUnticked ? "reject" : battaWrong || inTripHold ? null : "approve") : null;
+
+  async function sendBackInTrip() {
+    if (!trip || inTripSending) return;
+    const reason = await prompt({
+      title: `Send ${trip.tripId}'s in-trip repairs back?`,
+      description: "They go back to Maintenance to fix. You can verify the trip once they send them again.",
+      inputLabel: "Reason",
+      required: true,
+      confirmLabel: "Send Back",
+      tone: "danger",
+    });
+    if (!reason?.trim()) return;
+    setInTripSending(true);
+    try {
+      await maintenanceRequestsApi.returnInTripSet(trip.id, reason.trim());
+      setInTripTicked(false);
+      setInTripKey((k) => k + 1);
+      showSuccess("In-trip repairs sent back to Maintenance.");
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Couldn't send the in-trip repairs back.");
+    } finally {
+      setInTripSending(false);
+    }
+  }
+
+  async function saveBatta() {
+    if (!onSaveDriverBatta || battaSaving) return;
+    const amount = battaDraft.trim();
+    if (amount === "" || Number.isNaN(Number(amount)) || Number(amount) < 0) return;
+    setBattaSaving(true);
+    try {
+      if (await onSaveDriverBatta(amount)) {
+        setExpenseMarks((prev) => ({ ...prev, [DRIVER_BATTA]: "tick" }));   // corrected = checked
+        setBattaDraft("");
+      }
+    } finally {
+      setBattaSaving(false);
+    }
+  }
 
   function toggleMark(label: string, value: number) {
     const next = new Set(markedLabels);
@@ -147,6 +234,162 @@ export function VerifyTripDialog({
       JSON.stringify(marked.map(({ label: l, value: v }) => ({ label: l, value: v }))),
     );
   }
+
+  // One expense row: amount, the tick / cross to verify it, its colour once marked.
+  // Driver Batta is drawn in Driver Settlement; the rest in Trip Expenses.
+  function expenseRow({ label, value, note }: { label: string; value: number; note?: string }, idx: number) {
+      const invMarked  = markedLabels.has(label);
+      const verifyMark = expenseMarks[label];
+      const isZero     = value === 0;
+      const rowBg = verifyMark === "tick"
+        ? "!bg-success-surface/60"
+        : verifyMark === "untick"
+        ? "!bg-danger-surface/60"
+        : invMarked
+        ? "!bg-purple-surface/70"
+        : idx % 2 === 0 ? "bg-background-primary-default" : "bg-fill-1";
+      return (
+        <div
+          key={label}
+          className={[
+            "flex items-center justify-between px-3.5 py-2.5 text-sm transition-colors",
+            rowBg,
+            idx !== 0 ? "border-t border-separator-border" : "",
+          ].join(" ")}
+        >
+          <span className={`flex items-center gap-1.5 min-w-0 ${isZero ? "text-text-tertiary " : "text-text-secondary "}`}>
+            {invMarked && !verifyMark && (
+              <span className="h-1.5 w-1.5 rounded-full bg-purple-solid shrink-0" />
+            )}
+            {verifyMark === "tick" && (
+              <span className="h-1.5 w-1.5 rounded-full bg-success-solid shrink-0" />
+            )}
+            {verifyMark === "untick" && (
+              <span className="h-1.5 w-1.5 rounded-full bg-danger-solid shrink-0" />
+            )}
+            {label}
+            {note && <span className="text-caption-1-regular text-text-tertiary">({note})</span>}
+          </span>
+          <span className="flex items-center gap-2 shrink-0 ml-3">
+            <span className={isZero ? "text-text-tertiary text-sm" : "text-text-primary text-body-semibold"}>
+              {fmt(value)}
+            </span>
+
+            {/* Tick / cross verification buttons — only on non-zero expenses in edit mode */}
+            {!isZero && !readOnly && (
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setExpenseMark(label, "tick")}
+                  title="Mark as correct"
+                  className={[
+                    "flex h-6 w-6 items-center justify-center rounded-full border-2 text-caption-1-semibold transition",
+                    verifyMark === "tick"
+                      ? "border-success-solid bg-success-solid text-on-solid shadow-sm"
+                      : "border-separator-border bg-background-primary-default text-text-tertiary hover:border-success-border-strong hover:text-success-text",
+                  ].join(" ")}
+                >
+                  <OkIcon className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpenseMark(label, "untick")}
+                  title="Mark as incorrect"
+                  className={[
+                    "flex h-6 w-6 items-center justify-center rounded-full border-2 text-caption-1-semibold transition",
+                    verifyMark === "untick"
+                      ? "border-danger-solid bg-danger-solid text-on-solid shadow-sm"
+                      : "border-separator-border bg-background-primary-default text-text-tertiary hover:border-danger-border-strong hover:text-danger-text",
+                  ].join(" ")}
+                >
+                  <NoIcon className="size-3.5" />
+                </button>
+              </span>
+            )}
+
+          </span>
+        </div>
+      );
+  }
+
+  // Driver Batta marked wrong → the correction, shown under the Driver Batta row.
+  let battaFix: React.ReactNode = null;
+  if (battaWrong && !readOnly && onSaveDriverBatta && sheet) {
+    const current = n(sheet.driverPay);
+    const draft = battaDraft.trim();
+    const valid = draft !== "" && !Number.isNaN(Number(draft)) && Number(draft) >= 0;
+    const diff = valid ? Number(draft) - current : 0;
+    battaFix = (
+      <>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+            <p className="text-caption-1-semibold text-danger-text">Correct the Driver Batta</p>
+            <p className="text-caption-1-medium text-text-tertiary">
+              Now on the sheet: <span className="font-semibold text-text-secondary">{fmt(current)}</span>
+            </p>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <div className="flex h-9 min-w-[150px] flex-1 items-center overflow-hidden rounded-lg border border-border-button-default bg-background-primary-default focus-within:border-accent-border-strong focus-within:ring-2 focus-within:ring-accent-border">
+              <span className="flex h-full items-center border-r border-separator-border bg-fill-1 px-2.5 text-body-semibold text-text-tertiary">₹</span>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                inputMode="decimal"
+                autoFocus
+                aria-label="Correct Driver Batta"
+                value={battaDraft}
+                placeholder={current.toFixed(2)}
+                onChange={(e) => setBattaDraft(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveBatta(); } }}
+                className="h-full w-full min-w-0 bg-transparent px-2.5 text-body-semibold tabular-nums text-text-primary outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={saveBatta}
+              disabled={battaSaving || !valid || diff === 0}
+              className="h-9 rounded-lg bg-accent-solid px-4 text-caption-1-semibold text-on-solid shadow-sm transition-colors hover:bg-accent-solid-hover disabled:opacity-40"
+            >
+              {battaSaving ? "Saving…" : "Save"}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setBattaDraft(""); setExpenseMark(DRIVER_BATTA, "untick"); }}
+              disabled={battaSaving}
+              className="h-9 rounded-lg px-3 text-caption-1-semibold text-text-secondary transition-colors hover:bg-fill-2 disabled:opacity-40"
+            >
+              Cancel
+            </button>
+          </div>
+          <p className="mt-2 text-caption-1-regular text-text-tertiary">
+            {valid && diff !== 0 ? (
+              <>
+                {fmt(current)} → <span className="font-semibold text-text-primary">{fmt(Number(draft))}</span>{" "}
+                <span className={diff > 0 ? "font-semibold text-danger-text" : "font-semibold text-success-text"}>
+                  ({diff > 0 ? "+" : "−"}{fmt(Math.abs(diff))})
+                </span>
+              </>
+            ) : valid && diff === 0 ? (
+              "Same as now. Enter a different amount."
+            ) : (
+              "Saved on the trip sheet and logged in its Edit History."
+            )}
+          </p>
+      </>
+    );
+  }
+
+  // Driver Batta marked wrong → the route's pricing and the batta the usual rule
+  // gives, in a panel to the right of this window (desktop only). "Use this" fills
+  // the correction box.
+  const battaPanel = battaWrong && !readOnly && sheet ? (
+    <BattaPricingPanel
+      trip={trip}
+      customerName={customer?.name ?? trip.customCustomerName ?? ""}
+      currentBatta={n(sheet.driverPay)}
+      onUse={(amount) => setBattaDraft(String(amount))}
+    />
+  ) : undefined;
 
   const isShifting  = trip.tripCategory === "SHIFTING";
   const isToBePaid  = trip.paymentType === "To Be Paid";
@@ -162,7 +405,7 @@ export function VerifyTripDialog({
       : "";
 
   return (
-    <Dialog open={open} onClose={onClose} title={`Verify Trip — ${trip.tripId}`} className="max-w-4xl" tour={readOnly ? undefined : "verify-trip"}>
+    <Dialog open={open} onClose={onClose} title={`Verify Trip — ${trip.tripId}`} className="max-w-4xl" tour={readOnly ? undefined : "verify-trip"} sidePanel={battaPanel}>
       <div className="flex flex-col gap-4">
 
         {/* Status banner */}
@@ -258,6 +501,22 @@ export function VerifyTripDialog({
           </div>
         </SectionCard>
 
+        {/* Driver Settlement — what is settled with the driver for this trip. Driver Batta is
+            verified here (it still counts in the Total Trip Expense below). */}
+        <SectionCard title="Driver Settlement" accent="bg-teal-surface text-teal-text">
+          {sheet ? (
+            <div className="py-1">
+              <div className="rounded-xl border border-separator-border overflow-hidden shadow-sm">
+                {expenses.filter((e) => e.label === DRIVER_BATTA).map((e, idx) => expenseRow(e, idx))}
+              </div>
+              {/* Marked wrong → correct it here; the trip doesn't have to be rejected. */}
+              {battaFix && <div className="mt-2 rounded-xl border border-danger-border bg-danger-surface/50 p-3">{battaFix}</div>}
+            </div>
+          ) : (
+            <p className="py-4 text-center text-sm text-text-tertiary">No trip sheet available yet.</p>
+          )}
+        </SectionCard>
+
         {/* Trip Expenses */}
         <SectionCard
           title="Trip Expenses"
@@ -273,7 +532,14 @@ export function VerifyTripDialog({
                       Verify each expense below — <span className="font-semibold text-text-primary">{verifiedCount}/{nonZeroExpenses.length}</span> done
                     </p>
                   )}
-                  {allMarked && !anyUnticked && (
+                  {/* Only the Driver Batta is wrong: it's corrected in Driver Settlement, no rejection needed. */}
+                  {allMarked && !anyUnticked && battaWrong && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-warning-surface-strong px-2.5 py-0.5 text-caption-2-semibold text-warning-text">
+                      <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}><path strokeLinecap="round" strokeLinejoin="round" d="M12 9v4m0 4h.01" /></svg>
+                      Driver Batta needs correcting — see Driver Settlement
+                    </span>
+                  )}
+                  {allMarked && !anyUnticked && !battaWrong && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-success-surface-strong px-2.5 py-0.5 text-caption-2-semibold text-success-text">
                       <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
                       All expenses verified — ready to approve
@@ -295,80 +561,7 @@ export function VerifyTripDialog({
 
               {/* expense rows */}
               <div className="rounded-xl border border-separator-border overflow-hidden shadow-sm">
-                {expenses.map(({ label, value, note }, idx) => {
-                  const invMarked  = markedLabels.has(label);
-                  const verifyMark = expenseMarks[label];
-                  const isZero     = value === 0;
-                  const rowBg = verifyMark === "tick"
-                    ? "!bg-success-surface/60"
-                    : verifyMark === "untick"
-                    ? "!bg-danger-surface/60"
-                    : invMarked
-                    ? "!bg-purple-surface/70"
-                    : idx % 2 === 0 ? "bg-background-primary-default" : "bg-fill-1";
-                  return (
-                    <div
-                      key={label}
-                      className={[
-                        "flex items-center justify-between px-3.5 py-2.5 text-sm transition-colors",
-                        rowBg,
-                        idx !== 0 ? "border-t border-separator-border" : "",
-                      ].join(" ")}
-                    >
-                      <span className={`flex items-center gap-1.5 min-w-0 ${isZero ? "text-text-tertiary " : "text-text-secondary "}`}>
-                        {invMarked && !verifyMark && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-purple-solid shrink-0" />
-                        )}
-                        {verifyMark === "tick" && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-success-solid shrink-0" />
-                        )}
-                        {verifyMark === "untick" && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-danger-solid shrink-0" />
-                        )}
-                        {label}
-                        {note && <span className="text-caption-1-regular text-text-tertiary">({note})</span>}
-                      </span>
-                      <span className="flex items-center gap-2 shrink-0 ml-3">
-                        <span className={isZero ? "text-text-tertiary text-sm" : "text-text-primary text-body-semibold"}>
-                          {fmt(value)}
-                        </span>
-
-                        {/* Tick / cross verification buttons — only on non-zero expenses in edit mode */}
-                        {!isZero && !readOnly && (
-                          <span className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setExpenseMark(label, "tick")}
-                              title="Mark as correct"
-                              className={[
-                                "flex h-6 w-6 items-center justify-center rounded-full border-2 text-caption-1-semibold transition",
-                                verifyMark === "tick"
-                                  ? "border-success-solid bg-success-solid text-on-solid shadow-sm"
-                                  : "border-separator-border bg-background-primary-default text-text-tertiary hover:border-success-border-strong hover:text-success-text",
-                              ].join(" ")}
-                            >
-                              <OkIcon className="size-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setExpenseMark(label, "untick")}
-                              title="Mark as incorrect"
-                              className={[
-                                "flex h-6 w-6 items-center justify-center rounded-full border-2 text-caption-1-semibold transition",
-                                verifyMark === "untick"
-                                  ? "border-danger-solid bg-danger-solid text-on-solid shadow-sm"
-                                  : "border-separator-border bg-background-primary-default text-text-tertiary hover:border-danger-border-strong hover:text-danger-text",
-                              ].join(" ")}
-                            >
-                              <NoIcon className="size-3.5" />
-                            </button>
-                          </span>
-                        )}
-
-                      </span>
-                    </div>
-                  );
-                })}
+                {expenses.filter((e) => e.label !== DRIVER_BATTA).map((e, idx) => expenseRow(e, idx))}
 
                 {/* Major repairs */}
                 {majorRepairsTotal > 0 && (
@@ -401,6 +594,113 @@ export function VerifyTripDialog({
           ) : (
             <p className="py-4 text-center text-sm text-text-tertiary">No trip sheet available yet.</p>
           )}
+        </SectionCard>
+
+        {/* In-Trip Repairs — what Maintenance recorded on this trip, checked here as one set */}
+        <SectionCard title="In-Trip Repairs" accent="bg-orange-surface text-orange-text">
+          {(() => {
+            if (inTrip === null) return <p className="py-3 text-center text-sm text-text-tertiary">Loading…</p>;
+            const st = inTrip.status;
+            const state = st?.status ?? null;
+            const total = inTrip.repairs.reduce((sum, r) => sum + (r.cost ?? 0), 0);
+            const chip: Record<string, [string, string]> = {
+              unchecked: ["Not checked yet", "bg-warning-surface-strong text-warning-text"],
+              none: ["No in-trip repair", "bg-fill-2 text-text-secondary"],
+              repairs: ["Still being entered", "bg-warning-surface-strong text-warning-text"],
+              complete: [st?.resent ? "Sent again — ready to verify" : "Ready to verify", "bg-accent-surface-strong text-accent-text"],
+              returned: ["Sent back", "bg-danger-surface-strong text-danger-text"],
+              verified: ["Verified", "bg-success-surface-strong text-success-text"],
+            };
+            const [chipText, chipClass] = state ? chip[state] : ["Couldn't load", "bg-fill-2 text-text-tertiary"];
+            return (
+              <div className="flex flex-col gap-2 py-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-caption-2-semibold ${chipClass}`}>{chipText}</span>
+                  <span className="text-caption-1-medium text-text-tertiary">
+                    {state === "none" && st?.markedBy && <>Checked by {st.markedBy}{st.markedAt ? ` · ${formatDateTime(st.markedAt)}` : ""}</>}
+                    {state === "complete" && st?.completedBy && <>Marked complete by {st.completedBy}{st.completedAt ? ` · ${formatDateTime(st.completedAt)}` : ""}</>}
+                    {(state === "verified" || state === "returned") && st?.decidedBy && <>{state === "verified" ? "Verified" : "Sent back"} by {st.decidedBy}{st.decidedAt ? ` · ${formatDateTime(st.decidedAt)}` : ""}</>}
+                  </span>
+                </div>
+
+                {state === "unchecked" && !readOnly && (
+                  <p className="rounded-lg border border-warning-border bg-warning-surface px-3 py-2 text-caption-1-medium text-warning-text">
+                    Maintenance hasn&apos;t checked this trip for in-trip repairs. You can still verify it.
+                  </p>
+                )}
+                {state === "returned" && st?.returnReason && (
+                  <p className="rounded-lg border border-danger-border bg-danger-surface px-3 py-2 text-caption-1-medium text-danger-text">
+                    &ldquo;{st.returnReason}&rdquo; — waiting for Maintenance to send the corrected version.
+                  </p>
+                )}
+                {state === "complete" && st?.resent && st.lastReturnReason && (
+                  <p className="rounded-lg border border-accent-border bg-accent-surface px-3 py-2 text-caption-1-medium text-accent-text">
+                    Sent back earlier{st.lastReturnedBy ? ` by ${st.lastReturnedBy}` : ""}: &ldquo;{st.lastReturnReason}&rdquo;. Check that it&apos;s fixed.
+                  </p>
+                )}
+
+                {inTrip.repairs.length > 0 && (
+                  <div className="overflow-hidden rounded-xl border border-separator-border shadow-sm">
+                    {inTrip.repairs.map((r, i) => (
+                      <div key={r.id} className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm ${i ? "border-t border-separator-border" : ""} ${i % 2 ? "bg-fill-1" : ""}`}>
+                        <div className="min-w-0">
+                          <p className="truncate text-text-primary">
+                            {r.repairType || r.maintenanceType || "Repair"}
+                            {r.repairType && r.maintenanceType && <span className="text-text-tertiary"> · {r.maintenanceType}</span>}
+                          </p>
+                          <p className="text-caption-1-regular text-text-tertiary">
+                            {r.date ?? "—"}{r.enteredBy ? ` · ${r.enteredBy}` : ""}{r.status === "Scheduled" ? " · waiting for its cost" : ""}
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-body-semibold tabular-nums text-text-primary">{r.cost != null ? fmt(r.cost) : "—"}</span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between border-t border-orange-border bg-orange-surface px-3.5 py-2.5">
+                      <span className="flex items-center gap-1.5 text-sm text-orange-text">
+                        Total
+                        <span className="rounded-full bg-orange-surface-strong px-1.5 py-0.5 text-caption-2-semibold text-orange-text">not in trip cost</span>
+                      </span>
+                      <span className="text-body-semibold tabular-nums text-orange-text">{fmt(total)}</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* The set's tick / cross (marked complete by Maintenance) */}
+                {state === "complete" && !readOnly && (
+                  <div className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 ${inTripTicked ? "border-success-border bg-success-surface/60" : "border-separator-border bg-fill-1"}`}>
+                    <span className="text-sm text-text-secondary">Are these in-trip repairs correct?</span>
+                    <span className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setInTripTicked((v) => !v)}
+                        title="Mark as correct"
+                        className={[
+                          "flex h-6 w-6 items-center justify-center rounded-full border-2 transition",
+                          inTripTicked
+                            ? "border-success-solid bg-success-solid text-on-solid shadow-sm"
+                            : "border-separator-border bg-background-primary-default text-text-tertiary hover:border-success-border-strong hover:text-success-text",
+                        ].join(" ")}
+                      >
+                        <OkIcon className="size-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={sendBackInTrip}
+                        disabled={inTripSending}
+                        title="Mark as incorrect — send back to Maintenance"
+                        className="flex h-6 w-6 items-center justify-center rounded-full border-2 border-separator-border bg-background-primary-default text-text-tertiary transition hover:border-danger-border-strong hover:text-danger-text disabled:opacity-40"
+                      >
+                        <NoIcon className="size-3.5" />
+                      </button>
+                    </span>
+                  </div>
+                )}
+                {state === "none" && inTrip.repairs.length === 0 && (
+                  <p className="py-1 text-caption-1-medium text-text-tertiary">Nothing was repaired on this trip.</p>
+                )}
+              </div>
+            );
+          })()}
         </SectionCard>
 
         {/* Action buttons */}
@@ -497,8 +797,24 @@ export function VerifyTripDialog({
               </div>
             )}
 
+            {/* Driver Batta marked wrong — waits for the corrected amount, no rejection needed. */}
+            {!directReject && autoDecision === null && allMarked && battaWrong && (
+              <div className="flex items-center gap-2 rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
+                <p className="text-xs text-danger-text">
+                  Correct the Driver Batta in Driver Settlement above to continue.
+                </p>
+              </div>
+            )}
+
+            {/* In-trip repairs not settled — Confirm waits for them. */}
+            {!directReject && autoDecision === null && allMarked && !battaWrong && inTripHold && (
+              <div className="flex items-center gap-2 rounded-xl border border-warning-border bg-warning-surface px-4 py-3">
+                <p className="text-xs text-warning-text">{inTripHold}</p>
+              </div>
+            )}
+
             {/* Pending state */}
-            {!directReject && autoDecision === null && (
+            {!directReject && autoDecision === null && !allMarked && (
               <div className="flex items-center gap-2 rounded-xl border border-separator-border bg-fill-1 px-4 py-3">
                 <svg className="h-4 w-4 shrink-0 text-text-tertiary" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -533,7 +849,7 @@ export function VerifyTripDialog({
             {!directReject && autoDecision === "approve" && (
               <button
                 type="button"
-                onClick={onConfirm}
+                onClick={() => onConfirm(inTripState === "complete" && inTripTicked)}
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-success-solid px-5 py-3 text-body-semibold text-on-solid shadow-sm hover:bg-success-solid-hover transition-colors"
               >
                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>

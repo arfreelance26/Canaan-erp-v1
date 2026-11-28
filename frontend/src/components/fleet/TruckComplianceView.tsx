@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { RiCloseLine as X, RiTruckLine as TruckIcon, RiEyeLine as Eye, RiFileCloseLine as FileX2, RiProfileLine as IdCard, RiClipboardLine as ClipboardCheck, RiReceiptLine as Receipt, RiGlobalLine as Globe, RiMapPin2Line as MapPin, RiWindyLine as Wind, RiShieldCheckLine as ShieldCheck, type RemixiconComponentType as LucideIcon } from "@remixicon/react";
 import { fileUrl } from "@/lib/api";
 import { COMPLIANCE_DOCS, formatRupees, type ComplianceDocMeta } from "@/lib/compliance-docs";
-import { getComplianceStatus } from "@/lib/compliance";
+import { getComplianceStatus, isNotApplicable } from "@/lib/compliance";
 import { getTyreLayout } from "@/lib/tyre-layouts";
 import { formatDate } from "@/lib/format-date";
 import { truckImageUrl } from "@/components/fleet/VehicleImages";
@@ -16,7 +16,7 @@ import dynamic from "next/dynamic";
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
 
-type State = "Expired" | "Expiring Soon" | "Valid" | "Missing";
+type State = "Expired" | "Expiring Soon" | "Valid" | "Missing" | "Not Applicable";
 
 const ICONS: Record<ComplianceDocMeta["key"], LucideIcon> = {
   rc: IdCard,
@@ -33,8 +33,9 @@ const LOOK: Record<State, { pill: string; bar: string; dot: string; days: string
   "Expiring Soon": { pill: "bg-warning-surface text-warning-text ring-warning-border",     bar: "bg-warning-solid",   dot: "bg-warning-border",   days: "text-warning-text",   label: "Expiring" },
   Valid:           { pill: "bg-success-surface text-success-text ring-success-border", bar: "bg-success-solid", dot: "bg-success-solid", days: "text-success-text", label: "Valid" },
   Missing:         { pill: "bg-fill-2 text-text-secondary ring-separator-border",    bar: "bg-on-solid/25",    dot: "bg-background-primary-default",    days: "text-text-tertiary",   label: "Not on record" },
+  "Not Applicable": { pill: "bg-fill-2 text-text-tertiary ring-separator-border",  bar: "bg-on-solid/15",    dot: "bg-background-primary-default",    days: "text-text-tertiary",   label: "Not applicable" },
 };
-const ORDER: State[] = ["Expired", "Expiring Soon", "Valid", "Missing"];
+const ORDER: State[] = ["Expired", "Expiring Soon", "Valid", "Missing", "Not Applicable"];
 
 function daysFromToday(date: string): number {
   const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -70,7 +71,7 @@ export function TruckComplianceView({ truck, onClose }: { truck: Truck; onClose:
   const docs = COMPLIANCE_DOCS.map((d) => {
     const date = truck[d.dateKey] as string;
     // With a date the status is never "Not Uploaded"; no date is this view's own "Missing".
-    const status = date ? getComplianceStatus(date, d.statusField) : "Not Uploaded";
+    const status = isNotApplicable(truck, d.key) ? "Not Applicable" : date ? getComplianceStatus(date, d.statusField) : "Not Uploaded";
     const state: State = status === "Not Uploaded" ? "Missing" : status;
     const cost = parseFloat(truck[d.expensesKey] as string);
     return {

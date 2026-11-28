@@ -44,6 +44,7 @@ export function ComplianceAlertBanner({
   expiringSoon,
   notUploaded = [],
   noCost = [],
+  notApplicable = [],
   href,
   actionLabel,
 }: {
@@ -53,6 +54,9 @@ export function ComplianceAlertBanner({
   notUploaded?: Item[];
   /** Documents uploaded with no cost entered (they count as ₹0 in Profitability). */
   noCost?: Item[];
+  /** Documents Admin marked Not Applicable (the truck doesn't need them): listed
+   *  folded at the bottom so they're still visible, never counted as a problem. */
+  notApplicable?: Item[];
   /** Omit both href and actionLabel to render without an action button —
    * for a page the alert already lives on. */
   href?: string;
@@ -80,6 +84,8 @@ export function ComplianceAlertBanner({
       chip: "bg-fill-2 text-text-secondary", dot: "bg-text-tertiary" },
     { key: "nocost", title: "No cost", items: noCost, folded: true,
       chip: "bg-accent-surface text-accent-text", dot: "bg-accent-solid" },
+    { key: "na", title: "Not applicable", items: notApplicable, folded: true,
+      chip: "border border-dashed border-separator-border bg-background-primary-default text-text-tertiary", dot: "bg-separator-border" },
   ] as Section[]).filter((s) => s.items.length > 0);
 
   const flip = (set: Set<string>, key: string) => {

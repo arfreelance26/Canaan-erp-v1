@@ -14,6 +14,7 @@ export const SOFTWARE_DESIGNATION_OPTIONS = [
   "Accounts",
   "Maintenance",
   "Yard Supervisor",
+  "Yard Coordinator",
   "Trip Sheet Register",
   "Auditor",
 ];

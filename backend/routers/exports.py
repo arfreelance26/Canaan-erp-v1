@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 import models
 from excel_utils import build_excel_response
-from security import PENDING_AUDIT_ROLES, get_current_user, require_roles, TokenUser
+from security import PENDING_AUDIT_ROLES, get_current_user, has_role, require_roles, roles_of, TokenUser
 
 router = APIRouter(prefix="/exports", tags=["Exports"])
 IST = ZoneInfo("Asia/Kolkata")
@@ -62,6 +62,10 @@ def export_sac_codes(db: Session = Depends(get_db)):
 # replaced them, with IDs masked and Our Staff limited to Admin.
 
 
+NA_LABELS = {"rc": "RC", "fc": "FC", "road_tax": "Road Tax", "insurance": "Insurance", "national_permit": "National Permit",
+             "local_permit": "Local Permit", "pollution_cert": "Pollution Certificate"}
+
+
 @router.get("/trucks")
 def export_trucks(
     from_date: Optional[str] = Query(None, description="Range start YYYY-MM-DD — keeps trucks with a compliance document expiring on/after this date"),
@@ -99,6 +103,7 @@ def export_trucks(
         "National Permit Number", "National Permit Date", "National Permit Expenses",
         "Local Permit Number", "Local Permit Date", "Local Permit Expenses",
         "Pollution Certificate Date", "Pollution Certificate Number", "Pollution Certificate Expenses",
+        "Not Applicable",
     ]
     data = [
         [
@@ -112,6 +117,7 @@ def export_trucks(
             r.national_permit_number, r.national_permit_date, r.national_permit_expenses,
             r.local_permit_number, r.local_permit_date, r.local_permit_expenses,
             r.pollution_certificate_date, r.pollution_certificate_number, r.pollution_certificate_expenses,
+            ", ".join(NA_LABELS.get(k, k) for k in (r.docs_not_applicable or {})),
         ]
         for r in rows
     ]
@@ -348,7 +354,7 @@ def preview_fuel_report(
 def _trip_report(db, from_date, to_date, search, trip_category, card, current_user):
     import trip_report
     start, end = _report_dates(from_date, to_date)
-    show_invoice = current_user.role not in trip_report.NO_INVOICE_ROLES
+    show_invoice = bool(roles_of(current_user.role) - set(trip_report.NO_INVOICE_ROLES))
     # Trip Summary (hire − expenses) is a profit figure: Admin only.
     show_profit = current_user.role == "Admin"
     return trip_report.build(db, start, end, search, trip_category or "", card or "All", show_invoice, show_profit)
@@ -393,7 +399,7 @@ def _attendance_report(db, category, from_date, to_date, search, current_user):
     import attendance_report
     if category not in ("driver", "staff"):
         raise HTTPException(400, "category must be 'driver' or 'staff'")
-    if current_user.role not in ATTENDANCE_ROLES[category]:
+    if not has_role(current_user, ATTENDANCE_ROLES[category]):
         raise HTTPException(403, f"Your role ({current_user.role}) can't open this report.")
     start, end = _report_dates(from_date, to_date)
     if not start or not end:
@@ -440,7 +446,7 @@ def _approvals_report(db, kind, from_date, to_date, search, tab, current_user):
     import approvals_report
     if kind not in approvals_report.KINDS:
         raise HTTPException(400, "kind must be leave, edit, deletion or maintenance")
-    if current_user.role not in approvals_report.ROLES[kind]:
+    if not has_role(current_user, approvals_report.ROLES[kind]):
         raise HTTPException(403, "You don't have access to this report.")
     start, end = _report_dates(from_date, to_date)
     return approvals_report.build(db, kind, start, end, search, tab or "")
@@ -486,7 +492,7 @@ def _resource_opts(kind, current_user, from_date, to_date, year, resource_type, 
     if kind not in resource_report.KINDS:
         raise HTTPException(400, "Unknown report.")
     allowed = resource_report.KIND_ROLES.get(kind)
-    if allowed and current_user.role not in allowed:
+    if allowed and not has_role(current_user, allowed):
         raise HTTPException(403, f"Your role ({current_user.role}) can't open this report.")
     start, end = _report_dates(from_date, to_date)
     if year is not None and not 2000 <= year <= 2100:

@@ -17,6 +17,7 @@ import { useBirthday } from "@/context/BirthdayContext";
 import { useSeason } from "@/context/SeasonContext";
 import { useFounding } from "@/context/FoundingContext";
 import dynamic from "next/dynamic";
+import { hasRole } from "@/lib/roles";
 
 // Celebration decor only draws on festive days, so it loads on demand.
 const LogoShine = dynamic(() => import("./FoundingDecor").then((m) => m.LogoShine));
@@ -109,7 +110,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
 
   // Maintenance Requests — the person's own rejected requests still to fix
   // (Maintenance's from the form, Trip Sheet Register's from trip-sheet repairs).
-  const canSeeMaintenanceRequests = isAdmin || user?.softwareDesignation === "Maintenance" || user?.softwareDesignation === "Trip Sheet Register";
+  const canSeeMaintenanceRequests = isAdmin || hasRole(user?.softwareDesignation, "Maintenance") || user?.softwareDesignation === "Trip Sheet Register";
   const [rejectedMaintenanceRequests, setRejectedMaintenanceRequests] = useState(0);
   const refreshRejectedMaintenanceRequests = useCallback(() => {
     if (!canSeeMaintenanceRequests) return;

@@ -25,7 +25,7 @@ import models
 from audit import record_audit
 from database import get_db
 from excel_utils import build_excel_response
-from security import TokenUser, get_current_user
+from security import TokenUser, get_current_user, has_role
 
 router = APIRouter(prefix="/documents", tags=["Proof and Documents"])
 
@@ -57,11 +57,11 @@ STAFF_DOCS = {"aadhar": ("aadhar_document_blob", "aadhar_file_name", "Aadhaar"),
 def _allowed(role: str) -> set[str]:
     if role == "Admin":
         return set(CATEGORIES)
-    return {c for c, (_, roles) in CATEGORIES.items() if role in roles}
+    return {c for c, (_, roles) in CATEGORIES.items() if has_role(role, roles)}
 
 
 def _require_page(user: TokenUser) -> set[str]:
-    if user.role not in PAGE_ROLES:
+    if not has_role(user, PAGE_ROLES):
         raise HTTPException(403, "You don't have access to Proof and Documents.")
     return _allowed(user.role)
 

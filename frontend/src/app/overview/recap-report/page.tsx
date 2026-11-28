@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { RiFileChart2Line as FileChart } from "@remixicon/react";
 import { useAuth } from "@/context/AuthContext";
 import { DailySummaryCard } from "@/components/dashboard/DailySummaryCard";
+import { hasRole } from "@/lib/roles";
 
 /** Admin only: the sidebar hides it from other roles, and this guard sends
  *  anyone else who opens the link back to the dashboard. */
@@ -13,7 +14,7 @@ const ALLOWED_ROLES = ["Admin"];
 export default function RecapReportPage() {
   const { user } = useAuth();
   const router = useRouter();
-  const isAllowed = !user || ALLOWED_ROLES.includes(user.softwareDesignation);
+  const isAllowed = !user || hasRole(user.softwareDesignation, ALLOWED_ROLES);
 
   useEffect(() => {
     if (!isAllowed) router.replace("/");

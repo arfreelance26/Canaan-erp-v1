@@ -1,4 +1,5 @@
 import type { JoshineExpression } from "@/lib/joshine";
+import { hasRole, isExcludedRole } from "@/lib/roles";
 
 /**
  * Guided tours, led by Joshine (components/joshine/joshine-tour.ts runs them
@@ -53,8 +54,8 @@ export type TourStep = {
 
 /** Whether a step is meant for this role (see TourStep.roles / notRoles). */
 export function stepIsForRole(step: TourStep, role: string | undefined): boolean {
-  if (step.roles && !(role && step.roles.includes(role))) return false;
-  if (step.notRoles && role && step.notRoles.includes(role)) return false;
+  if (step.roles && !(role && hasRole(role, step.roles))) return false;
+  if (step.notRoles && role && isExcludedRole(role, step.notRoles)) return false;
   return true;
 }
 

@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { RiTruckLine as TruckIcon, RiCheckLine as OkIcon } from "@remixicon/react";
 import type { Truck } from "@/types/truck";
 import type { Trip } from "@/types/trip";
-import { getComplianceStatus } from "@/lib/compliance";
+import { getComplianceStatus, isNotApplicable } from "@/lib/compliance";
 import { COMPLIANCE_CHECKS } from "@/hooks/useComplianceAlerts";
 import { Segmented } from "@/components/ui/Segmented";
 
@@ -23,6 +23,8 @@ type Node = {
   soon: string[];
   /** Documents with no expiry date entered (short names, e.g. "FC"). */
   missing: string[];
+  /** Documents Admin marked Not Applicable (short names): never a problem. */
+  notApplicable: string[];
   onRoad: Trip | null;
   assigned: Trip | null;
   idleDays: number | null;
@@ -96,8 +98,13 @@ export function FleetConstellationCard({
       const expired: string[] = [];
       const soon: string[] = [];
       const missing: string[] = [];
+      const notApplicable: string[] = [];
       for (const { field, label, dateKey } of COMPLIANCE_CHECKS) {
         const date = truck[dateKey] as string | undefined;
+        if (isNotApplicable(truck, field)) {
+          notApplicable.push(SHORT_LABEL[field] ?? label);
+          continue;
+        }
         if (!date) {
           missing.push(SHORT_LABEL[field] ?? label);
           continue;
@@ -129,6 +136,7 @@ export function FleetConstellationCard({
         expired,
         soon,
         missing,
+        notApplicable,
         onRoad,
         assigned,
         idleDays,
@@ -307,6 +315,9 @@ export function FleetConstellationCard({
                   {active.soon.slice(0, 3).map((l) => (
                     <p key={l} className="text-warning-text">● {l} expiring soon</p>
                   ))}
+                  {active.notApplicable.length > 0 && (
+                    <p className="text-text-tertiary">○ Not applicable: {active.notApplicable.join(", ")}</p>
+                  )}
                   {!attention(active) && <p className="flex items-center gap-1 text-success-text"><OkIcon className="size-3.5" />All documents valid</p>}
                 </div>
               </div>

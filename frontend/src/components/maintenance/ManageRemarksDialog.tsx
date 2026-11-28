@@ -8,6 +8,7 @@ import { useAuth } from "@/context/AuthContext";
 import { Dialog } from "@/components/ui/Dialog";
 import { showError, showSuccess } from "@/lib/feedback";
 import { cn } from "@/lib/utils";
+import { hasRole } from "@/lib/roles";
 
 const SECTIONS: { scenario: TyreRemarkScenario; title: string; hint: string }[] = [
   { scenario: "Attachment", title: "Attachment remarks", hint: "Shown under Remarks when attaching a tyre." },
@@ -24,7 +25,7 @@ type Props = {
 // Maintenance and Admin can change them, matching the server's permissions.
 export function ManageRemarksDialog({ open, onClose }: Props) {
   const { user } = useAuth();
-  const canEdit = user?.softwareDesignation === "Maintenance" || user?.softwareDesignation === "Admin";
+  const canEdit = hasRole(user?.softwareDesignation, "Maintenance") || user?.softwareDesignation === "Admin";
   const [presets, setPresets] = useState<TyreRemarkPreset[]>([]);
   const [drafts, setDrafts] = useState<Record<TyreRemarkScenario, string>>({ Attachment: "", Removal: "", Swap: "" });
 

@@ -517,7 +517,8 @@ def data_health(db: Session, all_trips: list[dict], empties: list[dict] | None =
     docs = 0
     for truck in db.query(models.Truck).filter(models.Truck.deleted_at.is_(None)).all():
         docs += sum(1 for cost, expiry, _ in COMPLIANCE_COST_DOCS
-                    if getattr(truck, expiry) and not float(getattr(truck, cost) or 0) > 0)
+                    if getattr(truck, expiry) and not float(getattr(truck, cost) or 0) > 0
+                    and not truck.doc_not_applicable(expiry))
     return {
         # Trips charged on their sheet's km: no Approx KM and no route km
         # (scripts/fill_route_distances.py fills the routes).

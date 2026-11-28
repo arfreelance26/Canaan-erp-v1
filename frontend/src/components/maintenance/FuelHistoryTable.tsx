@@ -5,6 +5,7 @@ import type { FuelLog } from "@/types/fuel-log";
 import { RiGasStationLine as Fuel, RiHistoryLine as History } from "@remixicon/react";
 import { TruckTiles, type TruckView } from "@/components/fleet/TruckTiles";
 import { formatDate } from "@/lib/format-date";
+import { hasRole } from "@/lib/roles";
 
 type FuelHistoryTableProps = {
   trucks: Truck[];
@@ -22,7 +23,7 @@ export function FuelHistoryTable({ trucks, view, fuelLogs, onViewHistory, onEnte
   const { user: authUser } = useAuth();
   const isAdmin = authUser?.softwareDesignation === "Admin";
   // Fuel history is open to the Maintenance team as well as Admin.
-  const canViewFuelHistory = isAdmin || authUser?.softwareDesignation === "Maintenance";
+  const canViewFuelHistory = isAdmin || hasRole(authUser?.softwareDesignation, "Maintenance");
 
   // Per truck: its newest fill, and the newest believable mileage.
   const byTruck = useMemo(() => {

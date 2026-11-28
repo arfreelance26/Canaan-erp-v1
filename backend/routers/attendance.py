@@ -851,7 +851,7 @@ def lookup_applicant(code: str, db: Session = Depends(get_db)):
     staff = db.query(models.Staff).filter(models.Staff.staff_id == code_upper).first()
     if staff:
         return schemas.ApplicantLookupOut(
-            category=staff.software_designation if staff.software_designation in ["Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor"] else "Trip Sheet Register",
+            category=staff.software_designation if staff.software_designation in ["Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Yard Coordinator"] else "Trip Sheet Register",
             applicant_id=staff.id,
             applicant_name=staff.name,
             applicant_code=staff.staff_id
@@ -861,7 +861,7 @@ def lookup_applicant(code: str, db: Session = Depends(get_db)):
 # Staff designations that map straight onto a leave category; anything else files as "Trip Sheet Register".
 _LEAVE_STAFF_CATEGORIES = {
     "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance",
-    "Trip Sheet Register", "Yard Supervisor", "Auditor",
+    "Trip Sheet Register", "Yard Supervisor", "Auditor", "Yard Coordinator",
 }
 
 

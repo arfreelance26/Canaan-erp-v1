@@ -510,19 +510,20 @@ def get_compliance(db: Session = Depends(get_db)):
     result = []
     for truck in trucks:
         docs = [
-            {"doc": "Fitness Certificate", "expiry": truck.fc_expiry_date},
-            {"doc": "Road Tax", "expiry": truck.road_tax_date},
-            {"doc": "National Permit", "expiry": truck.national_permit_date},
-            {"doc": "Pollution Certificate", "expiry": truck.pollution_certificate_date},
-            {"doc": "Insurance", "expiry": truck.insurance_expiry_date},
+            {"doc": "Fitness Certificate", "field": "fc_expiry_date"},
+            {"doc": "Road Tax", "field": "road_tax_date"},
+            {"doc": "National Permit", "field": "national_permit_date"},
+            {"doc": "Pollution Certificate", "field": "pollution_certificate_date"},
+            {"doc": "Insurance", "field": "insurance_expiry_date"},
         ]
         for d in docs:
+            expiry = getattr(truck, d["field"])
             result.append({
                 "truck_id": truck.id,
                 "registration_number": truck.registration_number,
                 "document": d["doc"],
-                "expiry_date": str(d["expiry"]) if d["expiry"] else None,
-                "status": _compliance_status(d["expiry"]),
+                "expiry_date": str(expiry) if expiry else None,
+                "status": "Not Applicable" if truck.doc_not_applicable(d["field"]) else _compliance_status(expiry),
             })
     return result
 

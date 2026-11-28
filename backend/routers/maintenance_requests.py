@@ -41,7 +41,7 @@ from routers.maintenance import (
     PROOF_IMAGE_MIMES, PROOF_MAX_BYTES, PROOF_MAX_IMAGES, PROOF_MAX_PDFS,
     _apply_maintenance_by, _clean_items, _proof_mime, check_new_record, create_record,
 )
-from security import TokenUser, get_current_user, require_roles
+from security import TokenUser, get_current_user, has_role, require_roles
 from websocket_manager import emit
 
 router = APIRouter(prefix="/maintenance-requests", tags=["Maintenance Approvals"])
@@ -62,7 +62,7 @@ trip_checker = require_roles("Maintenance")  # "No In-Trip Repair" — Admin alw
 
 
 def _is_approver(user: TokenUser) -> bool:
-    return user.role in APPROVER_ROLES
+    return has_role(user, APPROVER_ROLES)
 
 
 def _mine(user: TokenUser):
@@ -170,6 +170,7 @@ def _reset_state(trip: models.Trip) -> None:
     trip.in_trip_completed_by = trip.in_trip_completed_at = None
     trip.in_trip_decided_by = trip.in_trip_decided_at = None
     trip.in_trip_return_reason = None
+    trip.in_trip_returned_by = trip.in_trip_returned_at = None
 
 
 def _clear_no_repair(db: Session, trip_id: int | None) -> None:
@@ -239,7 +240,7 @@ def submit_request(
     if complete:
         if not in_trip or schedule:
             raise HTTPException(400, "Only an in-trip repair with its cost can be added and marked complete together.")
-        if current_user.role not in ("Admin", "Maintenance"):
+        if not has_role(current_user, ("Admin", "Maintenance")):
             raise HTTPException(403, f"Your role ({current_user.role}) can't mark in-trip repairs complete.")
     if in_trip:
         _check_repair_trip(db, trip_id, payload.truck_id)
@@ -257,13 +258,19 @@ def submit_request(
         _clear_no_repair(db, trip_id)          # a trip with a repair can't be "No repairs"
     if in_trip and not schedule:
         _record(db, req, AUTO_APPROVED)
+    resent = None
     if complete:
         db.flush()
-        _complete(db, db.get(models.Trip, trip_id), current_user)
+        trip = db.get(models.Trip, trip_id)
+        was_returned = trip.in_trip_state == "returned"
+        _complete(db, trip, current_user)
+        resent = trip if was_returned else None
     db.commit()
     db.refresh(req)
     if complete:
         emit("trip_updated", {"id": trip_id})
+    if resent is not None:
+        _emit_resent(resent, current_user)
     _changed()
     return _out(db, [req])[0]
 
@@ -294,7 +301,7 @@ async def upload_request_proof(
     on_record = req.kind == IN_TRIP and req.status == "Approved" and req.record_id is not None
     if req.status not in ("Pending", "Scheduled") and not on_record:
         raise HTTPException(409, "This request has already been decided.")
-    if not _is_submitter(req, current_user) and not _is_approver(current_user) and current_user.role not in SCHEDULE_EDITOR_ROLES:
+    if not _is_submitter(req, current_user) and not _is_approver(current_user) and not has_role(current_user, SCHEDULE_EDITOR_ROLES):
         raise HTTPException(403, "Only the person who submitted this request can add files to it.")
     if on_record:
         have = (db.query(func.count(models.MaintenanceProof.id))
@@ -430,7 +437,7 @@ def download_request_proof(request_id: int, proof_id: int, db: Session = Depends
 # ── Scheduled jobs (cost added later) ─────────────────────────────────────────
 
 def _can_edit_scheduled(req: models.MaintenanceRequest, user: TokenUser) -> bool:
-    return _is_submitter(req, user) or user.role in SCHEDULE_EDITOR_ROLES
+    return _is_submitter(req, user) or has_role(user, SCHEDULE_EDITOR_ROLES)
 
 
 @router.get("/scheduled", response_model=list[schemas.MaintenanceRequestOut])
@@ -577,6 +584,11 @@ def _status(trip: models.Trip, count: int) -> dict:
         "decided_by": trip.in_trip_decided_by if state in ("verified", "returned") else None,
         "decided_at": trip.in_trip_decided_at if state in ("verified", "returned") else None,
         "return_reason": trip.in_trip_return_reason if state == "returned" else None,
+        # Sent back earlier and sent again: what to re-check.
+        "resent": bool(state == "complete" and trip.in_trip_return_reason),
+        "last_return_reason": trip.in_trip_return_reason if state == "complete" else None,
+        "last_returned_by": trip.in_trip_returned_by if state == "complete" and trip.in_trip_return_reason else None,
+        "last_returned_at": trip.in_trip_returned_at if state == "complete" and trip.in_trip_return_reason else None,
     }
 
 
@@ -668,15 +680,24 @@ def _complete(db: Session, trip: models.Trip, user: TokenUser) -> list[models.Ma
     return repairs
 
 
+def _emit_resent(trip: models.Trip, user: TokenUser) -> None:
+    """A sent-back set was sent again: tell the verifiers (Accounts / Admin)."""
+    emit("in_trip_resent", {"trip_db_id": trip.id, "trip_id_str": trip.trip_id, "by": user.name,
+                            "vehicle_id": trip.vehicle_id or ""})
+
+
 @router.put("/trips/{trip_id}/in-trip-complete")
 def mark_in_trip_complete(trip_id: int, db: Session = Depends(get_db), current_user: TokenUser = Depends(trip_checker)):
     """Update In-Trip Repair Record → "Mark as Complete": every repair of this
-    trip is in; the set goes to Maintenance Approvals for verification."""
+    trip is in; the set goes to Trip Verification (Verify Trip) to be checked."""
     trip = _repair_trip(db, trip_id)
+    was_returned = trip.in_trip_state == "returned"
     repairs = _complete(db, trip, current_user)
     db.commit()
     db.refresh(trip)
     emit("trip_updated", {"id": trip.id})
+    if was_returned:
+        _emit_resent(trip, current_user)
     _changed()
     return _status(trip, len(repairs))
 
@@ -699,7 +720,7 @@ def sent_back_fix(db: Session, record: models.MaintenanceRecord, user: TokenUser
     """Maintenance may fix (edit) an in-trip repair straight away, without an
     Edit Request, while its trip's set is sent back: the set is verified again
     once marked complete, and that checks the fix."""
-    if user.role not in ("Admin", "Maintenance") or not record.trip_id:
+    if not has_role(user, ("Admin", "Maintenance")) or not record.trip_id:
         return False
     trip = db.get(models.Trip, record.trip_id)
     if trip is None or trip.in_trip_state != "returned":
@@ -757,6 +778,19 @@ def trip_in_trip_repairs(trip_id: int, db: Session = Depends(get_db), current_us
     return out
 
 
+@router.get("/in-trip-resent")
+def in_trip_resent(db: Session = Depends(get_db), current_user: TokenUser = Depends(approver)):
+    """Sets sent back and then sent again by Maintenance, waiting in Trip
+    Verification: the bell's "sent again" notice (Accounts / Admin)."""
+    trips = (db.query(models.Trip)
+             .filter(models.Trip.in_trip_state == "complete", models.Trip.in_trip_return_reason.isnot(None),
+                     models.Trip.deleted_at.is_(None))
+             .order_by(models.Trip.in_trip_completed_at.desc()).limit(100).all())
+    return [{"trip_id": t.id, "trip_code": t.trip_id, "vehicle_id": t.vehicle_id or "",
+             "sent_by": t.in_trip_completed_by, "sent_at": t.in_trip_completed_at,
+             "reason": t.in_trip_return_reason, "returned_by": t.in_trip_returned_by} for t in trips]
+
+
 @router.get("/in-trip-sets")
 def in_trip_sets(state: str = "complete", db: Session = Depends(get_db), current_user: TokenUser = Depends(approver)):
     """Maintenance Approvals: trips whose in-trip repairs were marked complete
@@ -789,19 +823,51 @@ def in_trip_sets(state: str = "complete", db: Session = Depends(get_db), current
     return rows
 
 
+def _verify_set(db: Session, trip: models.Trip, user: TokenUser) -> None:
+    """The trip's in-trip repairs are right (the caller commits)."""
+    now = datetime.now(timezone.utc)
+    trip.in_trip_state = "verified"
+    trip.in_trip_decided_by = user.name
+    trip.in_trip_decided_at = now
+    trip.in_trip_return_reason = None
+    trip.in_trip_returned_by = trip.in_trip_returned_at = None
+    for r in _set_repairs(db, [trip.id]):
+        if r.seen_at is None:
+            r.seen_at, r.seen_by_name = now, user.name
+
+
+def check_in_trip_for_verification(db: Session, trip: models.Trip, in_trip_ok: bool, user: TokenUser) -> bool:
+    """Verify Trip → Confirm Verification: the in-trip repairs must be settled.
+    Open (still being entered) or sent back → refused. Marked complete → the
+    verifier must have ticked them, and they're verified with the trip (the
+    caller commits). Not checked / no repair / already verified → fine (soft:
+    an unchecked trip only gets a warning in the window). True if verified now."""
+    count = int(_in_trip_counts(db, [trip.id]).get(trip.id, 0))
+    state = (trip.in_trip_state or "repairs") if count else None
+    if state == "repairs":
+        raise HTTPException(409, f"{trip.trip_id}'s in-trip repairs are still being entered by Maintenance. "
+                                 "Wait until they mark them complete.")
+    if state == "returned":
+        raise HTTPException(409, f"{trip.trip_id}'s in-trip repairs were sent back to Maintenance. "
+                                 "Wait for the corrected version.")
+    if state == "complete":
+        if not has_role(user, ("Admin", "Accounts")):
+            raise HTTPException(403, "Only Accounts can verify in-trip repairs.")
+        if not in_trip_ok:
+            raise HTTPException(409, f"Check {trip.trip_id}'s in-trip repairs (tick them) before confirming.")
+        _verify_set(db, trip, user)
+        return True
+    return False
+
+
 @router.put("/trips/{trip_id}/in-trip-verify")
 def verify_in_trip_set(trip_id: int, db: Session = Depends(get_db), current_user: TokenUser = Depends(approver)):
-    """Maintenance Approvals → Verify: the trip's in-trip repairs are right."""
+    """Verify the trip's in-trip repairs on their own (Verify Trip does it with
+    Confirm Verification; kept for Admin tools and older screens)."""
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).with_for_update().first()
     if trip is None or trip.in_trip_state != "complete":
         raise HTTPException(409, "This trip's in-trip repairs aren't waiting for verification.")
-    now = datetime.now(timezone.utc)
-    trip.in_trip_state = "verified"
-    trip.in_trip_decided_by = current_user.name
-    trip.in_trip_decided_at = now
-    for r in _set_repairs(db, [trip.id]):
-        if r.seen_at is None:
-            r.seen_at, r.seen_by_name = now, current_user.name
+    _verify_set(db, trip, current_user)
     db.commit()
     db.refresh(trip)
     emit("trip_updated", {"id": trip.id})
@@ -814,14 +880,15 @@ def return_in_trip_set(
     trip_id: int, body: schemas.MaintenanceRejectIn,
     db: Session = Depends(get_db), current_user: TokenUser = Depends(approver),
 ):
-    """Maintenance Approvals → Send Back: the set goes back to the trip list with
-    the reason; its repairs stay on the record until fixed or rejected one by one."""
+    """Verify Trip → in-trip repairs ✗: the set goes back to Maintenance with the
+    reason (the trip can't be verified until it's sent again); its repairs stay
+    on the record until fixed or rejected one by one."""
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).with_for_update().first()
     if trip is None or trip.in_trip_state != "complete":
         raise HTTPException(409, "This trip's in-trip repairs aren't waiting for verification.")
     trip.in_trip_state = "returned"
-    trip.in_trip_decided_by = current_user.name
-    trip.in_trip_decided_at = datetime.now(timezone.utc)
+    trip.in_trip_decided_by = trip.in_trip_returned_by = current_user.name
+    trip.in_trip_decided_at = trip.in_trip_returned_at = datetime.now(timezone.utc)
     trip.in_trip_return_reason = body.reason
     db.commit()
     db.refresh(trip)
@@ -951,8 +1018,14 @@ def sync_trip_repairs(db: Session, trip: models.Trip, truck: models.Truck, lines
             r.reject_reason = "Removed or changed on the trip sheet after approval."
         # Rejected lines that are no longer on the sheet just stay rejected.
 
-    # Records created before approvals existed (no request behind them).
-    for rec in db.query(models.MaintenanceRecord).filter(models.MaintenanceRecord.trip_id == trip.id).all():
+    # Records created before approvals existed (no request behind them). A record
+    # with any request behind it isn't one of those: in-trip repairs (Update
+    # In-Trip Repair Record) carry the trip too, and are never on the sheet.
+    trip_records = db.query(models.MaintenanceRecord).filter(models.MaintenanceRecord.trip_id == trip.id).all()
+    if trip_records:
+        tracked_records |= {rid for (rid,) in db.query(models.MaintenanceRequest.record_id).filter(
+            models.MaintenanceRequest.record_id.in_([r.id for r in trip_records]))}
+    for rec in trip_records:
         if rec.id in tracked_records:
             continue
         sig = _line_sig({

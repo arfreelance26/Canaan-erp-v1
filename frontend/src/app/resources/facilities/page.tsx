@@ -19,6 +19,7 @@ import { FacilityDeletionReasonDialog } from "@/components/facilities/FacilityDe
 import { formatDateTime } from "@/lib/format-date";
 import { showError, showSuccess } from "@/lib/feedback";
 import { cn } from "@/lib/utils";
+import { hasRole } from "@/lib/roles";
 
 const EditRequestDialog = dynamic(() => import("@/components/attendance/EditRequestDialog").then((m) => m.EditRequestDialog));
 
@@ -46,7 +47,7 @@ export default function OurFacilitiesPage() {
   const router = useRouter();
   const role = user?.softwareDesignation ?? "";
   const isAdmin = role === "Admin";
-  const allowed = !user || ALLOWED_ROLES.includes(role);
+  const allowed = !user || hasRole(role, ALLOWED_ROLES);
 
   const [tab, setTab] = useState<Tab>("CFS");
   const [view, setView] = useState<FacilityView>("cards");

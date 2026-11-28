@@ -60,6 +60,14 @@ class BranchEditEvent(Base):
 # Resource Hub
 # ---------------------------------------------------------------------------
 
+# A truck document's key (compliance_records.DOCS) by its expiry/validity column.
+DOC_KEY_BY_DATE = {
+    "rc_validity_date": "rc", "fc_expiry_date": "fc", "road_tax_date": "road_tax",
+    "insurance_expiry_date": "insurance", "national_permit_date": "national_permit",
+    "local_permit_date": "local_permit", "pollution_certificate_date": "pollution_cert",
+}
+
+
 class Truck(Base):
     __tablename__ = "trucks"
 
@@ -123,6 +131,11 @@ class Truck(Base):
     national_permit_proof_blob = Column(LargeBinary(length=26214400))
     local_permit_proof_blob = Column(LargeBinary(length=26214400))
     pollution_certificate_blob = Column(LargeBinary(length=26214400))
+    # Documents this truck doesn't need (e.g. no National Permit — it runs only
+    # inside the state), marked by Admin with a reason:
+    #   {doc key: {"reason": str, "by": str, "at": ISO time}}
+    # They're left out of every expired / not uploaded / no cost count and reminder.
+    docs_not_applicable = Column(JSON, nullable=True)
     # Vehicle Images (Truck form → top section). photo_blob above is the
     # "Vehicle Identity Image" shown on the Our Fleet card. The four views are
     # deferred so the truck list never pulls their bytes.
@@ -135,6 +148,11 @@ class Truck(Base):
     left_view_blob = deferred(Column(LargeBinary(length=26214400)))
     right_view_blob = deferred(Column(LargeBinary(length=26214400)))
     version = Column(Integer, default=1, nullable=False)
+
+    def doc_not_applicable(self, doc: str) -> bool:
+        """Is this document marked Not Applicable? doc: its key ("national_permit")
+        or its expiry column ("national_permit_date")."""
+        return bool((self.docs_not_applicable or {}).get(DOC_KEY_BY_DATE.get(doc, doc)))
     # Soft delete — "Our Fleet" -> Delete sets this instead of removing the row,
     # so fuel/adblue/maintenance logs, tyre fitments, compliance history, and
     # branch history (all FK'd to trucks.id) keep resolving the truck instead
@@ -251,7 +269,7 @@ class Staff(Base):
     department = Column(String(100))
     designation = Column(String(100))
     software_designation = Column(
-        Enum("Admin", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor"),
+        Enum("Admin", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor", "Yard Coordinator"),
         nullable=False,
         default="Trip Sheet Register",
     )
@@ -399,17 +417,23 @@ class Customer(Base):
 class CustomerEditEvent(Base):
     """Who edited a Customer record and when — same pattern as
     DriverEditEvent/StaffEditEvent. Logs the action only (not a field-level
-    diff). Scoped to the core Customer record only (name, GSTIN, contact,
-    etc.) — edits to a customer's Origins/Destinations/Pricing sub-resources
-    are a separate editing surface and out of scope here."""
+    diff) for the customer and everything under it: the customer's details,
+    Customer Pricing, Final Customer Pricing, routes and origins — each with
+    `details` (what, before → after, and for final pricing where from).
+    No foreign key on customer_id on purpose: the history outlives a permanent
+    delete (customer_name keeps who it was)."""
     __tablename__ = "customer_edit_events"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    customer_id = Column(Integer, ForeignKey("customers.id", ondelete="CASCADE"), nullable=False)
-    event = Column(Enum("Customer Created", "Customer Edited", "Customer Deleted", "Customer Restored"), nullable=False)
+    customer_id = Column(Integer, nullable=False)
+    customer_name = Column(String(200), nullable=True)
+    event = Column(Enum("Customer Created", "Customer Edited", "Customer Deleted", "Customer Restored", "Customer Permanently Deleted", "Pricing Added", "Pricing Edited", "Pricing Deleted", "Final Pricing Added", "Final Pricing Edited", "Final Pricing Deleted", "Route Added", "Route Edited", "Route Deleted", "Origin Added", "Origin Deleted"), nullable=False)
     actor_name = Column(String(100), nullable=False)
     actor_role = Column(String(50), nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    # Final pricing changes: the route, before → after, and where it was done
+    # ("from Verify Trip TRP-2624" / "from Our Customers").
+    details = Column(Text, nullable=True)
 
 
 class CustomerOrigin(Base):
@@ -775,6 +799,10 @@ class Trip(Base):
     in_trip_decided_by = Column(String(100), nullable=True)
     in_trip_decided_at = Column(DateTime, nullable=True)
     in_trip_return_reason = Column(Text, nullable=True)
+    # Who sent the set back, kept after Maintenance sends it again (in_trip_decided_*
+    # is cleared then), so the verifier sees what to re-check.
+    in_trip_returned_by = Column(String(100), nullable=True)
+    in_trip_returned_at = Column(DateTime, nullable=True)
     trip_sheet_received = Column(Boolean, default=False, nullable=False)
     trip_sheet_received_at = Column(DateTime, nullable=True)
     trip_sheet_received_by = Column(String(100), nullable=True)
@@ -1122,7 +1150,7 @@ class LeaveRequest(Base):
     __tablename__ = "leave_requests"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    category = Column(Enum("Driver", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor"), nullable=False)
+    category = Column(Enum("Driver", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor", "Yard Coordinator"), nullable=False)
     applicant_id = Column(Integer, nullable=False)                      # driver.id or staff.id
     applicant_name = Column(String(100), nullable=False)
     applicant_code = Column(String(20))                                 # CGI-D001 / STF-1001

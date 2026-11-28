@@ -196,6 +196,50 @@ def test_customer_origins_routes_and_pricing(api):
     assert api.get(f"/customers/{cid}/destinations") == []
 
 
+
+def test_final_pricing_changes_are_logged_and_limited_to_admin_and_accounts(api, api_as):
+    cid = api.post("/customers", json={"name": f"Pytest Customer {tag()}"})["id"]
+    api.post(f"/customers/{cid}/origins", json={"origin_name": f"PT ORIGIN {tag()}"})
+    route = api.post(f"/customers/{cid}/destinations", json={
+        "destination_name": f"PT DEST {tag()}", "destination_state": "Kerala", "origin_state": "Tamil Nadu",
+        "cargo_classification": "EXPORT", "container_type": "20 FT CONTAINER", "approx_distance_km": 300,
+    })
+    body = {"customer_destination_id": route["id"], "customer_destination": route["destination_name"],
+            "actual_hire_amount": 24000, "accounts_hire_amount": 22000}
+
+    # Only Admin and Accounts may add, change or delete a final price.
+    for role in ("Commercial Manager", "Maintenance"):
+        api_as(role).post(f"/customers/{cid}/final-pricing", json=body, expect=403)
+    accounts = api_as("Accounts")
+    final = accounts.post(f"/customers/{cid}/final-pricing", json=body)
+    api_as("Commercial Manager").put(f"/customers/{cid}/final-pricing/{final['id']}",
+                                     json={"accounts_hire_amount": 1}, expect=403)
+
+    # Changed from Verify Trip: the history says what, by whom and from where.
+    edited = accounts.put(f"/customers/{cid}/final-pricing/{final['id']}?source=Verify Trip TRP-9999",
+                          json={"actual_hire_amount": 24000, "accounts_hire_amount": 20000,
+                                "client_version": final["version"]})
+    assert float(edited["accounts_hire_amount"]) == 20000
+    # A stale version is refused (someone else changed it meanwhile).
+    accounts.put(f"/customers/{cid}/final-pricing/{final['id']}", json={
+        "actual_hire_amount": 24000, "accounts_hire_amount": 19000, "client_version": final["version"]}, expect=409)
+    # Saving the same amounts again logs nothing.
+    accounts.put(f"/customers/{cid}/final-pricing/{final['id']}", json={
+        "actual_hire_amount": 24000, "accounts_hire_amount": 20000})
+    api.delete(f"/customers/{cid}/final-pricing/{final['id']}")
+
+    mine = [e for e in api.get("/customers/edit-events") if e["customer_id"] == cid and e["event"].startswith("Final")]
+    assert [e["event"] for e in mine] == ["Final Pricing Deleted", "Final Pricing Edited", "Final Pricing Added"]
+    deleted, edit, added = mine
+    dest = route["destination_name"]
+    assert added["details"] == f"{dest} · Actual Hire Amount ₹24,000 · Hire Amount as per Accounts ₹22,000 · from Our Customers"
+    assert edit["details"] == f"{dest} · Hire Amount as per Accounts ₹22,000 → ₹20,000 · from Verify Trip TRP-9999"
+    assert edit["actor_role"] == "Accounts"
+    assert deleted["details"].endswith("Hire Amount as per Accounts ₹20,000 · from Our Customers")
+
+    api.delete(f"/customers/{cid}")
+    api.delete(f"/customers/{cid}/permanent")
+
 def test_vendor_picture_is_saved_with_the_vendor(api):
     vendor = api.post("/vendors", json={"name": f"Pytest Vendor {tag()}", "avatar_style": "notionists", "avatar_seed": "k3f9x2ab"})
     assert vendor["avatar_style"] == "notionists" and vendor["avatar_seed"] == "k3f9x2ab"
@@ -219,3 +263,61 @@ def test_customer_picture_is_saved_with_the_customer(api):
     assert api.put(f"/customers/{cid}", json={"phone": "9000000000"})["avatar_seed"] == "a9b8c7"   # other edits keep it
     api.put(f"/customers/{cid}", json={"avatar_style": "cartoon"}, expect=422)
     api.put(f"/customers/{cid}", json={"avatar_seed": "x" * 41}, expect=422)
+
+
+def test_customer_edit_history_logs_every_change_with_before_and_after(api, api_as):
+    """Our Customers → Edit History: the customer's details, Customer Pricing,
+    routes and origins — each change with before → after; a save with nothing
+    changed isn't logged; the history outlives a permanent delete."""
+    name = f"Pytest Customer {tag()}"
+    cid = api.post("/customers", json={"name": name, "phone": "9800000000"})["id"]
+
+    def mine(prefix=""):
+        return [e for e in api.get("/customers/edit-events") if e["customer_id"] == cid and e["event"].startswith(prefix)]
+
+    c = api.get(f"/customers/{cid}")
+    api.put(f"/customers/{cid}", json={"name": name, "phone": "9800000000", "client_version": c["version"]})
+    assert [e["event"] for e in mine("Customer")] == ["Customer Created"]          # nothing changed: not logged
+    c = api.get(f"/customers/{cid}")
+    api.put(f"/customers/{cid}", json={"name": name, "phone": "9711111111", "client_version": c["version"]})
+    assert mine("Customer Edited")[0]["details"] == "Phone 9800000000 → 9711111111"
+
+    origin = api.post(f"/customers/{cid}/origins", json={"origin_name": "PT TUTICORIN"})
+    dest_name = f"PT DEST {tag()}"
+    route = api.post(f"/customers/{cid}/destinations", json={
+        "destination_name": dest_name, "destination_state": "Kerala", "origin_state": "Tamil Nadu",
+        "cargo_classification": "EXPORT", "container_type": "20 FEET", "approx_distance_km": 300})
+    assert mine("Route Added")[0]["details"] == f"{dest_name} · Tamil Nadu → Kerala · EXPORT / 20 FEET · Approx KM 300 km"
+    api.put(f"/customers/{cid}/destinations/{route['id']}", json={
+        "destination_name": dest_name, "destination_state": "Kerala", "origin_state": "Tamil Nadu",
+        "cargo_classification": "EXPORT", "container_type": "20 FEET", "approx_distance_km": 340})
+    assert mine("Route Edited")[0]["details"] == f"{dest_name} · Approx KM 300 km → 340 km"
+
+    price = api.post(f"/customers/{cid}/pricing", json={"customer_destination_id": route["id"], "rate": 22000})
+    assert mine("Pricing Added")[0]["details"] == f"{dest_name} · Hire Amount ₹22,000"
+    api.put(f"/customers/{cid}/pricing/{price['id']}", json={"customer_destination_id": route["id"], "rate": 24000,
+                                                              "status": "INACTIVE"})
+    assert mine("Pricing Edited")[0]["details"] == f"{dest_name} · Hire Amount ₹22,000 → ₹24,000 · Status ACTIVE → INACTIVE"
+    api.put(f"/customers/{cid}/pricing/{price['id']}", json={"customer_destination_id": route["id"], "rate": 24000,
+                                                              "status": "INACTIVE"})
+    assert len(mine("Pricing Edited")) == 1                                          # same values: not logged
+
+    # Only the roles that open Our Customers may change pricing, routes and origins.
+    for role in ("Maintenance", "Yard Supervisor"):
+        api_as(role).put(f"/customers/{cid}/pricing/{price['id']}", json={"rate": 1}, expect=403)
+        api_as(role).post(f"/customers/{cid}/destinations", json={"destination_name": "X"}, expect=403)
+        api_as(role).delete(f"/customers/{cid}/origins/{origin['id']}", expect=403)
+    api_as("Commercial Manager").put(f"/customers/{cid}/pricing/{price['id']}", json={
+        "customer_destination_id": route["id"], "rate": 25000, "status": "INACTIVE"})
+    assert mine("Pricing Edited")[0]["actor_role"] == "Commercial Manager"
+
+    api.delete(f"/customers/{cid}/pricing/{price['id']}")
+    api.delete(f"/customers/{cid}/destinations/{route['id']}")
+    api.delete(f"/customers/{cid}/origins/{origin['id']}")
+    assert {e["event"] for e in mine()} >= {"Origin Added", "Origin Deleted", "Route Deleted", "Pricing Deleted"}
+
+    api.delete(f"/customers/{cid}")
+    api.delete(f"/customers/{cid}/permanent")
+    after = mine()
+    assert after[0]["event"] == "Customer Permanently Deleted"
+    assert all(e["customer_name"] == name for e in after)                          # kept, with the name

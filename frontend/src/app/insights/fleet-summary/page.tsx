@@ -11,7 +11,7 @@ import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { DateRangePill } from "@/components/ui/DateRangePill";
 import { ReportViewButton } from "@/components/ui/ReportViewButton";
 import type { TripReport } from "@/lib/trip-report-pdf";
-import { getComplianceStatus, type ComplianceField } from "@/lib/compliance";
+import { getComplianceStatus, isNotApplicable, type ComplianceField } from "@/lib/compliance";
 import { showError } from "@/lib/feedback";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { RiTruckLine as TruckIcon, RiHistoryLine as History, RiFileSearchLine as FileSearch, RiCloseLine as X, RiLoader4Line as Loader2, RiShieldCheckLine as ShieldCheck, RiDashboard3Line as Gauge, RiToolsLine as Wrench, RiArrowRightLine as ArrowRight } from "@remixicon/react";
@@ -287,12 +287,15 @@ function TripHistoryDialog({ truck, onClose }: TripHistoryDialogProps) {
 // useComplianceAlerts) instead of a locally re-implemented flat 30-day
 // threshold — otherwise the same truck/document could show "Valid" here
 // while the Dashboard flags it "Expiring Soon"/"Expired".
-function ExpiryBadge({ date, field }: { date: string; field: ComplianceField }) {
-  const label = date
-    ? new Date(date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
-    : "Not Uploaded";
-  const status = getComplianceStatus(date, field);
+function ExpiryBadge({ date, field, na = false }: { date: string; field: ComplianceField; na?: boolean }) {
+  const label = na
+    ? "Not Applicable"
+    : date
+      ? new Date(date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+      : "Not Uploaded";
+  const status = getComplianceStatus(date, field, na);
   const cls =
+    status === "Not Applicable" ? "bg-fill-2 text-text-tertiary border-dashed border-separator-border" :
     status === "Expired"        ? "bg-danger-surface text-danger-text border-danger-border" :
     status === "Expiring Soon"  ? "bg-warning-surface text-warning-text border-warning-border" :
     status === "Not Uploaded"   ? "bg-fill-2 text-text-secondary border-separator-border" :
@@ -385,7 +388,7 @@ function TruckDetailsDialog({ truck, onClose }: TruckDetailsDialogProps) {
               ].map(({ label, date, field }) => (
                 <div key={label} className="flex items-center justify-between rounded-lg border border-separator-border bg-background-primary-default px-4 py-2.5">
                   <span className="text-caption-1-semibold text-text-secondary">{label}</span>
-                  <ExpiryBadge date={date} field={field} />
+                  <ExpiryBadge date={date} field={field} na={isNotApplicable(truck, field)} />
                 </div>
               ))}
             </div>

@@ -79,7 +79,8 @@ def _day(dt) -> date | None:
 def _ctx(db: Session, user_role: str, user_id: int | None) -> dict:
     """Names and edit requests the pages show next to each trip."""
     reqs = db.query(models.EditApprovalRequest).filter(models.EditApprovalRequest.resource_type.in_(TRIP_REQUEST_RESOURCES))
-    if user_role not in SEE_ALL_REQUESTS:                     # Trip Sheet Register sees their own requests, as on the page
+    from security import has_role
+    if not has_role(user_role, SEE_ALL_REQUESTS):                     # Trip Sheet Register sees their own requests, as on the page
         reqs = reqs.filter(models.EditApprovalRequest.staff_db_id == (user_id or -1))
     by_trip = defaultdict(set)
     for r in reqs:

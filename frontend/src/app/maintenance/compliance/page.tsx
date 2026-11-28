@@ -3,7 +3,7 @@
 import { useAuth } from "@/context/AuthContext";
 import { useEffect, useMemo, useState } from "react";
 import { ComplianceTable } from "@/components/fleet/ComplianceTable";
-import { COMPLIANCE_URGENCY, compareByUrgency, getComplianceStatus, isMissingCost, type ComplianceField, type ComplianceStatus } from "@/lib/compliance";
+import { COMPLIANCE_URGENCY, compareByUrgency, getComplianceStatus, isMissingCost, isNotApplicable, type ComplianceField, type ComplianceStatus } from "@/lib/compliance";
 import { Segmented } from "@/components/ui/Segmented";
 import { RiShieldCheckLine as ShieldCheck, RiHistoryLine as History, RiFileHistoryLine as FileClock } from "@remixicon/react";
 import { trucksApi, type ComplianceEditEventRow } from "@/lib/api";
@@ -55,15 +55,26 @@ function docsFor(doc: DocFilter): DocEntry[] {
   return doc === "all" ? DOC_COSTS : DOC_COSTS.filter(([, , , field]) => field === doc);
 }
 
-/** The documents with no expiry date entered: "Not Uploaded", not expired. */
+/** The documents with no expiry date entered: "Not Uploaded", not expired
+ *  (never one Admin marked Not Applicable). */
 function docsNotUploaded(t: Truck, docs: DocEntry[] = DOC_COSTS): string[] {
-  return docs.filter(([date]) => !t[date]).map(([, , label]) => label);
+  return docs.filter(([date, , , field]) => !t[date] && !isNotApplicable(t, field)).map(([, , label]) => label);
+}
+
+/** The documents Admin marked Not Applicable: this truck doesn't need them. */
+function docsNotApplicable(t: Truck, docs: DocEntry[] = DOC_COSTS): string[] {
+  return docs.filter(([, , , field]) => isNotApplicable(t, field)).map(([, , label]) => label);
+}
+
+/** A truck document's status, Not Applicable included. */
+function statusOf(t: Truck, [date, , , field]: DocEntry): ComplianceStatus {
+  return getComplianceStatus(String(t[date] ?? ""), field, isNotApplicable(t, field));
 }
 
 /** The documents a truck holds (expiry date set) with no cost entered —
  *  they count as ₹0 in Profitability and the Running Cost Calculator. */
 function docsWithoutCost(t: Truck, docs: DocEntry[] = DOC_COSTS): string[] {
-  return docs.filter(([date, cost]) => isMissingCost(t[date] as string, t[cost] as string)).map(([, , label]) => label);
+  return docs.filter(([date, cost, , field]) => isMissingCost(t[date] as string, t[cost] as string, isNotApplicable(t, field))).map(([, , label]) => label);
 }
 
 export default function CompliancePage() {
@@ -94,6 +105,8 @@ export default function CompliancePage() {
   const [onlyMissingCost, setOnlyMissingCost] = useState(false);
   // "Not Uploaded" card: show only the trucks with a document never entered.
   const [onlyNotUploaded, setOnlyNotUploaded] = useState(false);
+  // "Not Applicable" card: show only the trucks with a document Admin marked not needed.
+  const [onlyNotApplicable, setOnlyNotApplicable] = useState(false);
   // One document (or All): the cards count only it, and the trucks are sorted
   // expired → not uploaded → due soon → valid by it. Remembered on this browser.
   const [doc, setDoc] = useState<DocFilter>("all");
@@ -131,10 +144,10 @@ export default function CompliancePage() {
   useWebSocketEvent("truck_updated", () => setRefreshKey(k => k + 1));
 
   const summary = useMemo(() => {
-    const counts: Record<ComplianceStatus, number> = { Valid: 0, "Expiring Soon": 0, Expired: 0, "Not Uploaded": 0 };
+    const counts: Record<ComplianceStatus, number> = { Valid: 0, "Expiring Soon": 0, Expired: 0, "Not Uploaded": 0, "Not Applicable": 0 };
     for (const truck of trucks) {
-      for (const [date, , , field] of docsFor(doc)) {
-        counts[getComplianceStatus(String(truck[date] ?? ""), field)] += 1;
+      for (const entry of docsFor(doc)) {
+        counts[statusOf(truck, entry)] += 1;
       }
     }
     return counts;
@@ -143,8 +156,8 @@ export default function CompliancePage() {
   // Each filter's dot: red if a truck has that document expired, amber if one is only due soon.
   const docOptions = useMemo(() => DOC_FILTERS.map((f) => {
     if (f.value === "all") return f;
-    const [date, , , field] = docsFor(f.value)[0];
-    const statuses = trucks.map((t) => getComplianceStatus(String(t[date] ?? ""), field));
+    const entry = docsFor(f.value)[0];
+    const statuses = trucks.map((t) => statusOf(t, entry));
     const dot = statuses.includes("Expired") ? "bg-danger-solid" : statuses.includes("Expiring Soon") ? "bg-warning-solid" : undefined;
     return { ...f, dot };
   }), [trucks]);
@@ -154,22 +167,24 @@ export default function CompliancePage() {
   const missingCost = trucks.reduce((n, t) => n + docsWithoutCost(t, docs).length, 0);
   const trucksMissingCost = trucks.filter((t) => docsWithoutCost(t, docs).length > 0).length;
   const trucksNotUploaded = trucks.filter((t) => docsNotUploaded(t, docs).length > 0).length;
+  const trucksNotApplicable = trucks.filter((t) => docsNotApplicable(t, docs).length > 0).length;
   const filteredTrucks = trucks.filter((t) =>
     (!onlyMissingCost || docsWithoutCost(t, docs).length > 0) &&
     (!onlyNotUploaded || docsNotUploaded(t, docs).length > 0) &&
+    (!onlyNotApplicable || docsNotApplicable(t, docs).length > 0) &&
     (!searchQuery || t.registrationNumber?.toLowerCase().includes(searchQuery.toLowerCase()) || t.truckId?.toLowerCase().includes(searchQuery.toLowerCase())));
   // One document picked: expired first, then not uploaded, then due soon, then valid.
   if (docEntry) {
     const [date, , , field] = docEntry;
-    const key = (t: Truck) => ({ date: String(t[date] ?? ""), reg: t.registrationNumber || t.truckId || "" });
+    const key = (t: Truck) => ({ date: String(t[date] ?? ""), reg: t.registrationNumber || t.truckId || "", na: isNotApplicable(t, field) });
     filteredTrucks.sort((a, b) => compareByUrgency(key(a), key(b), field));
   }
   // The line above the table: how many trucks are in each group for that document.
   const groupCounts = docEntry
     ? COMPLIANCE_URGENCY.map((st) => ({
         st,
-        n: filteredTrucks.filter((t) => getComplianceStatus(String(t[docEntry[0]] ?? ""), docEntry[3]) === st).length,
-      }))
+        n: filteredTrucks.filter((t) => statusOf(t, docEntry) === st).length,
+      })).filter(({ st, n }) => st !== "Not Applicable" || n > 0)
     : [];
 
   return (
@@ -234,7 +249,7 @@ export default function CompliancePage() {
         <Segmented<DocFilter> value={doc} onChange={pickDoc} options={docOptions} label="Document" size="md" />
       </div>
 
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
         <div className="rounded-xl border border-separator-border bg-background-primary-default p-4">
           <p className="text-caption-1-medium text-text-secondary">Valid{docEntry ? ` · ${docLabel}` : ""}</p>
           <p className="mt-1 text-title-1-semibold text-success-text">{summary.Valid}</p>
@@ -252,7 +267,7 @@ export default function CompliancePage() {
         <button
           type="button"
           data-tour="compliance-not-uploaded"
-          onClick={() => { setOnlyNotUploaded((v) => !v); setOnlyMissingCost(false); }}
+          onClick={() => { setOnlyNotUploaded((v) => !v); setOnlyMissingCost(false); setOnlyNotApplicable(false); }}
           aria-pressed={onlyNotUploaded}
           disabled={summary["Not Uploaded"] === 0 && !onlyNotUploaded}
           title="Documents with no expiry date entered yet. Upload the document and its expiry date to track it."
@@ -277,7 +292,7 @@ export default function CompliancePage() {
         <button
           type="button"
           data-tour="compliance-no-cost"
-          onClick={() => { setOnlyMissingCost((v) => !v); setOnlyNotUploaded(false); }}
+          onClick={() => { setOnlyMissingCost((v) => !v); setOnlyNotUploaded(false); setOnlyNotApplicable(false); }}
           aria-pressed={onlyMissingCost}
           disabled={missingCost === 0 && !onlyMissingCost}
           title="Documents with an expiry date but no cost. Their cost counts as ₹0 in Profitability and the Running Cost Calculator until it's entered."
@@ -295,6 +310,31 @@ export default function CompliancePage() {
               : onlyMissingCost
                 ? "Showing these trucks · click to show all"
                 : `on ${trucksMissingCost} truck${trucksMissingCost === 1 ? "" : "s"} · counts as ₹0 · click to list`}
+          </p>
+        </button>
+        {/* Documents Admin marked Not Applicable: the truck doesn't need them, so
+            they're never expired, not uploaded or without cost. Click to list them. */}
+        <button
+          type="button"
+          data-tour="compliance-not-applicable"
+          onClick={() => { setOnlyNotApplicable((v) => !v); setOnlyNotUploaded(false); setOnlyMissingCost(false); }}
+          aria-pressed={onlyNotApplicable}
+          disabled={summary["Not Applicable"] === 0 && !onlyNotApplicable}
+          title="Documents Admin marked Not Applicable: the truck doesn't need them. No warnings or reminders come for them."
+          className={`rounded-xl border border-dashed p-4 text-left transition-colors ${
+            onlyNotApplicable
+              ? "border-border-button-default bg-fill-2"
+              : "border-separator-border bg-background-primary-default hover:border-border-button-default hover:bg-fill-1"
+          } disabled:cursor-default disabled:hover:bg-background-primary-default`}
+        >
+          <p className="text-caption-1-medium text-text-secondary">Not Applicable{docEntry ? ` · ${docLabel}` : ""}</p>
+          <p className="mt-1 text-title-1-semibold text-text-tertiary">{summary["Not Applicable"]}</p>
+          <p className="mt-0.5 text-caption-2-regular text-text-tertiary">
+            {summary["Not Applicable"] === 0
+              ? "Every document is needed"
+              : onlyNotApplicable
+                ? "Showing these trucks · click to show all"
+                : `on ${trucksNotApplicable} truck${trucksNotApplicable === 1 ? "" : "s"} · not needed · click to list`}
           </p>
         </button>
       </div>
@@ -381,7 +421,7 @@ export default function CompliancePage() {
                               <FileClock className="h-3 w-3" /> {ev.documentType}
                             </span>
                             {ev.action && (
-                              <span className={`rounded-full px-2 py-0.5 text-caption-2-semibold ${ev.action === "Renewal undone" ? "bg-danger-surface-strong text-danger-text" : "bg-accent-surface-strong text-accent-text"}`}>
+                              <span className={`rounded-full px-2 py-0.5 text-caption-2-semibold ${ev.action === "Renewal undone" ? "bg-danger-surface-strong text-danger-text" : ev.action === "Not Applicable" ? "bg-fill-2 text-text-tertiary" : "bg-accent-surface-strong text-accent-text"}`}>
                                 {ev.action}
                               </span>
                             )}

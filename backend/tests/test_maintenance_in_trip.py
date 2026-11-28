@@ -347,3 +347,59 @@ def test_sent_back_sets_are_listed_and_fixed_without_an_edit_request(api, api_as
     _complete(mech, w)                                                          # sent again: closed for direct edits
     mech.put(rec_url, json={"description": "Again"}, expect=403)
     assert not any(s["trip_id"] == w.trip["id"] for s in mech.get("/maintenance-requests/in-trip-returned"))
+
+
+def test_verify_trip_settles_the_in_trip_repairs(api, api_as, w):
+    """Verify Trip checks the in-trip repairs: open or sent back → can't confirm;
+    marked complete → must be ticked, and is verified with the trip. A set sent
+    again shows the earlier send-back and is listed for the verifiers."""
+    from world import add_sheet, complete_and_close
+    mech, accounts = api_as("Maintenance"), api_as("Accounts")
+    tid = w.trip["id"]
+    _submit(mech, w)
+    complete_and_close(api, w.trip)
+    add_sheet(api, w.trip)
+    accounts.post(f"/trips/{tid}/verify", json={}, expect=409)                  # still being entered
+    _complete(mech, w)
+    accounts.post(f"/trips/{tid}/verify", json={}, expect=409)                  # not ticked
+    accounts.put(f"/maintenance-requests/trips/{tid}/in-trip-return", json={"reason": "Clutch cost is wrong"})
+    accounts.post(f"/trips/{tid}/verify", json={"in_trip_ok": True}, expect=409)  # sent back: wait
+    assert not any(r["trip_id"] == tid for r in accounts.get("/maintenance-requests/in-trip-resent"))
+
+    _complete(mech, w)                                                          # sent again
+    status = accounts.get("/maintenance-requests/in-trip-status", params={"trip_ids": str(tid)})[0]
+    assert status["status"] == "complete" and status["resent"] is True
+    assert status["last_return_reason"] == "Clutch cost is wrong"
+    assert status["last_returned_by"] == "Pytest Accounts"
+    resent = [r for r in accounts.get("/maintenance-requests/in-trip-resent") if r["trip_id"] == tid]
+    assert resent and resent[0]["sent_by"] == "Pytest Maintenance"
+    mech.get("/maintenance-requests/in-trip-resent", expect=403)
+
+    out = accounts.post(f"/trips/{tid}/verify", json={"in_trip_ok": True})
+    assert out["verification_status"] == "verified"
+    status = accounts.get("/maintenance-requests/in-trip-status", params={"trip_ids": str(tid)})[0]
+    assert status["status"] == "verified" and status["decided_by"] == "Pytest Accounts" and status["resent"] is False
+    assert not any(r["trip_id"] == tid for r in accounts.get("/maintenance-requests/in-trip-resent"))
+
+
+def test_verify_trip_without_in_trip_repairs_is_not_held_up(api, w):
+    """Soft rule: a trip Maintenance never checked can still be verified."""
+    from world import add_sheet, complete_and_close
+    complete_and_close(api, w.trip)
+    add_sheet(api, w.trip)
+    assert api.post(f"/trips/{w.trip['id']}/verify", json={})["verification_status"] == "verified"
+
+
+def test_saving_the_trip_sheet_keeps_the_in_trip_repairs(api, api_as, w):
+    """Saving a trip sheet syncs its Major Repairs; that must never remove the
+    trip's in-trip repairs (they carry the trip, but aren't on the sheet)."""
+    from world import add_sheet, complete_and_close
+    req = _submit(api_as("Maintenance"), w)
+    complete_and_close(api, w.trip)
+    sheet = add_sheet(api, w.trip)
+    api.post(f"/trips/{w.trip['id']}/sheet", json={**{k: sheet[k] for k in (
+        "trip_sheet_no", "trip_sheet_date", "start_km", "end_km", "hire_amount")}, "km_basis": "two_way",
+        "driver_pay": 2500})                                                    # saved again (e.g. batta corrected)
+    assert any(str(r["id"]) == str(req["record_id"]) for r in _records(api, w))
+    repairs = api.get(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-repairs")
+    assert [r["status"] for r in repairs] == ["Approved"]

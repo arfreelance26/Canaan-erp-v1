@@ -107,6 +107,8 @@ class TruckUpdate(TruckBase):
 class TruckOut(TruckBase):
     id: int
     version: int = 1
+    # Documents marked Not Applicable: {doc key: {reason, by, at}}
+    docs_not_applicable: Optional[dict] = None
     disposal_type: Optional[str] = None
     sold_date: Optional[date] = None
     sold_odometer: Optional[int] = None
@@ -198,10 +200,10 @@ class DriverOut(DriverBase):
 # Staff
 # ---------------------------------------------------------------------------
 
-SoftwareDesignation = Literal["Admin", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor"]
+SoftwareDesignation = Literal["Admin", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor", "Yard Coordinator"]
 
 
-VALID_DESIGNATIONS = {"Admin", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor"}
+VALID_DESIGNATIONS = {"Admin", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor", "Yard Coordinator"}
 
 
 class StaffBase(OrmBase):
@@ -834,7 +836,7 @@ class TruckEditEventListOut(BaseModel):
     created_at: datetime
 
 
-CustomerEditEventType = Literal["Customer Created", "Customer Edited", "Customer Deleted", "Customer Restored"]
+CustomerEditEventType = Literal["Customer Created", "Customer Edited", "Customer Deleted", "Customer Restored", "Customer Permanently Deleted", "Pricing Added", "Pricing Edited", "Pricing Deleted", "Final Pricing Added", "Final Pricing Edited", "Final Pricing Deleted", "Route Added", "Route Edited", "Route Deleted", "Origin Added", "Origin Deleted"]
 
 
 class CustomerEditEventListOut(BaseModel):
@@ -848,6 +850,7 @@ class CustomerEditEventListOut(BaseModel):
     actor_name: str
     actor_role: Optional[str] = None
     created_at: datetime
+    details: Optional[str] = None
 
 
 VendorEditEventType = Literal["Vendor Created", "Vendor Edited", "Vendor Deleted", "Vendor Restored"]
@@ -1843,7 +1846,7 @@ class ApproveDeletePayload(OrmBase):
 # Leave Requests
 # ---------------------------------------------------------------------------
 
-LeaveCategory = Literal["Driver", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor"]
+LeaveCategory = Literal["Driver", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance", "Trip Sheet Register", "Yard Supervisor", "Auditor", "Yard Coordinator"]
 LeaveStatus = Literal["Pending", "Approved", "Rejected"]
 
 class ApplicantLookupOut(OrmBase):

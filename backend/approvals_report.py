@@ -36,7 +36,7 @@ TYPE_LABEL = {
     "MaintenanceRecord": "Maintenance Record", "AdBlueLog": "AdBlue Log", "TyreInventory": "Tyre", "CfsYardEntry": "CFS / Yard",
 }
 LEAVE_GROUPS = ["Driver", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance",
-                "Trip Sheet Register", "Yard Supervisor", "Auditor"]
+                "Trip Sheet Register", "Yard Supervisor", "Yard Coordinator", "Auditor"]
 ROLES = {"leave": ("Admin",), "deletion": ("Admin",),
          "edit": ("Admin", "Commercial Manager", "Assistant Commercial Manager"),
          "maintenance": ("Admin", "Accounts")}

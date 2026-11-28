@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from database import get_db
 from excel_utils import build_excel_response
-from security import get_current_user, TokenUser, require_roles
+from security import get_current_user, has_role, TokenUser, require_roles
 import models, schemas
 from websocket_manager import emit
 
@@ -86,7 +86,7 @@ def list_deletion_approvals(
     # no access to that page, but the "Tyre Archive" page needs this same
     # endpoint (filtered to Approved TyreInventory rows) — so Maintenance is let
     # through ONLY for that exact narrow query, never the full review queue.
-    if current_user.role != "Admin" and not (current_user.role == "Maintenance" and resource_type == "TyreInventory"):
+    if current_user.role != "Admin" and not (has_role(current_user, "Maintenance") and resource_type == "TyreInventory"):
         raise HTTPException(403, f"Your role ({current_user.role}) does not have permission for this action.")
 
     q = db.query(models.DeletionApprovalRequest).order_by(
@@ -377,8 +377,9 @@ def approve_deletion(
         if customer.deleted_at is None:
             customer.deleted_at = datetime.now(timezone.utc)
             db.add(models.CustomerEditEvent(
-                customer_id=customer.id, event="Customer Deleted",
+                customer_id=customer.id, customer_name=customer.name, event="Customer Deleted",
                 actor_name=current_user.name, actor_role=current_user.role,
+                details=f"Deletion request approved · requested by {req.requested_by_name}" if req.requested_by_name else None,
             ))
             emit("customer_updated", {})
     elif req.resource_type == "Vendor":

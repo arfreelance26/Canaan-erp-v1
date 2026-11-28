@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { MaintenanceRequestCard, rupees } from "@/components/maintenance/MaintenanceRequestCard";
-import { RiCheckboxCircleLine as CheckCircle, RiCloseCircleLine as XCircle, RiToolsLine as Wrench, RiRouteLine as RouteIcon, RiArrowGoBackLine as SendBack } from "@remixicon/react";
+import { RiCheckboxCircleLine as CheckCircle, RiCloseCircleLine as XCircle, RiToolsLine as Wrench, RiRouteLine as RouteIcon } from "@remixicon/react";
+import Link from "next/link";
 import { maintenanceRequestsApi, type InTripSet } from "@/lib/api";
 import type { MaintenanceRequest } from "@/types/maintenance-request";
 import { useAuth } from "@/context/AuthContext";
@@ -37,10 +38,9 @@ export default function MaintenanceApprovalsPage() {
   const [rejectReason, setRejectReason] = useState("");
   const [proofsFor, setProofsFor] = useState<MaintenanceRequest | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
-  // Trips whose in-trip repairs were marked complete: verified as one set.
+  // Trips whose in-trip repairs were marked complete: listed here to see the
+  // backlog; they're verified (or sent back) in Trip Verification → Verify Trip.
   const [inTripSets, setInTripSets] = useState<InTripSet[]>([]);
-  const [returning, setReturning] = useState<InTripSet | null>(null);
-  const [returnReason, setReturnReason] = useState("");
 
   const load = useCallback(() => {
     if (!canDecide) return;
@@ -84,40 +84,6 @@ export default function MaintenanceApprovalsPage() {
       load();
     } catch (err: unknown) {
       showError(err instanceof Error ? err.message : "Failed to approve.");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function handleVerifySet(set: InTripSet) {
-    const { isConfirmed } = await confirmAction(
-      `Verify ${set.tripIdStr}'s in-trip repairs?`,
-      `${set.repairCount} repair${set.repairCount === 1 ? "" : "s"} · ${rupees(set.totalCost)}. They're already on the truck's record.`,
-      "Verify",
-    );
-    if (!isConfirmed) return;
-    setBusyId(`set-${set.tripId}`);
-    try {
-      await maintenanceRequestsApi.verifyInTripSet(set.tripId);
-      showSuccess(`${set.tripIdStr}'s in-trip repairs verified.`);
-      load();
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : "Failed to verify.");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function submitReturn() {
-    if (!returning || !returnReason.trim()) return;
-    setBusyId(`set-${returning.tripId}`);
-    try {
-      await maintenanceRequestsApi.returnInTripSet(returning.tripId, returnReason.trim());
-      showSuccess(`${returning.tripIdStr} sent back. It's back on the trip list with your reason.`);
-      setReturning(null);
-      load();
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : "Failed to send back.");
     } finally {
       setBusyId(null);
     }
@@ -167,7 +133,7 @@ export default function MaintenanceApprovalsPage() {
             <p className="mt-0.5 text-sm text-text-secondary">
               New maintenance records reach the truck&apos;s record only after approval.
               {pendingCount > 0 && <span className="ml-1 font-semibold text-warning-text">{pendingCount} waiting.</span>}
-              {inTripSets.length > 0 && <span className="ml-1 font-semibold text-warning-text">{inTripSets.length} trip{inTripSets.length === 1 ? "" : "s"} of in-trip repairs to verify.</span>}
+              {inTripSets.length > 0 && <span className="ml-1 font-semibold text-warning-text">{inTripSets.length} trip{inTripSets.length === 1 ? "" : "s"} of in-trip repairs waiting in Trip Verification.</span>}
             </p>
           </div>
         </div>
@@ -205,13 +171,13 @@ export default function MaintenanceApprovalsPage() {
         </div>
       </div>
 
-      {/* In-trip repairs, marked complete: verify the trip's set, or send it back. */}
+      {/* In-trip repairs, marked complete: waiting in Trip Verification (verified there with the trip). */}
       {filter === "Pending" && shownSets.length > 0 && (
         <section className="flex flex-col gap-3">
           <div>
-            <h2 className="text-body-semibold text-text-primary">In-Trip Repairs to verify</h2>
+            <h2 className="text-body-semibold text-text-primary">In-Trip Repairs waiting in Trip Verification</h2>
             <p className="text-xs text-text-secondary">
-              Each trip&apos;s repairs, marked complete. They&apos;re already on the truck&apos;s record: Verify the set, Send Back the set with a reason, or Reject one repair to take it off the record.
+              Each trip&apos;s repairs, marked complete. They&apos;re already on the truck&apos;s record. They&apos;re verified, or sent back, in Trip Verification with the trip; Reject one repair here to take it off the record.
             </p>
           </div>
           {shownSets.map((set) => (
@@ -255,23 +221,14 @@ export default function MaintenanceApprovalsPage() {
                   />
                 ))}
               </div>
-              <div className="flex justify-end gap-2 border-t border-orange-border bg-background-primary-default px-5 py-3">
-                <button
-                  type="button"
-                  disabled={busyId === `set-${set.tripId}`}
-                  onClick={() => { setReturnReason(""); setReturning(set); }}
-                  className="flex items-center gap-1.5 rounded-lg border border-separator-border px-4 py-2 text-body-semibold text-text-secondary transition-colors hover:border-danger-border hover:bg-danger-surface-strong hover:text-danger-text disabled:opacity-50"
+              <div className="flex items-center justify-end gap-3 border-t border-orange-border bg-background-primary-default px-5 py-3">
+                {set.resent && <span className="mr-auto text-caption-1-medium text-accent-text">Sent again after being sent back</span>}
+                <Link
+                  href={`/trips/verification?q=${encodeURIComponent(set.tripIdStr)}`}
+                  className="flex items-center gap-1.5 rounded-lg border border-accent-border px-4 py-2 text-body-semibold text-accent-text transition-colors hover:bg-accent-surface"
                 >
-                  <SendBack className="h-4 w-4" /> Send Back
-                </button>
-                <button
-                  type="button"
-                  disabled={busyId === `set-${set.tripId}`}
-                  onClick={() => handleVerifySet(set)}
-                  className="flex items-center gap-1.5 rounded-lg bg-success-solid px-5 py-2 text-body-semibold text-on-solid transition-colors hover:bg-success-solid-hover disabled:opacity-50"
-                >
-                  <CheckCircle className="h-4 w-4" /> Verify
-                </button>
+                  Open in Trip Verification →
+                </Link>
               </div>
             </div>
           ))}
@@ -320,47 +277,6 @@ export default function MaintenanceApprovalsPage() {
           ))}
         </div>
       )}
-
-      <Dialog open={returning !== null} onClose={() => setReturning(null)} title="Send back in-trip repairs">
-        {returning && (
-          <div className="flex flex-col gap-4">
-            <p className="text-sm text-text-secondary">
-              {returning.tripIdStr} · {returning.registrationNumber || returning.vehicleId} · {returning.repairCount} repair{returning.repairCount === 1 ? "" : "s"} · {rupees(returning.totalCost)}
-              <span className="block text-xs text-text-tertiary">
-                The trip goes back on the list with your reason. Its repairs stay on the truck&apos;s record until they&apos;re fixed; then it&apos;s marked complete again.
-              </span>
-            </p>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-body-semibold text-text-primary">Reason <span className="text-danger-text">*</span></span>
-              <textarea
-                autoFocus
-                rows={3}
-                value={returnReason}
-                onChange={(e) => setReturnReason(e.target.value)}
-                placeholder="e.g. The tyre bill is missing"
-                className="w-full resize-none rounded-xl border border-separator-border bg-fill-1 px-4 py-3 text-sm text-text-primary outline-none transition placeholder-text-placeholder focus:border-danger-border-strong focus:bg-background-primary-default focus:ring-2 focus:ring-danger-border"
-              />
-            </label>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setReturning(null)}
-                className="rounded-lg border border-separator-border px-4 py-2 text-body-semibold text-text-secondary transition-colors hover:bg-fill-2"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={!returnReason.trim() || busyId === `set-${returning.tripId}`}
-                onClick={submitReturn}
-                className="rounded-lg bg-danger-solid px-5 py-2 text-body-semibold text-on-solid transition-colors hover:bg-danger-solid-hover disabled:opacity-50"
-              >
-                {busyId === `set-${returning.tripId}` ? "Sending back…" : "Send Back"}
-              </button>
-            </div>
-          </div>
-        )}
-      </Dialog>
 
       <Dialog open={rejecting !== null} onClose={() => setRejecting(null)} title="Reject maintenance record">
         {rejecting && (

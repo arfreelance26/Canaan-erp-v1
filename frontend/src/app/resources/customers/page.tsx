@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiBuilding2Line as Building2, RiHistoryLine as History, RiArrowGoBackLine as Undo2 } from "@remixicon/react";
+import { RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiBuilding2Line as Building2, RiHistoryLine as History } from "@remixicon/react";
 import { CustomerTable } from "@/components/customers/CustomerTable";
 import { CustomerFormDialog, DRAFT_KEY as CUSTOMER_DRAFT_KEY } from "@/components/customers/CustomerFormDialog";
 import { CustomerPricingTable } from "@/components/customers/CustomerPricingTable";
@@ -10,9 +10,9 @@ import { CustomerDestinationTable } from "@/components/customers/CustomerDestina
 import { CustomerDestinationFormDialog, DRAFT_KEY as DESTINATION_DRAFT_KEY } from "@/components/customers/CustomerDestinationFormDialog";
 import { TablePagination } from "@/components/ui/TablePagination";
 import { clearFormDraft } from "@/hooks/useFormDraft";
-import { customersApi, editApprovalsApi, type CustomerEditEventRow } from "@/lib/api";
+import { customersApi, editApprovalsApi } from "@/lib/api";
+import { CustomerEditHistoryDialog } from "@/components/customers/CustomerEditHistoryDialog";
 import { Dialog } from "@/components/ui/Dialog";
-import { formatDateTime } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 import type { Customer } from "@/types/customer";
 import type { CustomerPricing } from "@/types/customer-pricing";
@@ -30,7 +30,6 @@ import { useAuth } from "@/context/AuthContext";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import dynamic from "next/dynamic";
-import { PagedTbody } from "@/components/ui/PagedTbody";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const FinalCustomerPricingFormDialog = dynamic(() => import("@/components/customers/FinalCustomerPricingFormDialog").then((m) => m.FinalCustomerPricingFormDialog));
@@ -46,19 +45,6 @@ type TabId = (typeof TABS)[number]["id"];
 
 const PAGE_SIZE = 10;
 
-const EDIT_EVENT_ICON: Record<CustomerEditEventRow["event"], typeof Plus> = {
-  "Customer Created": Plus,
-  "Customer Edited": Pencil,
-  "Customer Deleted": Trash2,
-  "Customer Restored": Undo2,
-};
-
-const EDIT_EVENT_COLOR: Record<CustomerEditEventRow["event"], string> = {
-  "Customer Created": "bg-accent-surface-strong text-accent-text",
-  "Customer Edited": "bg-warning-surface-strong text-warning-text",
-  "Customer Deleted": "bg-danger-surface-strong text-danger-text",
-  "Customer Restored": "bg-success-surface-strong text-success-text",
-};
 
 export default function CustomersPage() {
   const { user: authUser } = useAuth();
@@ -77,21 +63,10 @@ export default function CustomersPage() {
   const [pricingPage, setPricingPage] = useState(1);
   const [finalPricingPage, setFinalPricingPage] = useState(1);
 
+  // Edit History: every change across every customer (CustomerEditHistoryDialog fetches it on open).
   const [editHistoryOpen, setEditHistoryOpen] = useState(false);
-  const [editHistoryEvents, setEditHistoryEvents] = useState<CustomerEditEventRow[]>([]);
-  const [editHistoryLoading, setEditHistoryLoading] = useState(false);
-  const [editHistorySearch, setEditHistorySearch] = useState("");
-
-  // Fetched fresh every time it's opened, covering every customer edit ever
-  // logged — searching by name here doubles as that customer's own history.
-  // Scoped to the core Customer record only (not Origins/Destinations/Pricing).
   function openEditHistory() {
     setEditHistoryOpen(true);
-    setEditHistoryLoading(true);
-    customersApi.listEditEvents()
-      .then(setEditHistoryEvents)
-      .catch(() => {})
-      .finally(() => setEditHistoryLoading(false));
   }
 
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -153,6 +128,16 @@ export default function CustomersPage() {
     );
   });
 
+  const filteredFinalPricing = finalPricing.filter(fp => {
+    if (!searchQuery) return true;
+    const q = searchQuery.toLowerCase();
+    const c = customers.find(cust => cust.id === fp.customerId);
+    return (
+      (c?.name.toLowerCase().includes(q)) ||
+      fp.customerDestination?.toLowerCase().includes(q)
+    );
+  });
+
   const filteredDestinations = destinations.filter(d => {
     if (!searchQuery) return true;
     const q = searchQuery.toLowerCase();
@@ -181,11 +166,11 @@ export default function CustomersPage() {
     [filteredPricing, pricingSafePage],
   );
 
-  const finalPricingTotalPages = Math.max(1, Math.ceil(finalPricing.length / PAGE_SIZE));
+  const finalPricingTotalPages = Math.max(1, Math.ceil(filteredFinalPricing.length / PAGE_SIZE));
   const finalPricingSafePage = Math.min(finalPricingPage, finalPricingTotalPages);
   const paginatedFinalPricing = useMemo(
-    () => finalPricing.slice((finalPricingSafePage - 1) * PAGE_SIZE, finalPricingSafePage * PAGE_SIZE),
-    [finalPricing, finalPricingSafePage],
+    () => filteredFinalPricing.slice((finalPricingSafePage - 1) * PAGE_SIZE, finalPricingSafePage * PAGE_SIZE),
+    [filteredFinalPricing, finalPricingSafePage],
   );
 
   const [refreshKey, setRefreshKey] = useState(0);
@@ -661,12 +646,13 @@ export default function CustomersPage() {
       )}
 
       {activeTab === "finalPricing" && loadingFinalPricing && (
-        <PageSkeleton hasButton columns={4} />
+        <PageSkeleton hasButton hasSearch columns={4} />
       )}
 
       {activeTab === "finalPricing" && !loadingFinalPricing && (
         <div className="animate-stagger flex flex-col gap-6">
           <div className="flex flex-wrap items-center gap-3">
+            <PillSearch placeholder="Search final pricing..." value={searchQuery} onChange={setSearchQuery} />
             <p className="text-sm text-text-secondary">
               Accounts-adjusted hire amounts used for Driver Batta calculation.
             </p>
@@ -692,6 +678,8 @@ export default function CustomersPage() {
 
           {finalPricing.length === 0 ? (
             <EmptyState size="compact" illustration="no-data" title="No final pricing entries yet" description="Click &ldquo;Add Final Pricing&rdquo; to create one" />
+          ) : filteredFinalPricing.length === 0 ? (
+            <EmptyState size="compact" illustration="not-found" title="No final pricing matches this search" />
           ) : (
             <div className="overflow-auto max-h-[75vh] rounded-xl border border-separator-border bg-background-primary-default shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
               <table className="w-full min-w-[820px] text-left text-sm whitespace-nowrap">
@@ -749,7 +737,7 @@ export default function CustomersPage() {
             page={finalPricingSafePage}
             totalPages={finalPricingTotalPages}
             pageSize={PAGE_SIZE}
-            totalItems={finalPricing.length}
+            totalItems={filteredFinalPricing.length}
             onPageChange={setFinalPricingPage}
             itemLabel="pricing rows"
           />
@@ -776,67 +764,8 @@ export default function CustomersPage() {
         />
       )}
 
-      {/* Edit History — every Create/Edit/Delete/Restore ever logged, across
-          every customer (not just the ones currently on this page), in one
-          searchable log instead of having to open each customer individually.
-          Searching by a specific name doubles as that customer's own
-          history. Scoped to the core Customer record — not Origins/
-          Destinations/Pricing, which are a separate editing surface. */}
-      <Dialog
-        open={editHistoryOpen}
-        onClose={() => setEditHistoryOpen(false)}
-        title="Edit History"
-        className="sm:max-w-3xl"
-      >
-        <div className="flex flex-col gap-4">
-          <PillSearch placeholder="Search by customer name or actor…" value={editHistorySearch} onChange={setEditHistorySearch} />
-          {editHistoryLoading ? (
-            <p className="py-8 text-center text-sm text-text-tertiary">Loading history…</p>
-          ) : (() => {
-            const filtered = editHistoryEvents.filter((ev) =>
-              !editHistorySearch ||
-              ev.customerName.toLowerCase().includes(editHistorySearch.toLowerCase()) ||
-              ev.actorName.toLowerCase().includes(editHistorySearch.toLowerCase())
-            );
-            return filtered.length === 0 ? (
-              <EmptyState size="compact" illustration={editHistoryEvents.length === 0 ? "no-data" : "not-found"} title={editHistoryEvents.length === 0 ? "No customer edits have been logged yet" : "No history matches this search"} />
-            ) : (
-              <div className="max-h-[60vh] overflow-auto rounded-lg border border-separator-border">
-                <table className="w-full min-w-[520px] text-left text-sm">
-                  <thead className="sticky top-0 bg-fill-1">
-                    <tr className="border-b border-separator-border">
-                      <th className="px-3 py-2 text-caption-2-semibold text-text-tertiary">Customer</th>
-                      <th className="px-3 py-2 text-caption-2-semibold text-text-tertiary">Action</th>
-                      <th className="px-3 py-2 text-caption-2-semibold text-text-tertiary">By</th>
-                      <th className="px-3 py-2 text-caption-2-semibold text-text-tertiary">When</th>
-                    </tr>
-                  </thead>
-                  <PagedTbody className="divide-y divide-separator-border" items={filtered}>
-                    {(ev) => {
-                      const Icon = EDIT_EVENT_ICON[ev.event];
-                      return (
-                        <tr key={ev.id}>
-                          <td className="px-3 py-2 font-semibold text-text-primary">{ev.customerName}</td>
-                          <td className="px-3 py-2">
-                            <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption-2-semibold", EDIT_EVENT_COLOR[ev.event])}>
-                              <Icon className="h-3 w-3" /> {ev.event}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 text-text-secondary">
-                            {ev.actorName}
-                            {ev.actorRole && <span className="text-[11px] text-text-tertiary"> ({ev.actorRole})</span>}
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap text-text-secondary">{formatDateTime(ev.createdAt)}</td>
-                        </tr>
-                      );
-                    }}
-                  </PagedTbody>
-                </table>
-              </div>
-            );
-          })()}
-        </div>
-      </Dialog>
+      {/* Edit History — every change across every customer, with before → after. */}
+      <CustomerEditHistoryDialog open={editHistoryOpen} onClose={() => setEditHistoryOpen(false)} />
     </div>
   );
 }

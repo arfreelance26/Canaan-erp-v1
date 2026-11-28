@@ -33,7 +33,7 @@ IST = ZoneInfo("Asia/Kolkata")
 QUIET_GAP_MINUTES = 60
 REPEAT_WINDOW = timedelta(minutes=10)   # the same record saved again this soon counts once
 MAX_DAYS_PER_RUN = 31
-ROLE_ORDER = ("Admin", "Commercial Manager", "Assistant Commercial Manager", "Yard Supervisor", "Trip Sheet Register",
+ROLE_ORDER = ("Admin", "Commercial Manager", "Assistant Commercial Manager", "Yard Coordinator", "Yard Supervisor", "Trip Sheet Register",
               "Accounts", "Maintenance", "Auditor")
 BACKFILL_DONE_KEY = "work_report_backfill_done"
 
@@ -112,6 +112,8 @@ WORK = {
     "POST /maintenance/records/{record_id}/proofs": Work("Maintenance proof added", "Maintenance"),
     "POST /compliance-records/truck/{truck_id}/{doc_type}/renew": Work("Truck document renewed", "Maintenance", "truck"),
     "POST /compliance-records/truck/{truck_id}/{doc_type}/correct": Work("Truck document corrected", "Maintenance", "truck"),
+    "POST /compliance-records/truck/{truck_id}/{doc_type}/not-applicable": Work("Truck document marked Not Applicable", "Maintenance", "truck"),
+    "DELETE /compliance-records/truck/{truck_id}/{doc_type}/not-applicable": Work("Truck document made applicable again", "Maintenance", "truck"),
     "POST /vendors": Work("Vendor added", "Maintenance", field="name"),
     "PUT /vendors/{vendor_id}": Work("Vendor edited", "Maintenance", "vendor"),
     # Fuel

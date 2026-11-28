@@ -29,6 +29,7 @@ import type { CustomerDestination } from "@/types/customer-destination";
 import type { CustomerPricing } from "@/types/customer-pricing";
 import type { FinalCustomerPricing } from "@/types/final-customer-pricing";
 import type { Branch } from "@/types/branch";
+import { matchFinalPricing, toDefaultBattaCargoType } from "@/lib/trip-pricing";
 import { branchesApi, customersApi, defaultBattaApi, tripsApi, trucksApi, cfsYardApi, type DefaultBattaRate, type ReturnOption } from "@/lib/api";
 import type { CfsYardEntry } from "@/types/cfs-yard";
 import { confirm, confirmAction, notify, showError, showSuccess } from "@/lib/feedback";
@@ -44,6 +45,7 @@ import { STATE_OPTIONS } from "@/lib/states";
 import { PlaceSearchInput } from "./PlaceSearchInput";
 import type { ListPlace } from "@/lib/api";
 import dynamic from "next/dynamic";
+import { hasRole } from "@/lib/roles";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const BranchChangeNoteDialog = dynamic(() => import("@/components/fleet/BranchChangeNoteDialog").then((m) => m.BranchChangeNoteDialog));
@@ -90,7 +92,7 @@ function CfsYardListDialog({
   const [search, setSearch] = useState("");
   const noun = kind === "CFS" ? "CFS" : "yards";
   const { user } = useAuth();
-  const canManage = FACILITY_ROLES.includes(user?.softwareDesignation ?? "");
+  const canManage = hasRole(user?.softwareDesignation, FACILITY_ROLES);
 
   useEffect(() => {
     if (!open) { setSearch(""); return; }
@@ -169,16 +171,6 @@ function CfsYardListDialog({
       </p>
     </Dialog>
   );
-}
-
-function toDefaultBattaCargoType(containerSpecification: string): string {
-  const map: Record<string, string> = {
-    "20 FT CONTAINER": "20FT CONTAINER",
-    "40 FT CONTAINER": "40FT CONTAINER",
-    "2 X 20 FEET CONTAINERS": "2X20 FEET CONTAINERS",
-    "OPEN LOAD CARGO": "OPEN LOAD CARGO",
-  };
-  return map[containerSpecification] ?? containerSpecification;
 }
 
 const sectionHeadingClass =
@@ -324,7 +316,7 @@ export function TripFormDialog({
   const [form, setForm] = useState(emptyForm);
   const { user } = useAuth();
   // Admin / CM / ACM may also update a route's km in Our Customers.
-  const canManage = FACILITY_ROLES.includes(user?.softwareDesignation ?? "");
+  const canManage = hasRole(user?.softwareDesignation, FACILITY_ROLES);
   // The route the user clicked, by its CustomerDestination id. Route cards are
   // compared by this id, never by their origin/destination labels, because two
   // routes can share both labels and differ only by cargo, container or weight.
@@ -448,15 +440,7 @@ export function TripFormDialog({
     destLabel: string | null | undefined,
     list: FinalCustomerPricing[] = finalCustomerPricingList,
   ): FinalCustomerPricing | null {
-    if (routeId) {
-      const byId = list.find((fp) => fp.customerDestinationId === routeId);
-      if (byId) return byId;
-    }
-    if (!destLabel) return null;
-    const byLabel = list.filter(
-      (fp) => fp.customerDestination === destLabel && (!routeId || !fp.customerDestinationId)
-    );
-    return byLabel.length === 1 ? byLabel[0] : null;
+    return matchFinalPricing(list, routeId, destLabel);   // lib/trip-pricing.ts (Verify Trip uses it too)
   }
   const [shippingLines, setShippingLines] = useState<string[]>([]);
   const [cargoReferences, setCargoReferences] = useState<string[]>([]);

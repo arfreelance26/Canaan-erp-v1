@@ -147,6 +147,7 @@ def _fleet(db: Session, search: str, today: date) -> dict:
         term in (v or "").lower() for v in (t.registration_number, t.truck_id, t.model_name, t.manufacturer, t.sold_note)))]
     ids = {t.id for t in trucks}
     docs = compliance_docs_all(db, ids) if ids else {}
+    date_of_label = {label: expiry for _, expiry, label in COMPLIANCE_COST_DOCS}
     numbers = {"RC": None, "Road Tax": "road_tax_number", "National Permit": "national_permit_number",
                "Pollution Certificate": "pollution_certificate_number"}
     assign = {a.vehicle_id: a.driver_id for a in db.query(models.DriverAssignment)}
@@ -173,6 +174,10 @@ def _fleet(db: Session, search: str, today: date) -> dict:
         act = by_truck.get(t.truck_id, [0, 0.0, 0.0])
         doc_rows, worst = [], "good"
         for row in docs.get(t.id, []):
+            if t.doc_not_applicable(date_of_label.get(row["label"], "")):
+                # Admin marked it Not Applicable: not counted, not missing.
+                doc_rows.append([row["label"], "", None, None, None, {"v": "Not Applicable", "tone": None}, None])
+                continue
             status, tone = expiry_tone(row["expiry"], today, 30)
             if tone == "bad":
                 expired += 1
@@ -597,7 +602,7 @@ def _vendors(db: Session, search: str, today: date, role: str = "") -> dict:
 # ── Our Staff ────────────────────────────────────────────────────────────────
 
 ROLE_ORDER = ["Admin", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance",
-              "Trip Sheet Register", "Yard Supervisor", "Auditor"]
+              "Trip Sheet Register", "Yard Supervisor", "Yard Coordinator", "Auditor"]
 
 
 def _next_date(d: date | None, today: date) -> date | None:

@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/ui/EmptyState";
 import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { hasRole } from "@/lib/roles";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
@@ -46,7 +47,7 @@ type PaidForm = { receivedOn: string; amount: string; note: string; proof: File 
 export default function CustomerDetentionPage() {
   const { user } = useAuth();
   const router = useRouter();
-  const isAllowed = !user || ALLOWED_ROLES.includes(user.softwareDesignation);
+  const isAllowed = !user || hasRole(user.softwareDesignation, ALLOWED_ROLES);
   const isAdmin = user?.softwareDesignation === "Admin";
 
   const [rows, setRows] = useState<DetentionRow[]>([]);

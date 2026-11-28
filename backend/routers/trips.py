@@ -1841,7 +1841,8 @@ def _journey_changed(db: Session, trip, plan) -> dict | None:
     return {"saved_km": saved, "planned_km": now}
 
 
-@router.get("/pending-audit", response_model=list[schemas.PendingAuditTripOut], dependencies=[Depends(require_roles(*PENDING_AUDIT_ROLES))])
+# The Auditor reads it too, for their dashboard's backlog (the page itself isn't in their menu).
+@router.get("/pending-audit", response_model=list[schemas.PendingAuditTripOut], dependencies=[Depends(require_roles(*PENDING_AUDIT_ROLES, "Auditor"))])
 def list_pending_audit_trips(db: Session = Depends(get_db)):
     """Registered before GET /{trip_id} so "pending-audit" isn't swallowed as a
     trip_id path param."""
@@ -2541,9 +2542,15 @@ def save_lr_data(trip_id: int, payload: schemas.LRDataSave, db: Session = Depend
 # Verification & Finalization Workflow
 # ---------------------------------------------------------------------------
 
+class VerifyTripBody(BaseModel):
+    # The verifier ticked the trip's in-trip repairs (set marked complete): verify them with the trip.
+    in_trip_ok: bool = False
+
+
 @router.post("/{trip_id}/verify", response_model=schemas.TripOut)
 def verify_trip(
     trip_id: int,
+    body: Optional[VerifyTripBody] = Body(None),
     db: Session = Depends(get_db),
     current_user: TokenUser = Depends(get_current_user),
 ):
@@ -2554,6 +2561,8 @@ def verify_trip(
         raise HTTPException(404, "Trip not found")
     if not trip.sheet:
         raise HTTPException(400, "Trip sheet must exist before verifying")
+    from routers.maintenance_requests import check_in_trip_for_verification
+    in_trip_verified = check_in_trip_for_verification(db, trip, bool(body and body.in_trip_ok), current_user)
     trip.verification_status = "verified"
     if trip.invoice_required is False:
         trip.is_invoiced = True
@@ -2578,6 +2587,8 @@ def verify_trip(
     ))
     db.commit()
     db.refresh(trip)
+    if in_trip_verified:
+        emit("maintenance_request_updated", {})
     return _enrich(trip)
 
 

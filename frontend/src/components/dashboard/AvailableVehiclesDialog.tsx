@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { Dialog } from "@/components/ui/Dialog";
 import { PillSearch } from "@/components/ui/PillSearch";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { getComplianceStatus } from "@/lib/compliance";
+import { getComplianceStatus, isNotApplicable } from "@/lib/compliance";
 import { showError } from "@/lib/feedback";
 import { RiFileExcel2Line as FileSpreadsheet, RiFileTextLine as FileText, RiLoader4Line as Loader2 } from "@remixicon/react";
 import type { Truck } from "@/types/truck";
@@ -24,7 +24,7 @@ const DOCS: Array<{ label: string; field: keyof Truck }> = [
 function expiredDocs(truck: Truck): string[] {
   return DOCS.filter(({ field }) => {
     const date = truck[field];
-    return typeof date === "string" && date !== "" && getComplianceStatus(date) === "Expired";
+    return typeof date === "string" && date !== "" && !isNotApplicable(truck, field) && getComplianceStatus(date) === "Expired";
   }).map((d) => d.label);
 }
 

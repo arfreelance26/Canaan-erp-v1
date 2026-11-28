@@ -93,12 +93,10 @@ def get_overview(db: Session = Depends(get_db)):
     compliance_expiring_soon = 0
 
     for truck in trucks:
-        for expiry_date in [
-            truck.fc_expiry_date,
-            truck.road_tax_date,
-            truck.national_permit_date,
-            truck.pollution_certificate_date,
-        ]:
+        for field in ("fc_expiry_date", "road_tax_date", "national_permit_date", "pollution_certificate_date"):
+            if truck.doc_not_applicable(field):
+                continue
+            expiry_date = getattr(truck, field)
             status = _compliance_status(expiry_date)
             if status == "Expired":
                 compliance_expired += 1

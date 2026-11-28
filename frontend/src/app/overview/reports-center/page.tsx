@@ -9,6 +9,7 @@ import {
 } from "@remixicon/react";
 import { useAuth } from "@/context/AuthContext";
 import { todayIst } from "@/lib/format-date";
+import { hasRole } from "@/lib/roles";
 
 const WorkReportDialog = dynamic(() => import("@/components/activity/WorkReportDialog").then((m) => m.WorkReportDialog));
 const ProfitabilityReportDialog = dynamic(() => import("@/components/reports/ProfitabilityReportDialog").then((m) => m.ProfitabilityReportDialog));
@@ -175,7 +176,7 @@ const APPROVAL_CARDS: { kind: ApprovalKind; icon: RemixiconComponentType; iconCl
 export default function ReportsCenterPage() {
   const { user } = useAuth();
   const router = useRouter();
-  const isAllowed = !user || ALLOWED_ROLES.includes(user.softwareDesignation);
+  const isAllowed = !user || hasRole(user.softwareDesignation, ALLOWED_ROLES);
   const [open, setOpen] = useState<Open>(null);
 
   useEffect(() => {

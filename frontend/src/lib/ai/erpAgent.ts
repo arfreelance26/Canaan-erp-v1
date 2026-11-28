@@ -30,6 +30,7 @@ const ROLE_CAPABILITIES: Record<string, string> = {
   Admin: "all screens and operations",
   "Commercial Manager": "trip assignment, edit approvals, active trips",
   "Yard Supervisor": "sheet collection, advance verification, PDF exports",
+  "Yard Coordinator": "everything a Yard Supervisor and Maintenance do: sheet collection, advance verification, maintenance records, tyre management",
   "Trip Sheet Register": "trip sheet entry (diesel, KM), flagging, re-submit",
   Accounts: "verification, invoice generation (TM/BS/Tax Invoice)",
   "Assistant Commercial Manager": "P&L, mileage, fleet master, plus Commercial Manager actions",
