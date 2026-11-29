@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { sameOr } from "@/lib/same";
+import { setVisibleInterval } from "@/lib/visible-interval";
+import { useState, useRef, useEffect, useCallback, memo } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { RiHome5Line as Home, RiArrowRightSLine as ChevronRight, RiNotification3Line as Bell, RiArrowDownSLine as ChevronDown, RiCalendarScheduleLine as CalendarClock, RiUserLine as User, RiAlertLine as AlertTriangle, RiMessage3Line as MessageSquare, RiMenuLine as Menu, RiToolsLine as Wrench, RiArrowGoBackLine as RotateCcw, RiSunFoggyLine as Sunrise, RiCloseLine as XIcon } from "@remixicon/react";
@@ -243,7 +245,9 @@ type DeletionRequestNotif = {
   createdAt: string;
 };
 
-export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => void; attendanceLocked?: boolean }) {
+// memo: the shell re-renders on sidebar hover / collapse, which the top bar
+// doesn't show; it still re-renders for its own state and contexts as before.
+export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => void; attendanceLocked?: boolean }) {
   const pathname = usePathname();
   const router   = useRouter();
   const breadcrumbs = [{ label: "Home", href: "/" }, { label: getPageLabel(pathname) }];
@@ -334,7 +338,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
           }
         }
       }
-      setEditRequestNotifs(updated);
+      setEditRequestNotifs((p) => sameOr(p, updated));
     }).catch(() => {});
   }, [isAdmin, isFleetManager]);
 
@@ -363,7 +367,7 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
           }
         }
       }
-      setDeletionRequestNotifs(updated);
+      setDeletionRequestNotifs((p) => sameOr(p, updated));
     }).catch(() => {});
   }, [isAdmin]);
 
@@ -402,14 +406,13 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
         }
       }
       shownMaintReqIds.current = new Set(updated.map((r) => r.id));
-      setMaintRequestNotifs(updated);
+      setMaintRequestNotifs((p) => sameOr(p, updated));
     }).catch(() => {});
   }, [canApproveMaintenance]);
 
   useEffect(() => {
     loadMaintRequests();
-    const id = setInterval(loadMaintRequests, 20000);
-    return () => clearInterval(id);
+    return setVisibleInterval(loadMaintRequests, 20000);
   }, [loadMaintRequests]);
 
   // Decided (Approved/Rejected) edit/deletion requests THIS user raised that
@@ -464,37 +467,33 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
               status: r.status as "Approved" | "Rejected", approvedAt: r.approvedAt,
             }))
         : [];
-      setMyDecidedRequests(
-        [...fromEdit, ...fromDeletion, ...fromMaintenance].sort((a, b) => (b.approvedAt ?? "").localeCompare(a.approvedAt ?? ""))
-      );
+      const decided = [...fromEdit, ...fromDeletion, ...fromMaintenance].sort((a, b) => (b.approvedAt ?? "").localeCompare(a.approvedAt ?? ""));
+      setMyDecidedRequests((p) => sameOr(p, decided));
     });
   }, [user?.id]);
 
   useEffect(() => {
     loadMyDecidedRequests();
-    const id = setInterval(loadMyDecidedRequests, 20000);
-    return () => clearInterval(id);
+    return setVisibleInterval(loadMyDecidedRequests, 20000);
   }, [loadMyDecidedRequests]);
 
   const loadMyWaitingJobs = useCallback(() => {
     if (user?.id == null) return;
-    maintenanceRequestsApi.scheduled({ mine: true, minDays: SCHEDULED_REMIND_DAYS }).then(setMyWaitingJobs).catch(() => {});
+    maintenanceRequestsApi.scheduled({ mine: true, minDays: SCHEDULED_REMIND_DAYS }).then((v) => setMyWaitingJobs((p) => sameOr(p, v))).catch(() => {});
   }, [user?.id]);
   useEffect(() => {
     loadMyWaitingJobs();
-    const id = setInterval(loadMyWaitingJobs, 60_000);
-    return () => clearInterval(id);
+    return setVisibleInterval(loadMyWaitingJobs, 60_000);
   }, [loadMyWaitingJobs]);
 
   const canFixSentBack = isAdmin || isMaintenance;
   const loadSentBack = useCallback(() => {
     if (!canFixSentBack) { setSentBackSets([]); return; }
-    maintenanceRequestsApi.sentBack().then(setSentBackSets).catch(() => {});
+    maintenanceRequestsApi.sentBack().then((v) => setSentBackSets((p) => sameOr(p, v))).catch(() => {});
   }, [canFixSentBack]);
   useEffect(() => {
     loadSentBack();
-    const id = setInterval(loadSentBack, 60_000);
-    return () => clearInterval(id);
+    return setVisibleInterval(loadSentBack, 60_000);
   }, [loadSentBack]);
 
   // In-trip repairs sent back from Verify Trip and sent again by Maintenance:
@@ -502,12 +501,11 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
   const canVerifyInTrip = isAdmin || isFinanceManager;
   const loadResent = useCallback(() => {
     if (!canVerifyInTrip) { setResentSets([]); return; }
-    maintenanceRequestsApi.resent().then(setResentSets).catch(() => {});
+    maintenanceRequestsApi.resent().then((v) => setResentSets((p) => sameOr(p, v))).catch(() => {});
   }, [canVerifyInTrip]);
   useEffect(() => {
     loadResent();
-    const id = setInterval(loadResent, 60_000);
-    return () => clearInterval(id);
+    return setVisibleInterval(loadResent, 60_000);
   }, [loadResent]);
   useWebSocketEvent("trip_updated", () => { loadSentBack(); loadResent(); });
   useWebSocketEvent("in_trip_resent", (payload) => {
@@ -536,14 +534,13 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
     if (isAdmin) {
       attendanceApi.listLeaveRequests("Pending").then(setLeaveRequests).catch(() => {});
       loadDeletionRequests();
-      const delId = setInterval(loadDeletionRequests, 5000);
+      const stopDel = setVisibleInterval(loadDeletionRequests, 5000);
       loadEditRequests();
-      const editId = setInterval(loadEditRequests, 5000);
-      return () => { clearInterval(delId); clearInterval(editId); };
+      const stopEdit = setVisibleInterval(loadEditRequests, 5000);
+      return () => { stopDel(); stopEdit(); };
     }
     loadEditRequests();
-    const id = setInterval(loadEditRequests, 5000);
-    return () => clearInterval(id);
+    return setVisibleInterval(loadEditRequests, 5000);
   }, [isAdmin, isFleetManager, loadEditRequests, loadDeletionRequests]);
 
   // New leave request submitted by any staff — add immediately
@@ -1891,4 +1888,4 @@ export function Topbar({ onMenuOpen, attendanceLocked }: { onMenuOpen?: () => vo
     )}
     </>
   );
-}
+});

@@ -220,11 +220,20 @@ def _run_schema_migrations():
         # open load hire type: Ton Based (weight × rate) vs Fixed (user-entered amount)
         "ALTER TABLE trips ADD COLUMN open_load_hire_type ENUM('Ton Based','Fixed') NULL",
         "ALTER TABLE trip_sheets ADD COLUMN open_load_hire_type ENUM('Ton Based','Fixed') NULL",
-        # Performance indexes — CREATE INDEX IF NOT EXISTS is idempotent
-        "CREATE INDEX IF NOT EXISTS idx_trips_status ON trips (status)",
-        "CREATE INDEX IF NOT EXISTS idx_trips_driver_id ON trips (driver_id)",
-        "CREATE INDEX IF NOT EXISTS idx_trips_vehicle_id ON trips (vehicle_id)",
-        "CREATE INDEX IF NOT EXISTS idx_trips_assigned_date ON trips (assigned_date)",
+        # Performance indexes. Plain CREATE INDEX: MySQL 8 has no IF NOT EXISTS
+        # for indexes, so the IF NOT EXISTS form these were first written in
+        # failed (silently, like every step here) and the trips table never got
+        # them. A re-run fails with "duplicate key name" and is skipped.
+        "CREATE INDEX idx_trips_status ON trips (status)",
+        "CREATE INDEX idx_trips_driver_id ON trips (driver_id)",
+        "CREATE INDEX idx_trips_vehicle_id ON trips (vehicle_id)",
+        "CREATE INDEX idx_trips_assigned_date ON trips (assigned_date)",
+        # Declared on the model (index=True) but the column was added by an
+        # ALTER without it: every "the Return Trip after this one" lookup read
+        # the whole trips table (9 ms each, 580 of them on Journey Profitability).
+        "CREATE INDEX ix_trips_return_of_trip_id ON trips (return_of_trip_id)",
+        # The next six (MariaDB syntax) also never ran on MySQL; left as they
+        # are because each column already has its foreign-key index.
         "CREATE INDEX IF NOT EXISTS idx_maintenance_truck_type ON maintenance_records (truck_id, maintenance_type)",
         "CREATE INDEX IF NOT EXISTS idx_fuel_logs_truck_id ON fuel_logs (truck_id)",
         "CREATE INDEX IF NOT EXISTS idx_tyre_fitment_truck_id ON tyre_fitment_records (truck_id)",
@@ -614,11 +623,16 @@ def _run_schema_migrations():
         # Maintenance Type category's repair types (see maintenance_categories.py).
         "ALTER TABLE maintenance_records ADD COLUMN repair_type VARCHAR(200) NULL",
         # Trip soft-delete/restore now gets logged in Trip Edit History too,
-        # same as every other soft-deletable entity.
+        # same as every other soft-deletable entity; and the Sheet Collection /
+        # Reconciliation steps (trips._log_sheet_event).
         "ALTER TABLE trip_edit_events MODIFY COLUMN event "
         "ENUM('Booking Created','Booking Edited','Trip Sheet Saved','Trip Updated',"
         "'Trip Closed','Verification Confirmed','Verification Rejected',"
-        "'Trip Deleted','Trip Restored') NOT NULL",
+        "'Trip Deleted','Trip Restored',"
+        "'Sheet Delivered','Sheet Delivery Undone','Sheet Received','Sheet Rejected','Sheet Not Received','Sheet Reported Missing','Advance Checked','LR Saved','Resubmitted for Verification') NOT NULL",
+        # Staff Attendance Edit History: Admin closing / resuming someone else's shift.
+        "ALTER TABLE staff_attendance_edit_events MODIFY COLUMN event "
+        "ENUM('Attendance Marked','Attendance Updated','Shift Closed','Shift Resumed') NOT NULL",
         # Why a save needed a reason (Admin saving a trip sheet over a skipped trip)
         "ALTER TABLE trip_edit_events ADD COLUMN remark VARCHAR(300) NULL",
         # Our Customers Edit History: every change (details, pricing, final pricing,
@@ -674,6 +688,9 @@ def _run_schema_migrations():
         "CREATE INDEX ix_event_completed_at ON events (completed_at)",
         # Invite inbox — every browser polls the last few minutes of room_summons.
         "CREATE INDEX ix_room_summon_created ON room_summons (created_at)",
+        # Admin presence ("last seen"): one index lookup per person instead of
+        # scanning every per-minute read row (activity.presence).
+        "CREATE INDEX ix_activity_minute_user_last ON activity_minutes (user_key, last_at)",
         # Maintenance By → Vendor is now a real link to the vendor (Our Vendors →
         # View Record), not just the name typed into maintenance_by.
         "ALTER TABLE maintenance_records ADD COLUMN maintenance_by_type VARCHAR(12) NULL",
@@ -1674,8 +1691,16 @@ def _backfill_trip_route_links():
             label = d.destination_name if d.destination_name is not None else d.destination_address
             if (label or d.destination_state) != t.destination:
                 return False
-            if t.cargo_classification != "EXPORT" and (d.origin_address or d.origin_state) != t.origin:
-                return False
+            route_from = d.origin_address or d.origin_state
+            if route_from != t.origin:
+                # An Export's From is filled in as TUTICORIN by default, so a
+                # different From still matches - but only when the trip names
+                # it ("CHENNAI TO SALEM"): after the route clean-up a Chennai
+                # route reads just "ERODE", and a Tuticorin export (TRP-1852)
+                # was linked to it and charged Chennai's km.
+                said = (t.destination or "").upper()
+                if t.cargo_classification != "EXPORT" or not route_from or f"{route_from.upper()} TO" not in said:
+                    return False
             if d.cargo_classification and d.cargo_classification != t.cargo_classification:
                 return False
             if d.container_type and _CONTAINER_TYPE_TO_SPEC.get(d.container_type, "") != t.container_specification:
@@ -2215,6 +2240,29 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+class _CompressJson:
+    """gzip for API replies (when the browser accepts it, which they all do).
+    The trip list alone is ~2.6 MB of JSON and pages fetch it on every refresh:
+    compressed it's a tenth of that, which is seconds saved on a slow office or
+    mobile link. Level 5: nearly the size of level 9 for far less CPU. Stored
+    files (photos, documents: already compressed, and may be fetched in ranges)
+    and the live socket are passed through untouched."""
+
+    _SKIP = ("/files", "/ws")
+
+    def __init__(self, app):
+        from starlette.middleware.gzip import GZipMiddleware
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=2048, compresslevel=5)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not scope.get("path", "").startswith(self._SKIP):
+            await self.gzip(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
 # Enable HSTS only when TLS is terminated end-to-end (set ENABLE_HSTS=1 in prod).
 _ENABLE_HSTS = os.getenv("ENABLE_HSTS", "0") == "1"
 # A conservative CSP for the JSON API. The Next.js frontend is served separately
@@ -2244,7 +2292,11 @@ _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # sockets only, and this middleware would otherwise broadcast the request path —
 # leaking conversation ids to every connected client — and make every browser in
 # the company refetch on each message sent.
-_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat")
+# /activity and /usage are background pings (page views and clicks every 10 s,
+# worked time every 5 min) from every open tab. No page refreshes on them (the
+# Activity Log has its own "activity_updated" event), yet broadcasting them made
+# every open page in the company refetch and re-render about once a second.
+_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat", "/activity", "/usage")
 
 
 @app.middleware("http")
@@ -2384,6 +2436,12 @@ async def activity_tracking(request: Request, call_next):
 AUTH = [Depends(get_current_user)]
 # Finance data additionally requires the Accounts (or Admin) role.
 FINANCE = [Depends(require_roles("Accounts"))]
+
+
+# Added after every other middleware, so it is the outermost: the others (the
+# work report reads each save's reply to name the record) see the plain reply,
+# and only what leaves the server is compressed.
+app.add_middleware(_CompressJson)
 
 app.include_router(auth.router)                              # public: /auth/login
 app.include_router(files.router)                             # GET public (img tags), POST guarded inside

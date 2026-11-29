@@ -1,6 +1,8 @@
 "use client";
 
-import { createContext, useContext, useState, useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { sameOr, BACKGROUND_RESOURCES } from "@/lib/same";
+import { setVisibleInterval } from "@/lib/visible-interval";
+import { createContext, useContext, useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { notificationsApi, remindersApi, type Reminder } from "@/lib/api";
 import { subscribeRealtime } from "@/lib/realtime";
 import { useAuth } from "./AuthContext";
@@ -158,11 +160,14 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
           const TRIP_EVENT_TYPES = new Set(["trip_assigned", "trip_closed"]);
           const maintRows = rows.filter((r) => MAINTENANCE_ALERT_TYPES.includes(r.eventType));
           const reverificationRows = rows.filter((r) => r.eventType === REVERIFICATION_ALERT_TYPE);
-          setSummaryAlerts(rows.filter((r) => r.eventType === SUMMARY_ALERT_TYPE).map((r) => {
+          // sameOr: an unchanged refetch keeps the same list, so the bell and
+          // dashboards that read these don't re-render for nothing.
+          const summary = rows.filter((r) => r.eventType === SUMMARY_ALERT_TYPE).map((r) => {
             let m: { headline?: string; attention?: number } = {};
             try { m = JSON.parse(r.message || "{}"); } catch {}
             return { serverId: r.id, title: r.title, headline: m.headline ?? "", attention: m.attention ?? 0, alertedAt: r.createdAt };
-          }));
+          });
+          setSummaryAlerts((p) => sameOr(p, summary));
           const sheetRows = rows.filter((r) =>
             r.eventType !== "km_variance" && r.eventType !== REVERIFICATION_ALERT_TYPE && r.eventType !== SUMMARY_ALERT_TYPE && !TRIP_EVENT_TYPES.has(r.eventType) && !MAINTENANCE_ALERT_TYPES.includes(r.eventType));
 
@@ -187,7 +192,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
             }
           }
           seenReverification = new Set(reverification.map((a) => a.serverId));
-          setReverificationAlerts(reverification);
+          setReverificationAlerts((p) => sameOr(p, reverification));
 
           const maint: MaintenanceAlertNotif[] = maintRows.map((r) => {
             let m: { registration?: string; maintenance_type?: string; remind_at?: number; odometer?: number } = {};
@@ -211,7 +216,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
             }
           }
           seenMaintenance = new Set(maint.map((a) => a.serverId));
-          setMaintenanceAlerts(maint);
+          setMaintenanceAlerts((p) => sameOr(p, maint));
 
           setSheetAlerts((prev) => {
             const fromServer = sheetRows.map((r) => ({
@@ -227,7 +232,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
                 a.serverId === undefined &&
                 !fromServer.some((s) => s.tripIdStr === a.tripIdStr && s.bookingRef === a.bookingRef)
             );
-            return [...fromServer, ...localOnly];
+            return sameOr(prev, [...fromServer, ...localOnly]);
           });
 
           setKmVarianceAlerts((prev) => {
@@ -251,7 +256,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
                 a.serverId === undefined &&
                 !fromServer.some((s) => s.tripIdStr === a.tripIdStr && s.bookingRef === a.bookingRef)
             );
-            return [...fromServer, ...localOnly];
+            return sameOr(prev, [...fromServer, ...localOnly]);
           });
         })
         .catch(() => {});
@@ -259,19 +264,20 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       remindersApi
         .list()
         .then((rows) => {
-          if (!cancelled) setReminders(rows);
+          if (!cancelled) setReminders((p) => sameOr(p, rows));
         })
         .catch(() => {});
     };
 
     load();
-    const id = setInterval(load, POLL_MS);
+    const stopPoll = setVisibleInterval(load, POLL_MS);
 
     // Realtime: any data change (truck edited, EMI added, sheet unmarked…)
     // triggers an immediate refetch, debounced against bursts.
     let debounce: ReturnType<typeof setTimeout> | null = null;
     const unsub = subscribeRealtime((event) => {
       if (event.type !== "data_changed" && !event.type.startsWith("sheet_")) return;
+      if (event.type === "data_changed" && BACKGROUND_RESOURCES.has(String(event.payload?.resource ?? ""))) return;
       if (debounce) clearTimeout(debounce);
       debounce = setTimeout(load, REALTIME_DEBOUNCE_MS);
     });
@@ -282,7 +288,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
-      clearInterval(id);
+      stopPoll();
       if (debounce) clearTimeout(debounce);
       unsub();
       window.removeEventListener("focus", onFocus);
@@ -347,10 +353,13 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     setSummaryAlerts((prev) => prev.filter((a) => a.serverId !== serverId));
   }, []);
 
+  // One object while nothing in it changes: every page that reads it re-rendered
+  // on each refetch before.
+  const value = useMemo(() => ({ sheetAlerts, kmVarianceAlerts, maintenanceAlerts, dismissMaintenanceAlert, reverificationAlerts, dismissReverificationAlert, summaryAlerts, dismissSummaryAlert, reminders, complianceAlertCount, setComplianceAlertCount, pushSheetAlert, dismissSheetAlert, clearSheetAlerts, pushKmVarianceAlert, dismissKmVarianceAlert }),
+    [sheetAlerts, kmVarianceAlerts, maintenanceAlerts, dismissMaintenanceAlert, reverificationAlerts, dismissReverificationAlert, summaryAlerts, dismissSummaryAlert, reminders, complianceAlertCount, pushSheetAlert, dismissSheetAlert, clearSheetAlerts, pushKmVarianceAlert, dismissKmVarianceAlert]);
+
   return (
-    <NotificationContext.Provider
-      value={{ sheetAlerts, kmVarianceAlerts, maintenanceAlerts, dismissMaintenanceAlert, reverificationAlerts, dismissReverificationAlert, summaryAlerts, dismissSummaryAlert, reminders, complianceAlertCount, setComplianceAlertCount, pushSheetAlert, dismissSheetAlert, clearSheetAlerts, pushKmVarianceAlert, dismissKmVarianceAlert }}
-    >
+    <NotificationContext.Provider value={value}>
       {children}
     </NotificationContext.Provider>
   );

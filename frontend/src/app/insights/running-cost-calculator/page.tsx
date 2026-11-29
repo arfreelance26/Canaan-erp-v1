@@ -1,10 +1,11 @@
 "use client";
 
+import { sameOr } from "@/lib/same";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
 import { PillSearch } from "@/components/ui/PillSearch";
 import { PendingCostNotice } from "@/components/maintenance/PendingCostNotice";
 import { Segmented } from "@/components/ui/Segmented";
-import React, { useEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useRef, useState } from "react";
 import { tyreRangeConfigApi, tyreLayoutTypeConfigApi, tyreApi, trucksApi, runningCostApi, financeApi, fuelLogsApi, maintenanceApi, adblueApi, type AdBlueManufacturer, type AdBlueStats, type ServerCostParts, type TruckRunStats } from "@/lib/api";
 import { formatDate } from "@/lib/format-date";
 import { onRevalidated, COST_INPUT_RESOURCES } from "@/lib/api-cache";
@@ -194,7 +195,7 @@ type BasicEmi = {
   emiPerKm: string;    // sum of emiCostPerKm
 };
 
-function TruckCostCard({
+function TruckCostCardImpl({
   truck,
   metrics,
   onMetricChange,
@@ -1191,6 +1192,28 @@ const GUIDE_COLOR_MAP: Record<string, { bg: string; border: string; icon: string
   violet: { bg: "bg-purple-surface",  border: "border-purple-border", icon: "text-purple-text bg-purple-surface-strong", badge: "bg-purple-surface-strong text-purple-text", dot: "bg-purple-solid",  tip: "bg-purple-surface border-purple-border text-purple-text" },
 };
 
+/** Props equal for a truck card: same values (objects compared one level
+ *  deep, so `{}` / a freshly built `basicCompliance` with the same figures
+ *  count as unchanged). The callbacks are left out: they only use the truck
+ *  and the mode (both compared) plus refs and functional state updates. */
+function sameCardProps(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const k of keys) {
+    const x = a[k], y = b[k];
+    if (x === y) continue;
+    if (typeof x === "function" && typeof y === "function") continue;
+    if (!x || !y || typeof x !== "object" || typeof y !== "object" || Array.isArray(x) !== Array.isArray(y)) return false;
+    const xo = x as Record<string, unknown>, yo = y as Record<string, unknown>;
+    const xk = Object.keys(xo), yk = Object.keys(yo);
+    if (xk.length !== yk.length || xk.some((kk) => xo[kk] !== yo[kk])) return false;
+  }
+  return true;
+}
+
+// memo: with every truck listed (~50 cards), typing in one card re-rendered
+// them all on each keystroke; now only the card whose figures changed does.
+const TruckCostCard = memo(TruckCostCardImpl, sameCardProps);
+
 function UsageGuideModal({ mode, onClose }: { mode: Mode; onClose: () => void }) {
   const steps = GUIDE_STEPS_BY_MODE[mode];
   const modeStyle = GUIDE_MODE_STYLE[mode];
@@ -2158,6 +2181,8 @@ export default function RunningCostCalculatorPage() {
       // localStorage is saved immediately on every keystroke; backend is debounced 1500ms.
       // Prefer localStorage when it has any entered data; fall back to backend for empty slots
       // (covers cross-device sync or cleared localStorage).
+      // Lookups below are set with sameOr: a reload with the same figures keeps
+      // the same objects, so the ~50 truck cards don't all re-render for nothing.
       function hasAnyData(slot: Partial<ModeData>): boolean {
         return !!(slot.costPerLitre) ||
           Object.values(slot.tyreEntries  ?? {}).some((e) => e.cost || e.range) ||
@@ -2184,7 +2209,7 @@ export default function RunningCostCalculatorPage() {
       const types: string[] = tyreResult.status === "fulfilled"
         ? tyreResult.value.map((r: any) => r.tyre_type)
         : [];
-      if (types.length) setTyreTypes(types);
+      if (types.length) setTyreTypes((p) => sameOr(p, types));
 
       let layouts: string[] = [];
       const runConfigMap: Record<string, string> = {};
@@ -2198,8 +2223,8 @@ export default function RunningCostCalculatorPage() {
       } else if (truckResult.status === "fulfilled") {
         layouts = [...new Set(truckResult.value.map((t) => t.tyreLayout).filter(Boolean))].sort();
       }
-      if (layouts.length) setTyreLayouts(layouts);
-      setBasicRunConfig(runConfigMap);
+      if (layouts.length) setTyreLayouts((p) => sameOr(p, layouts));
+      setBasicRunConfig((p) => sameOr(p, runConfigMap));
 
       if (fuelBaseResult.status === "fulfilled" && fuelBaseResult.value.cost_per_litre != null) {
         setBasicFuelCost(String(fuelBaseResult.value.cost_per_litre));
@@ -2226,7 +2251,7 @@ export default function RunningCostCalculatorPage() {
           }
           if (total > 0) tyreCostMap[layout] = String(total);
         }
-        setBasicTyreCostMap(tyreCostMap);
+        setBasicTyreCostMap((p) => sameOr(p, tyreCostMap));
       }
 
       // Advanced mode mileage: backend returns km/L keyed by truck ID (string).
@@ -2236,12 +2261,12 @@ export default function RunningCostCalculatorPage() {
         for (const [tid, kmPerL] of Object.entries(allFuelStatsResult.value)) {
           if (kmPerL > 0) mileageMap[tid] = kmPerL.toFixed(4);
         }
-        setAdvancedMileageMap(mileageMap);
+        setAdvancedMileageMap((p) => sameOr(p, mileageMap));
       }
 
 
       const truckList: Truck[] = truckResult.status === "fulfilled" ? truckResult.value : [];
-      if (truckList.length) setTrucks(truckList);
+      if (truckList.length) setTrucks((p) => sameOr(p, truckList));
       else if (truckResult.status === "rejected") console.error("Failed to load trucks:", truckResult.reason);
 
       // Advanced mode: compute total tyre cost per km per truck (mirrors ViewTyreDataDialog logic).
@@ -2277,7 +2302,7 @@ export default function RunningCostCalculatorPage() {
           }
           if (hasData && total > 0) tCostMap[truck.id] = total.toFixed(6);
         }
-        setAdvancedTyreCostMap(tCostMap);
+        setAdvancedTyreCostMap((p) => sameOr(p, tCostMap));
       }
 
       // Advanced mode: maintenance cost per km fetched directly from backend.
@@ -2287,14 +2312,14 @@ export default function RunningCostCalculatorPage() {
         for (const [truckId, costPerKm] of Object.entries(allMaintenanceResult.value)) {
           if (costPerKm > 0) maintCostMap[truckId] = costPerKm.toFixed(6);
         }
-        setAdvancedMaintenanceCostMap(maintCostMap);
+        setAdvancedMaintenanceCostMap((p) => sameOr(p, maintCostMap));
       }
       if (maintenancePerDayResult.status === "fulfilled") {
         const perDayMap: Record<string, string> = {};
         for (const [truckId, perDay] of Object.entries(maintenancePerDayResult.value)) {
           if (perDay > 0) perDayMap[truckId] = String(perDay);
         }
-        setAdvancedMaintenancePerDayMap(perDayMap);
+        setAdvancedMaintenancePerDayMap((p) => sameOr(p, perDayMap));
       }
 
       // Advanced mode: total compliance cost per truck — sum of all 7 document expense fields.
@@ -2313,7 +2338,7 @@ export default function RunningCostCalculatorPage() {
           );
           if (total > 0) compCostMap[truck.id] = total.toFixed(2);
         }
-        setAdvancedComplianceCostMap(compCostMap);
+        setAdvancedComplianceCostMap((p) => sameOr(p, compCostMap));
       }
 
       // Advanced mode: compliance cost per km from /trucks/compliance-per-km/all
@@ -2323,14 +2348,14 @@ export default function RunningCostCalculatorPage() {
         for (const [truckId, perKm] of Object.entries(compliancePerKmResult.value)) {
           if (perKm > 0) perKmMap[truckId] = perKm.toFixed(6);
         }
-        setAdvancedCompliancePerKmMap(perKmMap);
+        setAdvancedCompliancePerKmMap((p) => sameOr(p, perKmMap));
       }
       if (compliancePerDayResult.status === "fulfilled") {
         const perDayMap: Record<string, string> = {};
         for (const [truckId, perDay] of Object.entries(compliancePerDayResult.value)) {
           if (perDay > 0) perDayMap[truckId] = String(perDay);
         }
-        setAdvancedCompliancePerDayMap(perDayMap);
+        setAdvancedCompliancePerDayMap((p) => sameOr(p, perDayMap));
       }
 
       // Advanced mode: monthly average km per truck (fleet ID keyed) — feeds
@@ -2339,7 +2364,7 @@ export default function RunningCostCalculatorPage() {
       if (monthlyAvgKmResult.status === "fulfilled") {
         const stats = monthlyAvgKmResult.value;
         // Advanced divides by each truck's normal km a month (the months it worked, in the last 6).
-        setMonthlyAvgKmMap(Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, v.normalKm])));
+        setMonthlyAvgKmMap((p) => sameOr(p, Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, v.normalKm]))));
         setRunStatsMap(stats);
       }
 

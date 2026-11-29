@@ -38,7 +38,7 @@ import type { MaintenanceCategory, MaintenanceCategoryRepair } from "@/types/mai
 import type { ChatMember, ChatMessage, ChatConversation, ChatConversationDetail, ChatPresence, ChatOwnerConversation, ChatOwnerHistoryEntry } from "@/types/chat";
 import type { PaymentRequest } from "@/types/payment-request";
 
-import { cacheGet, cacheSet, cacheGeneration, dedupe, cacheInvalidate, emitRevalidated, FRESH_MS } from "./api-cache";
+import { cacheGet, cacheStore, cacheReuse, cacheGeneration, dedupe, cacheInvalidate, emitRevalidated, FRESH_MS, mapList, convert } from "./api-cache";
 import { DOWNLOAD_TIMEOUT_MESSAGE, UNREACHABLE_MESSAGE } from "./connection-problem";
 
 const BASE = (process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -93,7 +93,7 @@ export class NetworkError extends Error {
 }
 
 // One raw network round-trip + response parsing. No caching concern here.
-async function rawReq<T>(path: string, options?: RequestInit): Promise<T> {
+async function rawReq<T>(path: string, options?: RequestInit, reuse?: (text: string) => { data: unknown } | undefined): Promise<T> {
   let res: Response;
   const controller = new AbortController();
   const isWrite = method(options) !== "GET";
@@ -132,7 +132,15 @@ async function rawReq<T>(path: string, options?: RequestInit): Promise<T> {
     throw new Error(reason ?? "Session expired. Please log in again.");
   }
   if (res.status === 204) return undefined as T;
-  const data = await res.json();
+  // Parsed from the text (same result as res.json()) so the cache can compare
+  // and store a GET's response by its text instead of re-serialising it.
+  const text = await res.text();
+  // An unchanged GET: the cached value, without parsing (see cacheReuse).
+  if (res.ok && reuse) {
+    const hit = reuse(text);
+    if (hit) return hit.data as T;
+  }
+  const data = JSON.parse(text);
   if (!res.ok) {
     const raw = data?.detail;
     let errorMsg: string;
@@ -150,8 +158,12 @@ async function rawReq<T>(path: string, options?: RequestInit): Promise<T> {
     }
     throw new Error(errorMsg);
   }
+  if (data !== null && typeof data === "object") responseText.set(data, text);
   return data as T;
 }
+
+// The response text of each parsed GET body (see cacheStore).
+const responseText = new WeakMap<object, string>();
 
 /**
  * Cached request wrapper (stale-while-revalidate).
@@ -180,12 +192,18 @@ async function req<T>(path: string, options?: RequestInit): Promise<T> {
   // refreshes just drop it; a caller awaiting data refetches once.
   const revalidate = (retried = false): Promise<T> => {
     const gen = cacheGeneration(path);
-    return dedupe(path, () => rawReq<T>(path, options)).then((fresh) => {
+    // Only while nothing has written to this resource since the request began.
+    const reuse = (text: string) => (cacheGeneration(path) === gen ? cacheReuse(path, text) : undefined);
+    return dedupe(path, () => rawReq<T>(path, options, reuse)).then((fresh) => {
       if (cacheGeneration(path) !== gen) {
         return retried ? (fresh as T) : revalidate(true);
       }
-      if (cacheSet(path, fresh)) emitRevalidated();
-      return fresh as T;
+      // Unchanged and not parsed: already the cached value, already marked fresh.
+      if (fresh !== null && typeof fresh === "object" && fresh === cacheGet(path)?.data) return fresh;
+      // Unchanged → the cached object itself (see cacheStore).
+      const stored = cacheStore(path, fresh, fresh !== null && typeof fresh === "object" ? responseText.get(fresh) : undefined);
+      if (stored.changed) emitRevalidated();
+      return stored.data as T;
     });
   };
 
@@ -1711,9 +1729,9 @@ export type TruckRunConfigEditEventRow = {
 };
 
 export const trucksApi = {
-  list: () => req<B[]>("/trucks").then((d) => d.map(toTruck)),
+  list: () => req<B[]>("/trucks").then((d) => mapList(d, toTruck)),
   create: (truck: Truck) =>
-    req<B>("/trucks", { method: "POST", body: JSON.stringify(fromTruck(truck)) }).then(toTruck),
+    req<B>("/trucks", { method: "POST", body: JSON.stringify(fromTruck(truck)) }).then((d) => convert(d, toTruck)),
   // skipEditLog is only ever true for the automatic odometer sync fired on
   // every trip sheet save — keeps that out of the Truck Edit History log.
   update: (dbId: string, truck: Truck, branchChangeNote?: string, skipEditLog?: boolean) =>
@@ -1724,14 +1742,14 @@ export const trucksApi = {
         branch_change_note: branchChangeNote || undefined,
         ...(skipEditLog ? { skip_edit_log: true } : {}),
       }),
-    }).then(toTruck),
+    }).then((d) => convert(d, toTruck)),
   /** tyrePlan: what happens to each fitted tyre (required when any are fitted). */
   delete: (dbId: string, tyrePlan?: Record<string, unknown> | null) =>
     req<void>(`/trucks/${dbId}`, {
       method: "DELETE",
       ...(tyrePlan ? { body: JSON.stringify({ tyre_plan: tyrePlan }) } : {}),
     }),
-  restore: (dbId: string) => req<B>(`/trucks/${dbId}/restore`, { method: "POST" }).then(toTruck),
+  restore: (dbId: string) => req<B>(`/trucks/${dbId}/restore`, { method: "POST" }).then((d) => convert(d, toTruck)),
   removePermanent: (dbId: string) => req<void>(`/trucks/${dbId}/permanent`, { method: "DELETE" }),
   /** Sell Truck (Admin / Assistant Commercial Manager). tyrePlan required when tyres are fitted. */
   sell: (dbId: string, sale: { soldDate: string; soldOdometer: number; note: string; tyrePlan: Record<string, unknown> | null }) =>
@@ -1743,11 +1761,11 @@ export const trucksApi = {
         note: sale.note || null,
         tyre_plan: sale.tyrePlan,
       }),
-    }).then(toTruck),
+    }).then((d) => convert(d, toTruck)),
   /** Our Fleet → Sold Trucks. */
-  listSold: () => req<B[]>("/trucks/sold").then((d) => d.map(toTruck)),
+  listSold: () => req<B[]>("/trucks/sold").then((d) => mapList(d, toTruck)),
   /** Sold + deleted trucks (disposalType tells which) — Vehicle Record. */
-  listRemoved: () => req<B[]>("/trucks/removed").then((d) => d.map(toTruck)),
+  listRemoved: () => req<B[]>("/trucks/removed").then((d) => mapList(d, toTruck)),
   listDeletedIds: () => req<number[]>("/trucks/deleted-ids"),
   getNextId: () => req<{ truck_id: string }>("/trucks/next-id").then((d) => d.truck_id),
   // Page-wide "Edit History" log on Our Fleet — every Create/Edit/Delete/
@@ -1788,7 +1806,7 @@ export const trucksApi = {
     req<B>(`/trucks/${dbId}/odometer-correction`, {
       method: "POST",
       body: JSON.stringify({ odometer, reason }),
-    }).then(toTruck),
+    }).then((d) => convert(d, toTruck)),
   // Page-wide "Edit History" log on Compliance & Renewals — every compliance
   // document update ever logged, across every truck.
   listComplianceEditEvents: (): Promise<ComplianceEditEventRow[]> =>
@@ -1811,12 +1829,12 @@ export const trucksApi = {
     req<B>(`/trucks/${dbId}/branch-change`, {
       method: "POST",
       body: JSON.stringify({ mode: "trip_only", branch_name: branchName, trip_id: tripId, note }),
-    }).then(toTruck),
+    }).then((d) => convert(d, toTruck)),
   changeBranchPermanently: (dbId: string, branchName: string, note: string) =>
     req<B>(`/trucks/${dbId}/branch-change`, {
       method: "POST",
       body: JSON.stringify({ mode: "permanent", branch_name: branchName, note }),
-    }).then(toTruck),
+    }).then((d) => convert(d, toTruck)),
   getRunConfig: () => req<{ tyre_layout: string; km_per_month: string | null; km_per_day: string | null }[]>("/trucks/run-config"),
   saveRunConfig: (configs: { tyre_layout: string; km_per_month: number | null; km_per_day: number | null }[]) =>
     req<B[]>("/trucks/run-config", { method: "PUT", body: JSON.stringify({ configs }) }),
@@ -1941,12 +1959,12 @@ export const defaultBattaApi = {
   list: (branchId?: string) =>
     req<DefaultBattaRateWire[]>(
       branchId ? `/default-batta-rates?branch_id=${encodeURIComponent(branchId)}` : "/default-batta-rates"
-    ).then((rows) => rows.map(toDefaultBattaRate)),
+    ).then((rows) => mapList(rows, toDefaultBattaRate)),
   upsert: (branchId: string, tripType: string, cargoType: string, amount: number | null) =>
     req<DefaultBattaRateWire>("/default-batta-rates", {
       method: "PUT",
       body: JSON.stringify({ branch_id: Number(branchId), trip_type: tripType, cargo_type: cargoType, amount }),
-    }).then(toDefaultBattaRate),
+    }).then((d) => convert(d, toDefaultBattaRate)),
   listEditEvents: (): Promise<DefaultBattaEditEventRow[]> =>
     req<Record<string, unknown>[]>(`/default-batta-rates/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -2014,13 +2032,13 @@ export type DriverEditEventRow = {
 };
 
 export const driversApi = {
-  list: () => req<B[]>("/drivers").then((d) => d.map(toDriver)),
+  list: () => req<B[]>("/drivers").then((d) => mapList(d, toDriver)),
   create: (driver: Driver, password: string) =>
-    req<B>("/drivers", { method: "POST", body: JSON.stringify(fromDriver(driver, password)) }).then(toDriver),
+    req<B>("/drivers", { method: "POST", body: JSON.stringify(fromDriver(driver, password)) }).then((d) => convert(d, toDriver)),
   update: (dbId: string, driver: Driver, password?: string) =>
-    req<B>(`/drivers/${dbId}`, { method: "PUT", body: JSON.stringify(fromDriver(driver, password)) }).then(toDriver),
+    req<B>(`/drivers/${dbId}`, { method: "PUT", body: JSON.stringify(fromDriver(driver, password)) }).then((d) => convert(d, toDriver)),
   delete: (dbId: string) => req<void>(`/drivers/${dbId}`, { method: "DELETE" }),
-  restore: (dbId: string) => req<B>(`/drivers/${dbId}/restore`, { method: "POST" }).then(toDriver),
+  restore: (dbId: string) => req<B>(`/drivers/${dbId}/restore`, { method: "POST" }).then((d) => convert(d, toDriver)),
   removePermanent: (dbId: string) => req<void>(`/drivers/${dbId}/permanent`, { method: "DELETE" }),
   listDeletedIds: () => req<number[]>("/drivers/deleted-ids"),
   getNextId: () => req<{ driver_id: string }>("/drivers/next-id").then((d) => d.driver_id),
@@ -2127,17 +2145,17 @@ export type StaffFreezeEventRow = {
 };
 
 export const staffApi = {
-  list: () => req<B[]>("/staff").then((d) => d.map(toStaff)),
+  list: () => req<B[]>("/staff").then((d) => mapList(d, toStaff)),
   // Raw (snake_case) single-record fetch for the Profile modal — unlike the
   // rest of this module it isn't remapped into the camelCase Staff type,
   // since the modal reads backend field names directly.
   getDetail: (dbId: string) => req<B>(`/staff/${dbId}`),
   create: (member: Staff, password: string) =>
-    req<B>("/staff", { method: "POST", body: JSON.stringify(fromStaff(member, password)) }).then(toStaff),
+    req<B>("/staff", { method: "POST", body: JSON.stringify(fromStaff(member, password)) }).then((d) => convert(d, toStaff)),
   update: (dbId: string, member: Staff, password?: string) =>
-    req<B>(`/staff/${dbId}`, { method: "PUT", body: JSON.stringify(fromStaff(member, password)) }).then(toStaff),
+    req<B>(`/staff/${dbId}`, { method: "PUT", body: JSON.stringify(fromStaff(member, password)) }).then((d) => convert(d, toStaff)),
   delete: (dbId: string) => req<void>(`/staff/${dbId}`, { method: "DELETE" }),
-  restore: (dbId: string) => req<B>(`/staff/${dbId}/restore`, { method: "POST" }).then(toStaff),
+  restore: (dbId: string) => req<B>(`/staff/${dbId}/restore`, { method: "POST" }).then((d) => convert(d, toStaff)),
   removePermanent: (dbId: string) => req<void>(`/staff/${dbId}/permanent`, { method: "DELETE" }),
   listDeletedIds: () => req<number[]>("/staff/deleted-ids"),
   // Reset device binding. Pass a device id to reset just that device; omit it to clear all.
@@ -2163,9 +2181,9 @@ export const staffApi = {
     ),
   /** Freeze / Unfreeze Account — a reason and the owner password (Chat Owner View's). */
   freeze: (dbId: string, reason: string, ownerPassword: string) =>
-    req<B>(`/staff/${dbId}/freeze`, { method: "POST", body: JSON.stringify({ reason, owner_password: ownerPassword }) }).then(toStaff),
+    req<B>(`/staff/${dbId}/freeze`, { method: "POST", body: JSON.stringify({ reason, owner_password: ownerPassword }) }).then((d) => convert(d, toStaff)),
   unfreeze: (dbId: string, reason: string, ownerPassword: string) =>
-    req<B>(`/staff/${dbId}/unfreeze`, { method: "POST", body: JSON.stringify({ reason, owner_password: ownerPassword }) }).then(toStaff),
+    req<B>(`/staff/${dbId}/unfreeze`, { method: "POST", body: JSON.stringify({ reason, owner_password: ownerPassword }) }).then((d) => convert(d, toStaff)),
   /** Freeze History — every staff member, or one. Always fresh. */
   listFreezeEvents: (staffDbId?: string): Promise<StaffFreezeEventRow[]> =>
     rawReq<B[]>(`/staff/freeze-events${staffDbId ? `?staff_id=${staffDbId}` : ""}`).then((rows) =>
@@ -2298,15 +2316,15 @@ export const customersApi = {
     req<{ used: number; budget: number; hourly_per_person: number; by_person: { name: string; credits: number }[]; cached_answers: number }>(
       "/customers/geo-usage",
     ),
-  list: () => req<B[]>("/customers").then((d) => d.map(toCustomer)),
+  list: () => req<B[]>("/customers").then((d) => mapList(d, toCustomer)),
   listDestinationOriginStates: () => req<string[]>("/customers/destination-origin-states"),
   listDestinationStates: () => req<string[]>("/customers/destination-states"),
   create: (customer: Customer) =>
-    req<B>("/customers", { method: "POST", body: JSON.stringify(fromCustomer(customer)) }).then(toCustomer),
+    req<B>("/customers", { method: "POST", body: JSON.stringify(fromCustomer(customer)) }).then((d) => convert(d, toCustomer)),
   update: (dbId: string, customer: Customer) =>
-    req<B>(`/customers/${dbId}`, { method: "PUT", body: JSON.stringify(fromCustomer(customer)) }).then(toCustomer),
+    req<B>(`/customers/${dbId}`, { method: "PUT", body: JSON.stringify(fromCustomer(customer)) }).then((d) => convert(d, toCustomer)),
   delete: (dbId: string) => req<void>(`/customers/${dbId}`, { method: "DELETE" }),
-  restore: (dbId: string) => req<B>(`/customers/${dbId}/restore`, { method: "POST" }).then(toCustomer),
+  restore: (dbId: string) => req<B>(`/customers/${dbId}/restore`, { method: "POST" }).then((d) => convert(d, toCustomer)),
   removePermanent: (dbId: string) => req<void>(`/customers/${dbId}/permanent`, { method: "DELETE" }),
   listDeletedIds: () => req<number[]>("/customers/deleted-ids"),
   // Page-wide "Edit History" log on Our Customers — every Create/Edit/
@@ -2326,25 +2344,25 @@ export const customersApi = {
     ),
 
   listOrigins: (customerId: string) =>
-    req<B[]>(`/customers/${customerId}/origins`).then((d) => d.map(toCustomerOrigin)),
+    req<B[]>(`/customers/${customerId}/origins`).then((d) => mapList(d, toCustomerOrigin)),
   createOrigin: (customerId: string, originName: string) =>
     req<B>(`/customers/${customerId}/origins`, {
       method: "POST",
       body: JSON.stringify({ origin_name: originName }),
-    }).then(toCustomerOrigin),
+    }).then((d) => convert(d, toCustomerOrigin)),
   deleteOrigin: (customerId: string, originId: string) =>
     req<void>(`/customers/${customerId}/origins/${originId}`, { method: "DELETE" }),
 
   listDestinations: (customerId: string) =>
-    req<B[]>(`/customers/${customerId}/destinations`).then((d) => d.map(toCustomerDestination)),
+    req<B[]>(`/customers/${customerId}/destinations`).then((d) => mapList(d, toCustomerDestination)),
   // Bulk variants — every active customer's rows in one request instead of
   // one request per customer.
   listAllDestinations: () =>
-    req<B[]>(`/customers/bulk/destinations`).then((d) => d.map(toCustomerDestination)),
+    req<B[]>(`/customers/bulk/destinations`).then((d) => mapList(d, toCustomerDestination)),
   listAllPricing: () =>
-    req<B[]>(`/customers/bulk/pricing`).then((d) => d.map(toCustomerPricing)),
+    req<B[]>(`/customers/bulk/pricing`).then((d) => mapList(d, toCustomerPricing)),
   listAllFinalPricing: () =>
-    req<B[]>(`/customers/bulk/final-pricing`).then((d) => d.map(toFinalCustomerPricing)),
+    req<B[]>(`/customers/bulk/final-pricing`).then((d) => mapList(d, toFinalCustomerPricing)),
   createDestination: (customerId: string, dest: CustomerDestination) =>
     req<B>(`/customers/${customerId}/destinations`, {
       method: "POST",
@@ -2363,7 +2381,7 @@ export const customersApi = {
         container_type: dest.containerType || null,
         weight_in_tons: dest.weightInTons || null,
       }),
-    }).then(toCustomerDestination),
+    }).then((d) => convert(d, toCustomerDestination)),
   updateDestination: (customerId: string, destId: string, dest: CustomerDestination) =>
     req<B>(`/customers/${customerId}/destinations/${destId}`, {
       method: "PUT",
@@ -2382,12 +2400,12 @@ export const customersApi = {
         container_type: dest.containerType || null,
         weight_in_tons: dest.weightInTons || null,
       }),
-    }).then(toCustomerDestination),
+    }).then((d) => convert(d, toCustomerDestination)),
   deleteDestination: (customerId: string, destId: string) =>
     req<void>(`/customers/${customerId}/destinations/${destId}`, { method: "DELETE" }),
 
   listPricing: (customerId: string) =>
-    req<B[]>(`/customers/${customerId}/pricing`).then((d) => d.map(toCustomerPricing)),
+    req<B[]>(`/customers/${customerId}/pricing`).then((d) => mapList(d, toCustomerPricing)),
   createPricing: (customerId: string, pricing: CustomerPricing) =>
     req<B>(`/customers/${customerId}/pricing`, {
       method: "POST",
@@ -2397,7 +2415,7 @@ export const customersApi = {
         commission_amount: pricing.commissionAmount ? parseFloat(pricing.commissionAmount) : null,
         remarks: (pricing.remarks ?? "").trim() || null,
       }),
-    }).then(toCustomerPricing),
+    }).then((d) => convert(d, toCustomerPricing)),
   updatePricing: (customerId: string, priceId: string, pricing: CustomerPricing) =>
     req<B>(`/customers/${customerId}/pricing/${priceId}`, {
       method: "PUT",
@@ -2407,12 +2425,12 @@ export const customersApi = {
         commission_amount: pricing.commissionAmount ? parseFloat(pricing.commissionAmount) : null,
         remarks: (pricing.remarks ?? "").trim() || null,
       }),
-    }).then(toCustomerPricing),
+    }).then((d) => convert(d, toCustomerPricing)),
   deletePricing: (customerId: string, priceId: string) =>
     req<void>(`/customers/${customerId}/pricing/${priceId}`, { method: "DELETE" }),
 
   listFinalPricing: (customerId: string) =>
-    req<B[]>(`/customers/${customerId}/final-pricing`).then((d) => d.map(toFinalCustomerPricing)),
+    req<B[]>(`/customers/${customerId}/final-pricing`).then((d) => mapList(d, toFinalCustomerPricing)),
   // source: where the change was made, for the Edit History ("Verify Trip TRP-2624"); default "Our Customers".
   createFinalPricing: (customerId: string, data: { customerDestinationId: string; customerDestination: string; actualHireAmount: string | null; accountsHireAmount: string | null }, source?: string) =>
     req<B>(`/customers/${customerId}/final-pricing${source ? `?source=${encodeURIComponent(source)}` : ""}`, {
@@ -2423,7 +2441,7 @@ export const customersApi = {
         actual_hire_amount: data.actualHireAmount ? parseFloat(data.actualHireAmount) : null,
         accounts_hire_amount: data.accountsHireAmount ? parseFloat(data.accountsHireAmount) : null,
       }),
-    }).then(toFinalCustomerPricing),
+    }).then((d) => convert(d, toFinalCustomerPricing)),
   updateFinalPricing: (customerId: string, pricingId: string, data: { actualHireAmount: string | null; accountsHireAmount: string | null; clientVersion?: number; customerDestinationId?: string }, source?: string) =>
     req<B>(`/customers/${customerId}/final-pricing/${pricingId}${source ? `?source=${encodeURIComponent(source)}` : ""}`, {
       method: "PUT",
@@ -2436,7 +2454,7 @@ export const customersApi = {
         // otherwise so a normal amount-only edit never touches the link.
         ...(data.customerDestinationId ? { customer_destination_id: parseInt(data.customerDestinationId) } : {}),
       }),
-    }).then(toFinalCustomerPricing),
+    }).then((d) => convert(d, toFinalCustomerPricing)),
   deleteFinalPricing: (customerId: string, pricingId: string) =>
     req<void>(`/customers/${customerId}/final-pricing/${pricingId}`, { method: "DELETE" }),
 };
@@ -2461,14 +2479,14 @@ export type VendorEditEventRow = {
 };
 
 export const vendorsApi = {
-  list: () => req<B[]>("/vendors").then((d) => d.map(toVendor)),
+  list: () => req<B[]>("/vendors").then((d) => mapList(d, toVendor)),
   /** Our Vendors → View Record: every maintenance job this vendor did. */
   maintenanceRecords: (vendorId: string, from?: string, to?: string): Promise<MaintenanceRecord[]> => {
     const qs = new URLSearchParams();
     if (from) qs.set("from_date", from);
     if (to) qs.set("to_date", to);
     const q = qs.toString();
-    return rawReq<B[]>(`/vendors/${vendorId}/maintenance-records${q ? `?${q}` : ""}`).then((d) => d.map(toMaintenanceRecord));
+    return rawReq<B[]>(`/vendors/${vendorId}/maintenance-records${q ? `?${q}` : ""}`).then((d) => mapList(d, toMaintenanceRecord));
   },
   /** Our Vendors → View Record → Tyre Retreads. */
   retreads: (vendorId: string, from?: string, to?: string): Promise<VendorRetread[]> => {
@@ -2485,11 +2503,11 @@ export const vendorsApi = {
     })));
   },
   create: (vendor: Vendor) =>
-    req<B>("/vendors", { method: "POST", body: JSON.stringify(fromVendor(vendor)) }).then(toVendor),
+    req<B>("/vendors", { method: "POST", body: JSON.stringify(fromVendor(vendor)) }).then((d) => convert(d, toVendor)),
   update: (dbId: string, vendor: Vendor) =>
-    req<B>(`/vendors/${dbId}`, { method: "PUT", body: JSON.stringify(fromVendor(vendor)) }).then(toVendor),
+    req<B>(`/vendors/${dbId}`, { method: "PUT", body: JSON.stringify(fromVendor(vendor)) }).then((d) => convert(d, toVendor)),
   delete: (dbId: string) => req<void>(`/vendors/${dbId}`, { method: "DELETE" }),
-  restore: (dbId: string) => req<B>(`/vendors/${dbId}/restore`, { method: "POST" }).then(toVendor),
+  restore: (dbId: string) => req<B>(`/vendors/${dbId}/restore`, { method: "POST" }).then((d) => convert(d, toVendor)),
   removePermanent: (dbId: string) => req<void>(`/vendors/${dbId}/permanent`, { method: "DELETE" }),
   listDeletedIds: () => req<number[]>("/vendors/deleted-ids"),
   // Page-wide "Edit History" log on Our Vendors — every Create/Edit/Delete/
@@ -2517,9 +2535,9 @@ function toVendorCategory(b: B): VendorCategory {
 }
 
 export const vendorCategoriesApi = {
-  list: () => req<B[]>("/vendor-categories").then((d) => d.map(toVendorCategory)),
+  list: () => req<B[]>("/vendor-categories").then((d) => mapList(d, toVendorCategory)),
   create: (name: string) =>
-    req<B>("/vendor-categories", { method: "POST", body: JSON.stringify({ name }) }).then(toVendorCategory),
+    req<B>("/vendor-categories", { method: "POST", body: JSON.stringify({ name }) }).then((d) => convert(d, toVendorCategory)),
   delete: (id: string) => req<void>(`/vendor-categories/${id}`, { method: "DELETE" }),
 };
 
@@ -2561,7 +2579,10 @@ export type TripRecheckEventRow = {
 export type TripEditEventType =
   | "Booking Created" | "Booking Edited" | "Trip Sheet Saved" | "Trip Updated"
   | "Trip Closed" | "Verification Confirmed" | "Verification Rejected"
-  | "Trip Deleted" | "Trip Restored";
+  | "Trip Deleted" | "Trip Restored"
+  // Sheet Collection / Reconciliation steps
+  | "Sheet Delivered" | "Sheet Delivery Undone" | "Sheet Received" | "Sheet Rejected" | "Sheet Not Received"
+  | "Sheet Reported Missing" | "Advance Checked" | "LR Saved" | "Resubmitted for Verification";
 
 // One row in the page-wide "Edit History" log on the Trip History page —
 // who edited the Booking Sheet/Trip Sheet/Closure/Verification on a trip and
@@ -2663,9 +2684,9 @@ export const tripsApi = {
     if (status) qs.set("status", status);
     if (opts?.hasClosure !== undefined) qs.set("has_closure", String(opts.hasClosure));
     const q = qs.toString();
-    return req<B[]>(`/trips${q ? `?${q}` : ""}`).then((d) => d.map(toTrip));
+    return req<B[]>(`/trips${q ? `?${q}` : ""}`).then((d) => mapList(d, toTrip));
   },
-  get: (dbId: string) => req<B>(`/trips/${dbId}`).then(toTrip),
+  get: (dbId: string) => req<B>(`/trips/${dbId}`).then((d) => convert(d, toTrip)),
   /** Assign Trip, a Return Trip: the truck's last trip it may come back after (or null). */
   returnCandidate: (vehicleId: string, opts?: { tripDbId?: string; scheduledDate?: string }) => {
     const qs = new URLSearchParams({ vehicle_id: vehicleId });
@@ -2678,7 +2699,7 @@ export const tripsApi = {
     const qs = new URLSearchParams({ vehicle_id: vehicleId });
     if (opts?.tripDbId && /^\d+$/.test(opts.tripDbId)) qs.set("trip_id", opts.tripDbId);
     if (opts?.scheduledDate) qs.set("scheduled_date", opts.scheduledDate);
-    return req<B[]>(`/trips/return-options?${qs}`).then((rows) => (rows ?? []).map(toReturnOption));
+    return req<B[]>(`/trips/return-options?${qs}`).then((rows) => mapList(rows ?? [], toReturnOption));
   },
   /** Before detaching / cancelling / deleting: what it would break in a journey (or null). */
   journeyImpact: (dbId: string) => req<{ message: string | null }>(`/trips/${dbId}/journey-impact`),
@@ -2731,7 +2752,7 @@ export const tripsApi = {
       },
     ),
   create: (trip: Trip) =>
-    req<B>("/trips", { method: "POST", body: JSON.stringify(fromTrip(trip)) }).then(toTrip),
+    req<B>("/trips", { method: "POST", body: JSON.stringify(fromTrip(trip)) }).then((d) => convert(d, toTrip)),
   // editContext tags the save for the Trip Edit History log — "BookingSheet"
   // when called from the booking-edit flow, so the log reads "Booking Edited"
   // instead of the generic fallback "Trip Updated".
@@ -2739,21 +2760,21 @@ export const tripsApi = {
     req<B>(`/trips/${dbId}`, {
       method: "PUT",
       body: JSON.stringify({ ...fromTrip(trip), ...(editContext ? { edit_context: editContext } : {}) }),
-    }).then(toTrip),
+    }).then((d) => convert(d, toTrip)),
   updateStatus: (dbId: string, status: Trip["status"]) =>
-    req<B>(`/trips/${dbId}/status`, { method: "PATCH", body: JSON.stringify({ status }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/status`, { method: "PATCH", body: JSON.stringify({ status }) }).then((d) => convert(d, toTrip)),
   cancel: (dbId: string) =>
-    req<B>(`/trips/${dbId}/status`, { method: "PATCH", body: JSON.stringify({ status: "Cancelled" }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/status`, { method: "PATCH", body: JSON.stringify({ status: "Cancelled" }) }).then((d) => convert(d, toTrip)),
 
   // Closure
   close: (dbId: string, data: TripClosureData) =>
-    req<B>(`/trips/${dbId}/close`, { method: "POST", body: JSON.stringify(fromClosure(data)) }).then(toClosure),
+    req<B>(`/trips/${dbId}/close`, { method: "POST", body: JSON.stringify(fromClosure(data)) }).then((d) => convert(d, toClosure)),
   getClosure: (dbId: string) =>
-    req<B>(`/trips/${dbId}/closure`).then(toClosure),
+    req<B>(`/trips/${dbId}/closure`).then((d) => convert(d, toClosure)),
 
   // Sheet
   upsertSheet: (dbId: string, data: TripSheetData) =>
-    req<B>(`/trips/${dbId}/sheet`, { method: "POST", body: JSON.stringify(fromSheet(data)) }).then(toSheet),
+    req<B>(`/trips/${dbId}/sheet`, { method: "POST", body: JSON.stringify(fromSheet(data)) }).then((d) => convert(d, toSheet)),
   getSheet: (dbId: string) =>
     req<B | null>(`/trips/${dbId}/sheet`).then((b) => (b ? toSheet(b) : null)),
   /** Start/End KM against the truck's trips before/after this one (new sheets
@@ -2814,24 +2835,24 @@ export const tripsApi = {
   // Workflow
   /** inTripOk: the verifier ticked the trip's in-trip repairs; they're verified with the trip. */
   verify: (dbId: string, inTripOk = false) =>
-    req<B>(`/trips/${dbId}/verify`, { method: "POST", body: JSON.stringify({ in_trip_ok: inTripOk }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/verify`, { method: "POST", body: JSON.stringify({ in_trip_ok: inTripOk }) }).then((d) => convert(d, toTrip)),
   waiveInvoice: (dbId: string, reason: string) =>
-    req<B>(`/trips/${dbId}/waive-invoice`, { method: "POST", body: JSON.stringify({ reason }) }).then(toTrip),
-  flag: (dbId: string) => req<B>(`/trips/${dbId}/flag`, { method: "POST" }).then(toTrip),
+    req<B>(`/trips/${dbId}/waive-invoice`, { method: "POST", body: JSON.stringify({ reason }) }).then((d) => convert(d, toTrip)),
+  flag: (dbId: string) => req<B>(`/trips/${dbId}/flag`, { method: "POST" }).then((d) => convert(d, toTrip)),
   rejectVerification: (dbId: string, reason: string) =>
     req<B>(`/trips/${dbId}/reject-verification`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reason }),
-    }).then(toTrip),
+    }).then((d) => convert(d, toTrip)),
   resubmitVerification: (dbId: string) =>
-    req<B>(`/trips/${dbId}/resubmit-verification`, { method: "POST" }).then(toTrip),
+    req<B>(`/trips/${dbId}/resubmit-verification`, { method: "POST" }).then((d) => convert(d, toTrip)),
   invoice: (dbId: string, data: Record<string, unknown>) =>
     req<B>(`/trips/${dbId}/invoice`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
-    }).then(toTrip),
+    }).then((d) => convert(d, toTrip)),
   // Trip Summary (P&L/Mileage) page — one page of rows plus totals aggregated
   // across every filtered trip, computed server-side so the page never needs
   // to fetch every trip's sheet just to show accurate page-wide totals.
@@ -2852,7 +2873,7 @@ export const tripsApi = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    }).then((arr) => arr.map(toTrip)),
+    }).then((arr) => mapList(arr, toTrip)),
   // Ids of every trip whose invoice shares this invoice_no — length > 1 means
   // it's a combined invoice; length 1 (or the lookup trip itself) is a normal one.
   getInvoiceGroup: (invoiceNo: string) =>
@@ -2862,34 +2883,34 @@ export const tripsApi = {
   listCargoReferences: () => req<string[]>("/trips/cargo-references"),
   remove: (dbId: string, reason: string) =>
     req<void>(`/trips/${dbId}`, { method: "DELETE", body: JSON.stringify({ reason }) }),
-  restore: (dbId: string) => req<B>(`/trips/${dbId}/restore`, { method: "POST" }).then(toTrip),
+  restore: (dbId: string) => req<B>(`/trips/${dbId}/restore`, { method: "POST" }).then((d) => convert(d, toTrip)),
   removePermanent: (dbId: string) => req<void>(`/trips/${dbId}/permanent`, { method: "DELETE" }),
   listDeletedIds: () => req<number[]>("/trips/deleted-ids"),
   // Sends the desired state (not a toggle) so a repeated click or retry can't
   // flip a delivery back.
   collectSheet: (dbId: string, collected: boolean) =>
-    req<B>(`/trips/${dbId}/collect-sheet`, { method: "POST", body: JSON.stringify({ collected }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/collect-sheet`, { method: "POST", body: JSON.stringify({ collected }) }).then((d) => convert(d, toTrip)),
   receiveSheet: (dbId: string) =>
-    req<B>(`/trips/${dbId}/receive-sheet`, { method: "POST" }).then(toTrip),
+    req<B>(`/trips/${dbId}/receive-sheet`, { method: "POST" }).then((d) => convert(d, toTrip)),
   /** Reconciliation → Reject Sheet: back to Sheet Collection as Rejected, with the reason. */
   rejectSheet: (dbId: string, reason: string) =>
-    req<B>(`/trips/${dbId}/reject-sheet`, { method: "POST", body: JSON.stringify({ reason }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/reject-sheet`, { method: "POST", body: JSON.stringify({ reason }) }).then((d) => convert(d, toTrip)),
   unmarkSheet: (dbId: string) =>
-    req<B>(`/trips/${dbId}/unmark-sheet`, { method: "POST" }).then(toTrip),
+    req<B>(`/trips/${dbId}/unmark-sheet`, { method: "POST" }).then((d) => convert(d, toTrip)),
   flagSheetMissing: (dbId: string) =>
-    req<B>(`/trips/${dbId}/flag-sheet-missing`, { method: "POST" }).then(toTrip),
+    req<B>(`/trips/${dbId}/flag-sheet-missing`, { method: "POST" }).then((d) => convert(d, toTrip)),
   // Auditor recheck workflow — see recheckReturned on the Trip type for the
   // state machine (Flag → blocked → Return for Review → unblocked → Verify).
   flagForRecheck: (dbId: string, remark: string) =>
-    req<B>(`/trips/${dbId}/recheck-flag`, { method: "POST", body: JSON.stringify({ remark }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/recheck-flag`, { method: "POST", body: JSON.stringify({ remark }) }).then((d) => convert(d, toTrip)),
   returnForReview: (dbId: string, remark = "") =>
-    req<B>(`/trips/${dbId}/recheck-return`, { method: "POST", body: JSON.stringify({ remark }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/recheck-return`, { method: "POST", body: JSON.stringify({ remark }) }).then((d) => convert(d, toTrip)),
   verifyRecheck: (dbId: string, remark = "") =>
-    req<B>(`/trips/${dbId}/recheck-verify`, { method: "POST", body: JSON.stringify({ remark }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/recheck-verify`, { method: "POST", body: JSON.stringify({ remark }) }).then((d) => convert(d, toTrip)),
   undoVerification: (dbId: string, remark: string) =>
-    req<B>(`/trips/${dbId}/recheck-undo-verify`, { method: "POST", body: JSON.stringify({ remark }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/recheck-undo-verify`, { method: "POST", body: JSON.stringify({ remark }) }).then((d) => convert(d, toTrip)),
   requestReverification: (dbId: string, remark: string) =>
-    req<B>(`/trips/${dbId}/request-reverification`, { method: "POST", body: JSON.stringify({ remark }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/request-reverification`, { method: "POST", body: JSON.stringify({ remark }) }).then((d) => convert(d, toTrip)),
   getRecheckHistory: (dbId: string): Promise<TripRecheckEvent[]> =>
     req<B[]>(`/trips/${dbId}/recheck-history`).then((rows) =>
       rows.map((r) => ({
@@ -2972,7 +2993,7 @@ export const tripsApi = {
       }))
     ),
   verifyAdvance: (dbId: string, verified: boolean, remark: string, correctedAmount: number | null) =>
-    req<B>(`/trips/${dbId}/verify-advance`, { method: "POST", body: JSON.stringify({ verified, remark, corrected_amount: correctedAmount }) }).then(toTrip),
+    req<B>(`/trips/${dbId}/verify-advance`, { method: "POST", body: JSON.stringify({ verified, remark, corrected_amount: correctedAmount }) }).then((d) => convert(d, toTrip)),
   saveLR: (dbId: string, data: Record<string, unknown>) =>
     req<{ ok: boolean; lr_saved_at: string }>(`/trips/${dbId}/lr`, {
       method: "PATCH",
@@ -3023,7 +3044,7 @@ export type DriverAttendanceEditEventRow = {
   createdAt: string;
 };
 
-export type StaffAttendanceEditEventType = "Attendance Marked" | "Attendance Updated";
+export type StaffAttendanceEditEventType = "Attendance Marked" | "Attendance Updated" | "Shift Closed" | "Shift Resumed";
 
 export type StaffAttendanceEditEventRow = {
   id: number;
@@ -3068,18 +3089,18 @@ export const attendanceApi = {
     if (driverId) params.set("driver_id", driverId);
     if (dateFrom) params.set("date_from", dateFrom);
     if (dateTo) params.set("date_to", dateTo);
-    return req<B[]>(`/attendance/drivers?${params}`).then((d) => d.map(toDriverAttendance));
+    return req<B[]>(`/attendance/drivers?${params}`).then((d) => mapList(d, toDriverAttendance));
   },
   markDriver: (driverId: string, date: string, status: string, containerSpecification?: string, workshopAdvance?: number, checkInTime?: string) =>
     req<B>("/attendance/drivers", {
       method: "POST",
       body: JSON.stringify({ driver_id: driverId, date, status, container_specification: containerSpecification ?? null, workshop_advance: workshopAdvance ?? null, check_in_time: checkInTime ?? null, marked_at: new Date().toISOString() }),
-    }).then(toDriverAttendance),
+    }).then((d) => convert(d, toDriverAttendance)),
   updateDriver: (recordId: string, status: string, containerSpecification?: string, workshopAdvance?: number, checkInTime?: string) =>
     req<B>(`/attendance/drivers/${recordId}`, {
       method: "PUT",
       body: JSON.stringify({ status, container_specification: containerSpecification ?? null, workshop_advance: workshopAdvance ?? null, check_in_time: checkInTime ?? null }),
-    }).then(toDriverAttendance),
+    }).then((d) => convert(d, toDriverAttendance)),
 
   listDriverRemarks: (driverId?: string, date?: string, dateFrom?: string, dateTo?: string) => {
     const params = new URLSearchParams();
@@ -3154,18 +3175,18 @@ export const attendanceApi = {
     if (dateFrom) params.set("date_from", dateFrom);
     if (dateTo) params.set("date_to", dateTo);
     if (includeLastActive) params.set("include_last_active", "true");
-    return req<B[]>(`/attendance/staff?${params}`).then((d) => d.map(toStaffAttendance));
+    return req<B[]>(`/attendance/staff?${params}`).then((d) => mapList(d, toStaffAttendance));
   },
   markStaff: (staffId: number, date: string, status: string, checkInTime?: string, source?: string) =>
     req<B>("/attendance/staff", {
       method: "POST",
       body: JSON.stringify({ staff_id: staffId, date, status, check_in_time: checkInTime ?? null, marked_at: new Date().toISOString(), source: source ?? "Web" }),
-    }).then(toStaffAttendance),
+    }).then((d) => convert(d, toStaffAttendance)),
   updateStaff: (recordId: string, status: string, checkInTime?: string) =>
     req<B>(`/attendance/staff/${recordId}`, {
       method: "PUT",
       body: JSON.stringify({ status, check_in_time: checkInTime ?? null }),
-    }).then(toStaffAttendance),
+    }).then((d) => convert(d, toStaffAttendance)),
   listStaffEditEvents: (): Promise<StaffAttendanceEditEventRow[]> =>
     req<Record<string, unknown>[]>(`/attendance/staff/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -3189,18 +3210,18 @@ export const attendanceApi = {
     req<B>("/attendance/staff/self-mark", {
       method: "POST",
       body: JSON.stringify({ staff_id: staffId, status }),
-    }).then(toStaffAttendance),
+    }).then((d) => convert(d, toStaffAttendance)),
 
   closeShiftStaff: (staffId: number) =>
     req<B>(`/attendance/staff/close-shift?staff_id=${staffId}`, {
       method: "POST",
-    }).then(toStaffAttendance),
+    }).then((d) => convert(d, toStaffAttendance)),
   // Reopens today's shift after an auto-close or Admin force-close (a
   // self-close stays final — see backend's resume_shift for why).
   resumeShiftStaff: (staffId: number) =>
     req<B>(`/attendance/staff/resume-shift?staff_id=${staffId}`, {
       method: "POST",
-    }).then(toStaffAttendance),
+    }).then((d) => convert(d, toStaffAttendance)),
 
   /**
    * Returns present/absent/on_leave/not_marked counts + attendance percentage
@@ -3274,7 +3295,7 @@ export const attendanceApi = {
     if (status) params.set("status", status);
     if (scope) params.set("scope", scope);
     const qs = params.toString();
-    return req<B[]>(`/attendance/leave-requests${qs ? `?${qs}` : ""}`).then((d) => d.map(toLeaveRequest));
+    return req<B[]>(`/attendance/leave-requests${qs ? `?${qs}` : ""}`).then((d) => mapList(d, toLeaveRequest));
   },
   createLeaveRequest: (payload: Omit<LeaveRequest, "id" | "status" | "appliedAt">) =>
     req<B>("/attendance/leave-requests", {
@@ -3288,11 +3309,11 @@ export const attendanceApi = {
         to_date: payload.toDate,
         reason: payload.reason,
       }),
-    }).then(toLeaveRequest),
+    }).then((d) => convert(d, toLeaveRequest)),
   approveLeave: (id: string) =>
-    req<B>(`/attendance/leave-requests/${id}/approve`, { method: "PATCH" }).then(toLeaveRequest),
+    req<B>(`/attendance/leave-requests/${id}/approve`, { method: "PATCH" }).then((d) => convert(d, toLeaveRequest)),
   rejectLeave: (id: string) =>
-    req<B>(`/attendance/leave-requests/${id}/reject`, { method: "PATCH" }).then(toLeaveRequest),
+    req<B>(`/attendance/leave-requests/${id}/reject`, { method: "PATCH" }).then((d) => convert(d, toLeaveRequest)),
   listLeaveRequestEditEvents: (): Promise<LeaveRequestEditEventRow[]> =>
     req<Record<string, unknown>[]>(`/attendance/leave-requests/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -3351,7 +3372,7 @@ export type MaintenanceRecordEditEventRow = {
 
 export const maintenanceApi = {
   listRecords: (truckId?: string) =>
-    req<B[]>(`/maintenance/records${truckId ? `?truck_id=${truckId}` : ""}`).then((d) => d.map(toMaintenanceRecord)),
+    req<B[]>(`/maintenance/records${truckId ? `?truck_id=${truckId}` : ""}`).then((d) => mapList(d, toMaintenanceRecord)),
   // Page-wide "Edit History" log on Truck Maintenance — every Create/Edit/
   // Delete across every maintenance record, enriched for search.
   listRecordEditEvents: (): Promise<MaintenanceRecordEditEventRow[]> =>
@@ -3372,10 +3393,10 @@ export const maintenanceApi = {
     ),
   // Read-only EMI listing — routers/finance.py's /finance/emi requires Accounts/Admin;
   // this is the same data via a login-only endpoint, for roles like Auditor.
-  listEmiRecordsReadOnly: () => req<B[]>("/maintenance/emi-records").then((d) => d.map(toEmiRecord)),
+  listEmiRecordsReadOnly: () => req<B[]>("/maintenance/emi-records").then((d) => mapList(d, toEmiRecord)),
   // -- Proof of Payment files on a record (5 JPGs + 3 PDFs max) --------------
   listProofs: (recordId: string): Promise<MaintenanceProof[]> =>
-    rawReq<B[]>(`/maintenance/records/${recordId}/proofs`).then((d) => d.map(toMaintenanceProof)),
+    rawReq<B[]>(`/maintenance/records/${recordId}/proofs`).then((d) => mapList(d, toMaintenanceProof)),
   uploadProof: async (recordId: string, file: File): Promise<MaintenanceProof> => {
     const form = new FormData();
     form.append("file", file, file.name);
@@ -3419,7 +3440,7 @@ export const maintenanceApi = {
     req<B>(`/maintenance/records/${id}`, {
       method: "PUT",
       body: JSON.stringify({ ...maintenanceRecordChanges(record), client_version: record.version }),
-    }).then(toMaintenanceRecord),
+    }).then((d) => convert(d, toMaintenanceRecord)),
   deleteRecord: (id: string) => req<void>(`/maintenance/records/${id}`, { method: "DELETE" }),
   requestDeletion: (payload: {
     resource_id: number;
@@ -3480,7 +3501,7 @@ export const fuelLogsApi = {
       }))
     ),
   listFuelLogs: (truckId?: string) =>
-    req<B[]>(`/maintenance/fuel-logs${truckId ? `?truck_id=${truckId}` : ""}`).then((d) => d.map(toFuelLog)),
+    req<B[]>(`/maintenance/fuel-logs${truckId ? `?truck_id=${truckId}` : ""}`).then((d) => mapList(d, toFuelLog)),
   createFuelLog: (log: Omit<FuelLog, "id" | "distance" | "mileage" | "createdAt" | "pricePerLitre" | "enteredByName" | "source">) =>
     req<B>("/maintenance/fuel-logs", {
       method: "POST",
@@ -3494,9 +3515,9 @@ export const fuelLogsApi = {
         fuel_station: log.fuelStation,
         logged_by: log.loggedBy,
       }),
-    }).then(toFuelLog),
+    }).then((d) => convert(d, toFuelLog)),
   getFuelStats: (truckId: string) =>
-    req<B>(`/maintenance/trucks/${truckId}/fuel-stats`).then(toFuelStats),
+    req<B>(`/maintenance/trucks/${truckId}/fuel-stats`).then((d) => convert(d, toFuelStats)),
   getAllFuelStats: () =>
     req<Record<string, number>>("/maintenance/fuel-stats/all"),
   updateFuelLog: (id: string, log: Partial<FuelLog>) =>
@@ -3512,7 +3533,7 @@ export const fuelLogsApi = {
         logged_by: log.loggedBy,
         client_version: log.version,
       }),
-    }).then(toFuelLog),
+    }).then((d) => convert(d, toFuelLog)),
   deleteFuelLog: (id: string) => req<void>(`/maintenance/fuel-logs/${id}`, { method: "DELETE" }),
   requestFuelLogDeletion: (payload: {
     resource_id: number;
@@ -3752,14 +3773,14 @@ export const maintenanceRequestsApi = {
     if (opts.mine) params.set("mine", "true");
     if (opts.minDays) params.set("min_days", String(opts.minDays));
     const qs = params.toString();
-    return rawReq<B[]>(`/maintenance-requests/scheduled${qs ? `?${qs}` : ""}`).then((d) => d.map(toMaintenanceRequest));
+    return rawReq<B[]>(`/maintenance-requests/scheduled${qs ? `?${qs}` : ""}`).then((d) => mapList(d, toMaintenanceRequest));
   },
   /** Scheduled Records → Add costs: the job, now priced, goes for approval. */
   addCosts: (requestId: string, record: MaintenanceRecord, truckDbId: string): Promise<MaintenanceRequest> =>
     rawReq<B>(`/maintenance-requests/${requestId}/costs`, {
       method: "PUT",
       body: JSON.stringify({ truck_id: parseInt(truckDbId), ...maintenanceRecordChanges(record) }),
-    }).then(toMaintenanceRequest),
+    }).then((d) => convert(d, toMaintenanceRequest)),
   removeScheduled: (requestId: string): Promise<void> =>
     rawReq<void>(`/maintenance-requests/${requestId}/scheduled`, { method: "DELETE" }),
   /** unseenInTrip: in-trip repairs recorded straight away that nobody has checked yet. */
@@ -3769,19 +3790,19 @@ export const maintenanceRequestsApi = {
     if (opts.status) params.set("status", opts.status);
     if (opts.truckId) params.set("truck_id", opts.truckId);
     const qs = params.toString();
-    return rawReq<B[]>(`/maintenance-requests${qs ? `?${qs}` : ""}`).then((d) => d.map(toMaintenanceRequest));
+    return rawReq<B[]>(`/maintenance-requests${qs ? `?${qs}` : ""}`).then((d) => mapList(d, toMaintenanceRequest));
   },
   /** The logged-in user's own requests, newest first (any status but
    *  Cancelled / Scheduled): 100 for the bell, up to 500 for Maintenance Requests. */
   listMine: (limit?: number): Promise<MaintenanceRequest[]> =>
-    rawReq<B[]>(`/maintenance-requests/mine${limit ? `?limit=${limit}` : ""}`).then((d) => d.map(toMaintenanceRequest)),
+    rawReq<B[]>(`/maintenance-requests/mine${limit ? `?limit=${limit}` : ""}`).then((d) => mapList(d, toMaintenanceRequest)),
   /** Maintenance Requests → Submit for Re-Verification: a rejected request,
    *  fixed by the person who submitted it, goes back to Maintenance Approvals. */
   resubmit: (requestId: string, record: MaintenanceRecord, truckDbId: string): Promise<MaintenanceRequest> =>
     rawReq<B>(`/maintenance-requests/${requestId}/resubmit`, {
       method: "PUT",
       body: JSON.stringify({ truck_id: parseInt(truckDbId), ...maintenanceRecordChanges(record) }),
-    }).then(toMaintenanceRequest),
+    }).then((d) => convert(d, toMaintenanceRequest)),
   markMineSeen: (): Promise<void> => rawReq<void>("/maintenance-requests/mine/mark-seen", { method: "POST" }),
   approve: (id: string): Promise<MaintenanceRequest> =>
     rawReq<B>(`/maintenance-requests/${id}/approve`, { method: "PUT" }).then((b) => {
@@ -3798,17 +3819,17 @@ export const maintenanceRequestsApi = {
   /** Each trip's in-trip repair status: "repairs" (count), "none" (checked, nothing repaired) or "unchecked". */
   inTripStatus: (tripIds: string[]): Promise<InTripRepairStatus[]> =>
     tripIds.length === 0 ? Promise.resolve([]) :
-    rawReq<B[]>(`/maintenance-requests/in-trip-status?trip_ids=${tripIds.join(",")}`).then((d) => d.map(toInTripStatus)),
+    rawReq<B[]>(`/maintenance-requests/in-trip-status?trip_ids=${tripIds.join(",")}`).then((d) => mapList(d, toInTripStatus)),
   /** Update In-Trip Repair Record → "No In-Trip Repair" (Admin / Maintenance). */
   markNoInTripRepair: (tripId: string): Promise<InTripRepairStatus> =>
-    rawReq<B>(`/maintenance-requests/trips/${tripId}/no-in-trip-repair`, { method: "PUT" }).then(toInTripStatus),
+    rawReq<B>(`/maintenance-requests/trips/${tripId}/no-in-trip-repair`, { method: "PUT" }).then((d) => convert(d, toInTripStatus)),
   undoNoInTripRepair: (tripId: string): Promise<InTripRepairStatus> =>
-    rawReq<B>(`/maintenance-requests/trips/${tripId}/no-in-trip-repair`, { method: "DELETE" }).then(toInTripStatus),
+    rawReq<B>(`/maintenance-requests/trips/${tripId}/no-in-trip-repair`, { method: "DELETE" }).then((d) => convert(d, toInTripStatus)),
   /** Mark as Complete: the trip's in-trip repairs go for verification as one set. */
   markInTripComplete: (tripId: string): Promise<InTripRepairStatus> =>
-    rawReq<B>(`/maintenance-requests/trips/${tripId}/in-trip-complete`, { method: "PUT" }).then(toInTripStatus),
+    rawReq<B>(`/maintenance-requests/trips/${tripId}/in-trip-complete`, { method: "PUT" }).then((d) => convert(d, toInTripStatus)),
   undoInTripComplete: (tripId: string): Promise<InTripRepairStatus> =>
-    rawReq<B>(`/maintenance-requests/trips/${tripId}/in-trip-complete`, { method: "DELETE" }).then(toInTripStatus),
+    rawReq<B>(`/maintenance-requests/trips/${tripId}/in-trip-complete`, { method: "DELETE" }).then((d) => convert(d, toInTripStatus)),
   /** Sets waiting for verification (Admin / Accounts). */
   /** In-trip repair sets sent back to fix, oldest first (the bell, and Truck Maintenance's trucks). */
   sentBack: (): Promise<SentBackSet[]> =>
@@ -3843,12 +3864,12 @@ export const maintenanceRequestsApi = {
       repairs: Array.isArray(b.repairs) ? (b.repairs as B[]).map(toMaintenanceRequest) : [],
     }))),
   verifyInTripSet: (tripId: string): Promise<InTripRepairStatus> =>
-    rawReq<B>(`/maintenance-requests/trips/${tripId}/in-trip-verify`, { method: "PUT" }).then(toInTripStatus),
+    rawReq<B>(`/maintenance-requests/trips/${tripId}/in-trip-verify`, { method: "PUT" }).then((d) => convert(d, toInTripStatus)),
   returnInTripSet: (tripId: string, reason: string): Promise<InTripRepairStatus> =>
-    rawReq<B>(`/maintenance-requests/trips/${tripId}/in-trip-return`, { method: "PUT", body: JSON.stringify({ reason }) }).then(toInTripStatus),
+    rawReq<B>(`/maintenance-requests/trips/${tripId}/in-trip-return`, { method: "PUT", body: JSON.stringify({ reason }) }).then((d) => convert(d, toInTripStatus)),
   /** An in-trip repair's notice: checked, it looks right (stays recorded). */
   markInTripSeen: (id: string): Promise<MaintenanceRequest> =>
-    rawReq<B>(`/maintenance-requests/${id}/seen`, { method: "PUT" }).then(toMaintenanceRequest),
+    rawReq<B>(`/maintenance-requests/${id}/seen`, { method: "PUT" }).then((d) => convert(d, toMaintenanceRequest)),
   uploadProof: async (requestId: string, file: File): Promise<MaintenanceRequestProof> => {
     const form = new FormData();
     form.append("file", file, file.name);
@@ -3866,7 +3887,7 @@ export const maintenanceRequestsApi = {
     return toMaintenanceRequestProof(await res.json());
   },
   listProofs: (requestId: string): Promise<MaintenanceRequestProof[]> =>
-    rawReq<B[]>(`/maintenance-requests/${requestId}/proofs`).then((d) => d.map(toMaintenanceRequestProof)),
+    rawReq<B[]>(`/maintenance-requests/${requestId}/proofs`).then((d) => mapList(d, toMaintenanceRequestProof)),
   fetchProofBlob: async (requestId: string, proofId: string): Promise<Blob> => {
     let res: Response;
     try {
@@ -3912,7 +3933,7 @@ export const deletionApprovalsApi = {
         log_details: payload.logDetails ?? null,
         reason: payload.reason,
       }),
-    }).then(toDeletionApproval),
+    }).then((d) => convert(d, toDeletionApproval)),
   list: (status?: string, resourceType?: string): Promise<DeletionApprovalRequest[]> => {
     const params = new URLSearchParams();
     if (status) params.set("status", status);
@@ -3924,7 +3945,7 @@ export const deletionApprovalsApi = {
   },
   /** Every deletion request the logged-in user has filed (any status). */
   listMine: (): Promise<DeletionApprovalRequest[]> =>
-    req<B[]>("/deletion-approvals/mine").then((d) => d.map(toDeletionApproval)),
+    req<B[]>("/deletion-approvals/mine").then((d) => mapList(d, toDeletionApproval)),
   /** Clears the bell badge for this user's decided deletion requests. */
   markMineSeen: (): Promise<void> =>
     req<void>("/deletion-approvals/mine/mark-seen", { method: "POST" }),
@@ -3932,7 +3953,7 @@ export const deletionApprovalsApi = {
     req<B>(`/deletion-approvals/${id}/approve`, {
       method: "PUT",
       body: JSON.stringify({ admin_note: adminNote ?? null }),
-    }).then(toDeletionApproval).then((r) => {
+    }).then((d) => convert(d, toDeletionApproval)).then((r) => {
       // req()'s auto-invalidation only drops the "/deletion-approvals" cache
       // segment (the path actually hit), not the resource that was just
       // soft-deleted — without this, a cached "/drivers/deleted-ids" (etc.)
@@ -3946,7 +3967,7 @@ export const deletionApprovalsApi = {
     req<B>(`/deletion-approvals/${id}/reject`, {
       method: "PUT",
       body: JSON.stringify({ admin_note: adminNote ?? null }),
-    }).then(toDeletionApproval),
+    }).then((d) => convert(d, toDeletionApproval)),
   listEditEvents: (): Promise<DeletionApprovalEditEventRow[]> =>
     req<Record<string, unknown>[]>(`/deletion-approvals/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -4202,7 +4223,7 @@ export const adblueApi = {
       }))
     ),
   listManufacturers: () =>
-    req<B[]>("/maintenance/adblue-manufacturers").then((d) => d.map(toAdBlueManufacturer)),
+    req<B[]>("/maintenance/adblue-manufacturers").then((d) => mapList(d, toAdBlueManufacturer)),
   /** Every truck's AdBlue km per litre (from Truck's AdBlue History, like Fuel
    *  History's mileage), its manufacturer's AdBlue price and the AdBlue ₹/km. Keyed by trucks.id. */
   getAllStats: (): Promise<Record<string, AdBlueStats>> =>
@@ -4215,12 +4236,12 @@ export const adblueApi = {
     req<B>("/maintenance/adblue-manufacturers", {
       method: "POST",
       body: JSON.stringify({ name, default_price_per_litre: pricePerLitre }),
-    }).then(toAdBlueManufacturer),
+    }).then((d) => convert(d, toAdBlueManufacturer)),
   updateManufacturer: (id: string, name: string, pricePerLitre: number | null) =>
     req<B>(`/maintenance/adblue-manufacturers/${id}`, {
       method: "PUT",
       body: JSON.stringify({ name, default_price_per_litre: pricePerLitre }),
-    }).then(toAdBlueManufacturer),
+    }).then((d) => convert(d, toAdBlueManufacturer)),
   deleteManufacturer: (id: string) =>
     req<void>(`/maintenance/adblue-manufacturers/${id}`, { method: "DELETE" }),
 };
@@ -4258,7 +4279,7 @@ export type AdBlueLogEditEventRow = {
 
 export const adblueLogsApi = {
   listLogs: (truckId?: string) =>
-    rawReq<B[]>(`/maintenance/adblue-logs${truckId ? `?truck_id=${truckId}` : ""}`).then((d) => d.map(toAdBlueLog)),
+    rawReq<B[]>(`/maintenance/adblue-logs${truckId ? `?truck_id=${truckId}` : ""}`).then((d) => mapList(d, toAdBlueLog)),
   listEditEvents: (): Promise<AdBlueLogEditEventRow[]> =>
     rawReq<B[]>("/maintenance/adblue-logs/edit-events").then((rows) =>
       rows.map((r) => ({
@@ -4283,7 +4304,7 @@ export const adblueLogsApi = {
         supplier: log.fillingLocation || null,
         remarks: log.remarks || null,
       }),
-    }).then(toAdBlueLog),
+    }).then((d) => convert(d, toAdBlueLog)),
   updateLog: (id: string, log: Omit<AdBlueLog, "id" | "createdAt" | "enteredByName" | "truckId">) =>
     req<B>(`/maintenance/adblue-logs/${id}`, {
       method: "PUT",
@@ -4296,7 +4317,7 @@ export const adblueLogsApi = {
         total_cost: parseFloat(log.totalCost),
         supplier: log.fillingLocation || null,
       }),
-    }).then(toAdBlueLog),
+    }).then((d) => convert(d, toAdBlueLog)),
   deleteLog: (id: string) => req<void>(`/maintenance/adblue-logs/${id}`, { method: "DELETE" }),
 };
 
@@ -4527,9 +4548,9 @@ export const activityApi = {
     })),
   // Not cached: a saved day never changes, and today's must always be current.
   workReport: (day: string): Promise<WorkReport> =>
-    rawReq<B>(`/activity/work-report?day=${encodeURIComponent(day)}`).then(toWorkReport),
+    rawReq<B>(`/activity/work-report?day=${encodeURIComponent(day)}`).then((d) => convert(d, toWorkReport)),
   workReportRange: (from: string, to: string): Promise<WorkReport> =>
-    rawReq<B>(`/activity/work-report/range?${new URLSearchParams({ from_date: from, to_date: to })}`).then(toWorkReport),
+    rawReq<B>(`/activity/work-report/range?${new URLSearchParams({ from_date: from, to_date: to })}`).then((d) => convert(d, toWorkReport)),
   // Page views and clicks, sent in batches by useActivityTracking.
   // keepalive=true for the pagehide flush — a plain fetch is routinely
   // cancelled by the browser mid-flight once the page is being torn down;
@@ -4639,20 +4660,20 @@ export const tyreRemarkPresetApi = {
 };
 
 export const tyreApi = {
-  listInventory: () => req<B[]>("/tyre-inventory").then((d) => d.map(toTyreInventory)),
+  listInventory: () => req<B[]>("/tyre-inventory").then((d) => mapList(d, toTyreInventory)),
   // Moves a tyre to the Retread Queue (same record, marked — not copied).
-  flagForRetread: (id: string) => req<B>(`/tyre-inventory/${id}/flag-retread`, { method: "POST" }).then(toTyreInventory),
-  listRetreadQueue: () => req<B[]>("/tyre-inventory/retread-queue").then((d) => d.map(toTyreInventory)),
+  flagForRetread: (id: string) => req<B>(`/tyre-inventory/${id}/flag-retread`, { method: "POST" }).then((d) => convert(d, toTyreInventory)),
+  listRetreadQueue: () => req<B[]>("/tyre-inventory/retread-queue").then((d) => mapList(d, toTyreInventory)),
   // "Flag as Discarded" — writes a tyre off with a required reason.
   flagForDiscard: (id: string, reason: string) =>
     req<B>(`/tyre-inventory/${id}/flag-discard`, {
       method: "POST",
       body: JSON.stringify({ reason }),
-    }).then(toTyreInventory),
-  listDiscarded: () => req<B[]>("/tyre-inventory/discarded").then((d) => d.map(toTyreInventory)),
+    }).then((d) => convert(d, toTyreInventory)),
+  listDiscarded: () => req<B[]>("/tyre-inventory/discarded").then((d) => mapList(d, toTyreInventory)),
   // Moves a discarded tyre back into Tyre Inventory.
   restoreFromDiscard: (id: string) =>
-    req<B>(`/tyre-inventory/${id}/restore-from-discard`, { method: "POST" }).then(toTyreInventory),
+    req<B>(`/tyre-inventory/${id}/restore-from-discard`, { method: "POST" }).then((d) => convert(d, toTyreInventory)),
   // Everything recorded about one tyre: current record, first-added date and every move.
   getTyreData: (id: string) =>
     req<B>(`/tyre-inventory/${id}/data`).then((d) => ({
@@ -4769,13 +4790,13 @@ export const tyreApi = {
         remark: (r.remark as string | null) ?? null,
       }))
     ),
-  availableInventory: () => req<B[]>("/tyre-inventory/available").then((d) => d.map(toTyreInventory)),
+  availableInventory: () => req<B[]>("/tyre-inventory/available").then((d) => mapList(d, toTyreInventory)),
   createTyre: (tyre: TyreInventoryItem) =>
-    req<B>("/tyre-inventory", { method: "POST", body: JSON.stringify(fromTyreInventory(tyre)) }).then(toTyreInventory),
+    req<B>("/tyre-inventory", { method: "POST", body: JSON.stringify(fromTyreInventory(tyre)) }).then((d) => convert(d, toTyreInventory)),
   updateTyre: (dbId: string, tyre: TyreInventoryItem) =>
-    req<B>(`/tyre-inventory/${dbId}`, { method: "PUT", body: JSON.stringify(fromTyreInventory(tyre)) }).then(toTyreInventory),
+    req<B>(`/tyre-inventory/${dbId}`, { method: "PUT", body: JSON.stringify(fromTyreInventory(tyre)) }).then((d) => convert(d, toTyreInventory)),
   deleteTyre: (dbId: string) => req<void>(`/tyre-inventory/${dbId}`, { method: "DELETE" }),
-  restore: (dbId: string) => req<B>(`/tyre-inventory/${dbId}/restore`, { method: "POST" }).then(toTyreInventory),
+  restore: (dbId: string) => req<B>(`/tyre-inventory/${dbId}/restore`, { method: "POST" }).then((d) => convert(d, toTyreInventory)),
   // -- Proof of Payment/Invoice (one PDF or image per tyre, 15 MB) -----------
   uploadProof: async (dbId: string, file: File): Promise<TyreInventoryItem> => {
     const form = new FormData();
@@ -4809,16 +4830,16 @@ export const tyreApi = {
     return res.blob();
   },
   deleteProof: (dbId: string) =>
-    rawReq<B>(`/tyre-inventory/${dbId}/proof`, { method: "DELETE" }).then(toTyreInventory),
+    rawReq<B>(`/tyre-inventory/${dbId}/proof`, { method: "DELETE" }).then((d) => convert(d, toTyreInventory)),
   removePermanent: (dbId: string) => req<void>(`/tyre-inventory/${dbId}/permanent`, { method: "DELETE" }),
   listDeletedIds: () => req<number[]>("/tyre-inventory/deleted-ids"),
-  getTyreHistory: (dbId: string) => req<B[]>(`/tyre-inventory/${dbId}/history`).then((d) => d.map(toTyreFitment)),
+  getTyreHistory: (dbId: string) => req<B[]>(`/tyre-inventory/${dbId}/history`).then((d) => mapList(d, toTyreFitment)),
 
   listFitments: (truckId?: string, activeOnly?: boolean) => {
     const params = new URLSearchParams();
     if (truckId) params.set("truck_id", truckId);
     if (activeOnly) params.set("active_only", "true");
-    return req<B[]>(`/tyre-fitment?${params}`).then((d) => d.map(toTyreFitment));
+    return req<B[]>(`/tyre-fitment?${params}`).then((d) => mapList(d, toTyreFitment));
   },
   fitTyre: (tyreDbId: string, truckDbId: string, position: string, fittedOdometer: number, fittedDate: string, fittedRemark?: string) =>
     req<B>("/tyre-fitment", {
@@ -4828,12 +4849,12 @@ export const tyreApi = {
         fitted_odometer: fittedOdometer, fitted_date: fittedDate,
         fitted_remark: fittedRemark || null,
       }),
-    }).then(toTyreFitment),
+    }).then((d) => convert(d, toTyreFitment)),
   removeTyre: (fitmentId: string, removedOdometer: number, removedDate: string, removalRemark: string) =>
     req<B>(`/tyre-fitment/${fitmentId}/remove`, {
       method: "PATCH",
       body: JSON.stringify({ removed_odometer: removedOdometer, removed_date: removedDate, removal_remark: removalRemark }),
-    }).then(toTyreFitment),
+    }).then((d) => convert(d, toTyreFitment)),
   // Removes several tyres from one truck, all or nothing. An empty fitmentIds list removes every fitted tyre on the truck.
   removeTyresBulk: (truckId: string, fitmentIds: string[], removedOdometer: number, removedDate: string, removalRemark: string) =>
     req<B[]>("/tyre-fitment/remove-bulk", {
@@ -4845,7 +4866,7 @@ export const tyreApi = {
         removed_date: removedDate,
         removal_remark: removalRemark,
       }),
-    }).then((rows) => rows.map(toTyreFitment)),
+    }).then((rows) => mapList(rows, toTyreFitment)),
   swapPositions: (truckDbId: string, pairs: [string, string][], odometer: number, remark: string, date: string) =>
     req<B[]>("/tyre-fitment/swap", {
       method: "POST",
@@ -4856,7 +4877,7 @@ export const tyreApi = {
         remark,
         date,
       }),
-    }).then((d) => d.map(toTyreFitment)),
+    }).then((d) => mapList(d, toTyreFitment)),
 };
 
 // ---------------------------------------------------------------------------
@@ -5016,7 +5037,7 @@ export const compensationApi = {
 };
 
 export const financeApi = {
-  listEmi: () => req<B[]>("/finance/emi").then((d) => d.map(toEmiRecord)),
+  listEmi: () => req<B[]>("/finance/emi").then((d) => mapList(d, toEmiRecord)),
   listEmiEditEvents: (): Promise<EmiRecordEditEventRow[]> =>
     req<B[]>(`/finance/emi/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -5031,20 +5052,20 @@ export const financeApi = {
       }))
     ),
   createEmi: (record: EmiRecord) =>
-    req<B>("/finance/emi", { method: "POST", body: JSON.stringify(fromEmiRecord(record)) }).then(toEmiRecord),
+    req<B>("/finance/emi", { method: "POST", body: JSON.stringify(fromEmiRecord(record)) }).then((d) => convert(d, toEmiRecord)),
   updateEmi: (dbId: string, record: EmiRecord) =>
-    req<B>(`/finance/emi/${dbId}`, { method: "PUT", body: JSON.stringify(fromEmiRecord(record)) }).then(toEmiRecord),
+    req<B>(`/finance/emi/${dbId}`, { method: "PUT", body: JSON.stringify(fromEmiRecord(record)) }).then((d) => convert(d, toEmiRecord)),
   deleteEmi: (dbId: string) => req<void>(`/finance/emi/${dbId}`, { method: "DELETE" }),
 
-  listRecurring: () => req<B[]>("/finance/recurring-payments").then((d) => d.map(toRecurringPayment)),
+  listRecurring: () => req<B[]>("/finance/recurring-payments").then((d) => mapList(d, toRecurringPayment)),
   createRecurring: (payment: RecurringPayment) =>
-    req<B>("/finance/recurring-payments", { method: "POST", body: JSON.stringify(fromRecurringPayment(payment)) }).then(toRecurringPayment),
+    req<B>("/finance/recurring-payments", { method: "POST", body: JSON.stringify(fromRecurringPayment(payment)) }).then((d) => convert(d, toRecurringPayment)),
   updateRecurring: (dbId: string, payment: RecurringPayment) =>
-    req<B>(`/finance/recurring-payments/${dbId}`, { method: "PUT", body: JSON.stringify(fromRecurringPayment(payment)) }).then(toRecurringPayment),
+    req<B>(`/finance/recurring-payments/${dbId}`, { method: "PUT", body: JSON.stringify(fromRecurringPayment(payment)) }).then((d) => convert(d, toRecurringPayment)),
   deleteRecurring: (dbId: string) => req<void>(`/finance/recurring-payments/${dbId}`, { method: "DELETE" }),
 
   listDriverCompensation: (personId?: string) =>
-    req<B[]>(`/finance/compensation/drivers${personId ? `?driver_id=${personId}` : ""}`).then((d) => d.map(toCompensationTransaction)),
+    req<B[]>(`/finance/compensation/drivers${personId ? `?driver_id=${personId}` : ""}`).then((d) => mapList(d, toCompensationTransaction)),
   // Total Net Payable per driver (keyed by driver_id, e.g. "CGI-D001") for one YYYY-MM month
   driverMonthlyNetPayable: (month: string, driverIds: string[]) => {
     const params = new URLSearchParams({ month, driver_ids: driverIds.join(",") });
@@ -5069,15 +5090,15 @@ export const financeApi = {
     req<B>("/finance/compensation/drivers", {
       method: "POST",
       body: JSON.stringify({ person_type: "driver", person_id: parseInt(personId), type, amount, date, note: note ?? null, trip_number: tripNumber ?? null }),
-    }).then(toCompensationTransaction),
+    }).then((d) => convert(d, toCompensationTransaction)),
 
   listStaffCompensation: (personId?: string) =>
-    req<B[]>(`/finance/compensation/staff${personId ? `?staff_id=${personId}` : ""}`).then((d) => d.map(toCompensationTransaction)),
+    req<B[]>(`/finance/compensation/staff${personId ? `?staff_id=${personId}` : ""}`).then((d) => mapList(d, toCompensationTransaction)),
   addStaffCompensation: (personId: string, type: string, amount: number, date: string, note?: string) =>
     req<B>("/finance/compensation/staff", {
       method: "POST",
       body: JSON.stringify({ person_type: "staff", person_id: parseInt(personId), type, amount, date, note: note ?? null }),
-    }).then(toCompensationTransaction),
+    }).then((d) => convert(d, toCompensationTransaction)),
 
   deleteCompensation: (txId: string) => req<void>(`/finance/compensation/${txId}`, { method: "DELETE" }),
 
@@ -5188,7 +5209,7 @@ export type RepairTypeEditEventRow = {
 };
 
 export const repairTypesApi = {
-  list: () => req<B[]>("/repair-types").then((d) => d.map(toRepairType)),
+  list: () => req<B[]>("/repair-types").then((d) => mapList(d, toRepairType)),
   listEditEvents: (): Promise<RepairTypeEditEventRow[]> =>
     req<B[]>(`/repair-types/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -5205,12 +5226,12 @@ export const repairTypesApi = {
     req<B>("/repair-types", {
       method: "POST",
       body: JSON.stringify({ name: payload.name, default_cost: parseFloat(payload.defaultCost) || 0 }),
-    }).then(toRepairType),
+    }).then((d) => convert(d, toRepairType)),
   update: (id: string, payload: Partial<RepairType>) =>
     req<B>(`/repair-types/${id}`, {
       method: "PUT",
       body: JSON.stringify({ name: payload.name, default_cost: payload.defaultCost !== undefined ? parseFloat(payload.defaultCost) || 0 : undefined, client_version: payload.version }),
-    }).then(toRepairType),
+    }).then((d) => convert(d, toRepairType)),
   delete: (id: string) => req<void>(`/repair-types/${id}`, { method: "DELETE" }),
 };
 
@@ -5254,7 +5275,7 @@ export type MaintenanceCategoryEditEventRow = {
 };
 
 export const maintenanceCategoriesApi = {
-  list: () => req<B[]>("/maintenance-categories").then((d) => d.map(toMaintenanceCategory)),
+  list: () => req<B[]>("/maintenance-categories").then((d) => mapList(d, toMaintenanceCategory)),
   listEditEvents: (): Promise<MaintenanceCategoryEditEventRow[]> =>
     req<B[]>(`/maintenance-categories/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -5270,24 +5291,24 @@ export const maintenanceCategoriesApi = {
       }))
     ),
   create: (name: string) =>
-    req<B>("/maintenance-categories", { method: "POST", body: JSON.stringify({ name }) }).then(toMaintenanceCategory),
+    req<B>("/maintenance-categories", { method: "POST", body: JSON.stringify({ name }) }).then((d) => convert(d, toMaintenanceCategory)),
   update: (id: string, name: string, clientVersion?: number) =>
     req<B>(`/maintenance-categories/${id}`, {
       method: "PUT",
       body: JSON.stringify({ name, client_version: clientVersion }),
-    }).then(toMaintenanceCategory),
+    }).then((d) => convert(d, toMaintenanceCategory)),
   delete: (id: string) => req<void>(`/maintenance-categories/${id}`, { method: "DELETE" }),
 
   createRepair: (categoryId: string, name: string) =>
     req<B>(`/maintenance-categories/${categoryId}/repairs`, {
       method: "POST",
       body: JSON.stringify({ name }),
-    }).then(toMaintenanceCategoryRepair),
+    }).then((d) => convert(d, toMaintenanceCategoryRepair)),
   updateRepair: (categoryId: string, repairId: string, name: string, clientVersion?: number) =>
     req<B>(`/maintenance-categories/${categoryId}/repairs/${repairId}`, {
       method: "PUT",
       body: JSON.stringify({ name, client_version: clientVersion }),
-    }).then(toMaintenanceCategoryRepair),
+    }).then((d) => convert(d, toMaintenanceCategoryRepair)),
   deleteRepair: (categoryId: string, repairId: string) =>
     req<void>(`/maintenance-categories/${categoryId}/repairs/${repairId}`, { method: "DELETE" }),
 };
@@ -5317,14 +5338,14 @@ export const cfsYardApi = {
   placeName: (pin: MapPin) =>
     req<{ name: string; state: string }>(`/cfs-yard/place-name?lat=${pin.lat}&lon=${pin.lon}`),
   /** A pin saved before pins were named: look its name up once and save it. */
-  fillPinLabel: (id: string) => req<B>(`/cfs-yard/${id}/pin-label`, { method: "POST" }).then(toCfsYardEntry),
+  fillPinLabel: (id: string) => req<B>(`/cfs-yard/${id}/pin-label`, { method: "POST" }).then((d) => convert(d, toCfsYardEntry)),
   /** Assign Trip form: the truck road distance (one way) between two pinned facilities. */
   distance: (fromId: string, toId: string) =>
     req<{ km: number; minutes: number | null; from: string; to: string }>("/cfs-yard/distance", {
       method: "POST", body: JSON.stringify({ from_id: Number(fromId), to_id: Number(toId) }),
     }),
   /** Both lists at once (Our Facilities shows each tab's count). */
-  listAll: () => req<B[]>("/cfs-yard").then((rows) => rows.map(toCfsYardEntry)),
+  listAll: () => req<B[]>("/cfs-yard").then((rows) => mapList(rows, toCfsYardEntry)),
   /** Admin: every add / edit / delete / restore, newest first. */
   listEditEvents: (): Promise<CfsYardEditEventRow[]> =>
     req<B[]>("/cfs-yard/edit-events").then((rows) => rows.map((r) => ({
@@ -5339,7 +5360,7 @@ export const cfsYardApi = {
       createdAt: String(r.created_at ?? ""),
     }))),
   create: (kind: CfsYardEntry["kind"], name: string, address = "", pin: MapPin | null = null) =>
-    req<B>("/cfs-yard", { method: "POST", body: JSON.stringify({ kind, name, address, lat: pin?.lat ?? null, lon: pin?.lon ?? null }) }).then(toCfsYardEntry),
+    req<B>("/cfs-yard", { method: "POST", body: JSON.stringify({ kind, name, address, lat: pin?.lat ?? null, lon: pin?.lon ?? null }) }).then((d) => convert(d, toCfsYardEntry)),
   /** address: "" clears it. pin: null removes it, undefined keeps it. */
   update: (id: string, name: string, version?: number, address?: string, pin?: MapPin | null) =>
     req<B>(`/cfs-yard/${id}`, {
@@ -5348,9 +5369,9 @@ export const cfsYardApi = {
         name, address, client_version: version,
         ...(pin === undefined ? {} : { lat: pin?.lat ?? null, lon: pin?.lon ?? null }),
       }),
-    }).then(toCfsYardEntry),
+    }).then((d) => convert(d, toCfsYardEntry)),
   delete: (id: string) => req<void>(`/cfs-yard/${id}`, { method: "DELETE" }),
-  restore: (id: string) => req<B>(`/cfs-yard/${id}/restore`, { method: "POST" }).then(toCfsYardEntry),
+  restore: (id: string) => req<B>(`/cfs-yard/${id}/restore`, { method: "POST" }).then((d) => convert(d, toCfsYardEntry)),
   removePermanent: (id: string) => req<void>(`/cfs-yard/${id}/permanent`, { method: "DELETE" }),
   listDeletedIds: () => req<number[]>("/cfs-yard/deleted-ids"),
 };
@@ -5369,7 +5390,7 @@ export type SacCodeEditEventRow = {
 };
 
 export const sacCodesApi = {
-  list: () => req<B[]>("/sac-codes").then((d) => d.map(toSacCode)),
+  list: () => req<B[]>("/sac-codes").then((d) => mapList(d, toSacCode)),
   listEditEvents: (): Promise<SacCodeEditEventRow[]> =>
     req<B[]>(`/sac-codes/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -5390,7 +5411,7 @@ export const sacCodesApi = {
         description: payload.description, code: payload.code,
         gst_rate: parseFloat(payload.gstRate) || 0,
       }),
-    }).then(toSacCode),
+    }).then((d) => convert(d, toSacCode)),
   update: (id: string, payload: Partial<SacCode>) =>
     req<B>(`/sac-codes/${id}`, {
       method: "PUT",
@@ -5400,17 +5421,17 @@ export const sacCodesApi = {
         linked_expense: payload.linkedExpense !== undefined ? payload.linkedExpense : undefined,
         client_version: payload.version,
       }),
-    }).then(toSacCode),
+    }).then((d) => convert(d, toSacCode)),
   linkExpense: (id: string, expense: string) =>
     req<B>(`/sac-codes/${id}/link-expense`, {
       method: "PATCH",
       body: JSON.stringify({ expense: expense || null }),
-    }).then(toSacCode),
+    }).then((d) => convert(d, toSacCode)),
   setAutoPopulate: (id: string, invoiceType: string | null) =>
     req<B>(`/sac-codes/${id}/auto-populate`, {
       method: "PATCH",
       body: JSON.stringify({ invoice_type: invoiceType || null }),
-    }).then(toSacCode),
+    }).then((d) => convert(d, toSacCode)),
   delete: (id: string) => req<void>(`/sac-codes/${id}`, { method: "DELETE" }),
 };
 
@@ -5427,7 +5448,7 @@ export type BranchEditEventRow = {
 };
 
 export const branchesApi = {
-  list: () => req<B[]>("/branches").then((d) => d.map(toBranch)),
+  list: () => req<B[]>("/branches").then((d) => mapList(d, toBranch)),
   listEditEvents: (): Promise<BranchEditEventRow[]> =>
     req<B[]>(`/branches/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -5440,11 +5461,11 @@ export const branchesApi = {
         createdAt: String(r.created_at ?? ""),
       }))
     ),
-  get: (id: string) => req<B>(`/branches/${id}`).then(toBranch),
+  get: (id: string) => req<B>(`/branches/${id}`).then((d) => convert(d, toBranch)),
   create: (branch: Branch) =>
-    req<B>("/branches", { method: "POST", body: JSON.stringify(fromBranch(branch)) }).then(toBranch),
+    req<B>("/branches", { method: "POST", body: JSON.stringify(fromBranch(branch)) }).then((d) => convert(d, toBranch)),
   update: (id: string, branch: Branch) =>
-    req<B>(`/branches/${id}`, { method: "PUT", body: JSON.stringify(fromBranch(branch)) }).then(toBranch),
+    req<B>(`/branches/${id}`, { method: "PUT", body: JSON.stringify(fromBranch(branch)) }).then((d) => convert(d, toBranch)),
   delete: (id: string) => req<void>(`/branches/${id}`, { method: "DELETE" }),
 };
 
@@ -5538,12 +5559,12 @@ export type TripExpenseRateEditEventRow = {
 };
 
 export const tripExpenseRatesApi = {
-  getConfig: () => req<TER>("/trip-expense-rates").then(toTripExpenseRate),
+  getConfig: () => req<TER>("/trip-expense-rates").then((d) => convert(d, toTripExpenseRate)),
   saveConfig: (data: Partial<TripExpenseRate>, clientVersion?: number) =>
     req<TER>("/trip-expense-rates", {
       method: "PUT",
       body: JSON.stringify(fromTripExpenseRate({ ...data, clientVersion })),
-    }).then(toTripExpenseRate),
+    }).then((d) => convert(d, toTripExpenseRate)),
   listEditEvents: (): Promise<TripExpenseRateEditEventRow[]> =>
     req<Record<string, unknown>[]>(`/trip-expense-rates/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -5627,7 +5648,7 @@ export type TruckPLTripRow = {
   kmSource: "approx" | "route" | "sheet";
   /** What the trip's own sheet ran (odometer). */
   sheetKm: number;
-  /** An Approx KM / route km not trusted (a typo: over 3,000 km or 3 x its sheet) - backend pl_km.distrust. */
+  /** An Approx KM / route km not trusted (a typo: over 3,000 km or 2 x its sheet) - backend pl_km.distrust. */
   kmIgnored: { km: number; what: string; sheetKm: number; why: string } | null;
   // Joined from trips + customers — used for profitability filter pills
   customerName: string;
@@ -6245,7 +6266,7 @@ export const plSummaryApi = {
   getJourneys: (startDate: string, endDate: string, mode: string, search = "", onlyJourneys = false): Promise<JourneyProfitability> => {
     const params = new URLSearchParams({ start_date: startDate, end_date: endDate, mode, search });
     if (onlyJourneys) params.set("only_journeys", "true");
-    return rawReq<B>(`/pl-summary/journeys?${params}`).then(toJourneyProfitability);
+    return rawReq<B>(`/pl-summary/journeys?${params}`).then((d) => convert(d, toJourneyProfitability));
   },
   /** Measure an Outstation trip's one-way km on the map and split its sheet km (null: not found). */
   measureJourneyTrip: (tripDbId: number): Promise<JourneyAlone | null> =>
@@ -6253,7 +6274,7 @@ export const plSummaryApi = {
   /** The page's numbers, finished on the server for this period + mode (+ search). */
   getComputed: (startDate: string, endDate: string, mode: string, search = ""): Promise<PlComputed> => {
     const params = new URLSearchParams({ start_date: startDate, end_date: endDate, mode, search });
-    return rawReq<B>(`/pl-summary/computed?${params}`).then(toPlComputed);
+    return rawReq<B>(`/pl-summary/computed?${params}`).then((d) => convert(d, toPlComputed));
   },
   /** The Excel report's sheets as the preview shows them (formulas worked out). */
   getExportPreview: (query: string): Promise<{ filename: string; sheets: { name: string; rows: string[][] }[] }> =>
@@ -6307,7 +6328,7 @@ export const plSummaryApi = {
   get: (startDate: string, endDate: string, truckId?: string): Promise<TruckPLEntry[]> => {
     const params = new URLSearchParams({ start_date: startDate, end_date: endDate });
     if (truckId) params.set("truck_id", truckId);
-    return req<B[]>(`/pl-summary?${params}`).then((data) => data.map(toTruckPLEntry));
+    return req<B[]>(`/pl-summary?${params}`).then((data) => mapList(data, toTruckPLEntry));
   },
 };
 
@@ -6356,13 +6377,13 @@ export const editApprovalsApi = {
     if (status) params.set("status", status);
     if (resourceType) params.set("resource_type", resourceType);
     const qs = params.toString();
-    return req<B[]>(`/edit-approvals${qs ? `?${qs}` : ""}`).then((d) => d.map(toEditApproval));
+    return req<B[]>(`/edit-approvals${qs ? `?${qs}` : ""}`).then((d) => mapList(d, toEditApproval));
   },
   getMyActive: () =>
-    req<B[]>("/edit-approvals/my-active").then((d) => d.map(toEditApproval)),
+    req<B[]>("/edit-approvals/my-active").then((d) => mapList(d, toEditApproval)),
   getMine: (status?: string) => {
     const qs = status ? `?status=${encodeURIComponent(status)}` : "";
-    return req<B[]>(`/edit-approvals/mine${qs}`).then((d) => d.map(toEditApproval));
+    return req<B[]>(`/edit-approvals/mine${qs}`).then((d) => mapList(d, toEditApproval));
   },
   /** Clears the bell badge for this user's decided edit requests. */
   markMineSeen: (): Promise<void> =>
@@ -6385,14 +6406,14 @@ export const editApprovalsApi = {
         reason: payload.reason,
         proposed_changes: payload.proposedChanges ?? null,
       }),
-    }).then(toEditApproval),
+    }).then((d) => convert(d, toEditApproval)),
   approve: (id: string, adminNote?: string) =>
     req<B>(`/edit-approvals/${id}/approve`, {
       method: "PATCH",
       body: adminNote !== undefined ? JSON.stringify({ admin_note: adminNote }) : undefined,
-    }).then(toEditApproval),
+    }).then((d) => convert(d, toEditApproval)),
   reject: (id: string) =>
-    req<B>(`/edit-approvals/${id}/reject`, { method: "PATCH" }).then(toEditApproval),
+    req<B>(`/edit-approvals/${id}/reject`, { method: "PATCH" }).then((d) => convert(d, toEditApproval)),
   remove: (id: string) =>
     req<void>(`/edit-approvals/${id}`, { method: "DELETE" }),
   listEditEvents: (): Promise<EditApprovalEditEventRow[]> =>
@@ -6874,7 +6895,7 @@ export const documentsApi = {
   pack: (params: Record<string, string>): Promise<{ blob: Blob; filename: string }> =>
     fetchExcel(`/documents/pack?${new URLSearchParams(params)}`, "Proof_Pack.pdf"),
   /** Costs that still have no proof. */
-  missing: (): Promise<DocumentItem[]> => rawReq<B[]>("/documents/missing").then((d) => d.map(toDocumentItem)),
+  missing: (): Promise<DocumentItem[]> => rawReq<B[]>("/documents/missing").then((d) => mapList(d, toDocumentItem)),
   /** One document's file, fetched with the auth header (checked by the page's own rules). */
   fetchBlob: async (key: string): Promise<Blob> => {
     let res: Response;
@@ -7145,7 +7166,7 @@ export const runningCostApi = {
       Object.fromEntries(Object.entries(m).map(([k, v]) => [k, toRunStats(v)])),
     ),
   getRunStats: (truckBusinessId: string): Promise<TruckRunStats> =>
-    req<B>(`/running-cost/run-stats/${encodeURIComponent(truckBusinessId)}`).then(toRunStats),
+    req<B>(`/running-cost/run-stats/${encodeURIComponent(truckBusinessId)}`).then((d) => convert(d, toRunStats)),
   saveCostPerKm: (
     mode: string,
     values: Record<string, number | null>,
@@ -7275,13 +7296,13 @@ export const chatOwnerApi = {
   listConversations: (token: string) =>
     req<B[]>("/chat/owner-view/conversations", {
       headers: { "X-Owner-View-Token": token },
-    }).then((d) => d.map(toChatOwnerConversation)),
+    }).then((d) => mapList(d, toChatOwnerConversation)),
   listMessages: (conversationId: number, token: string, beforeId?: number) => {
     const params = new URLSearchParams();
     if (beforeId) params.set("before_id", String(beforeId));
     return req<B[]>(`/chat/owner-view/conversations/${conversationId}/messages?${params.toString()}`, {
       headers: { "X-Owner-View-Token": token },
-    }).then((d) => d.map(toChatMessage));
+    }).then((d) => mapList(d, toChatMessage));
   },
   /** Revokes the token server-side right away — called when the dialog is
    * closed, so closing it is a real lock and reopening always asks for the
@@ -7313,33 +7334,33 @@ export const chatOwnerApi = {
 export const chatApi = {
   /** Everyone the current user can start a conversation with. */
   listContacts: (): Promise<ChatMember[]> =>
-    chatReq<B[]>("/chat/contacts").then((d) => d.map(toChatMember)),
+    chatReq<B[]>("/chat/contacts").then((d) => mapList(d, toChatMember)),
 
   /** Sidebar: every thread the user is in, most recent activity first. */
   listConversations: (): Promise<ChatConversation[]> =>
-    chatReq<B[]>("/chat/conversations").then((d) => d.map(toChatConversation)),
+    chatReq<B[]>("/chat/conversations").then((d) => mapList(d, toChatConversation)),
 
   getConversation: (id: number): Promise<ChatConversationDetail> =>
-    chatReq<B>(`/chat/conversations/${id}`).then(toChatConversationDetail),
+    chatReq<B>(`/chat/conversations/${id}`).then((d) => convert(d, toChatConversationDetail)),
 
   /** Open (or reopen) the 1:1 thread with someone — safe to call repeatedly. */
   openDirect: (staffId: number): Promise<ChatConversationDetail> =>
     chatReq<B>("/chat/conversations/direct", {
       method: "POST",
       body: JSON.stringify({ staff_id: staffId }),
-    }).then(toChatConversationDetail),
+    }).then((d) => convert(d, toChatConversationDetail)),
 
   createGroup: (title: string, memberIds: number[]): Promise<ChatConversationDetail> =>
     chatReq<B>("/chat/conversations/group", {
       method: "POST",
       body: JSON.stringify({ title, member_ids: memberIds }),
-    }).then(toChatConversationDetail),
+    }).then((d) => convert(d, toChatConversationDetail)),
 
   renameGroup: (id: number, title: string): Promise<ChatConversationDetail> =>
     chatReq<B>(`/chat/conversations/${id}`, {
       method: "PATCH",
       body: JSON.stringify({ title }),
-    }).then(toChatConversationDetail),
+    }).then((d) => convert(d, toChatConversationDetail)),
 
   /**
    * A plain `<img src>` for a group's icon. Served by a dedicated route (not
@@ -7391,17 +7412,17 @@ export const chatApi = {
 
   /** Admin-only. */
   removeGroupPhoto: (id: number): Promise<ChatConversationDetail> =>
-    chatReq<B>(`/chat/conversations/${id}/photo`, { method: "DELETE" }).then(toChatConversationDetail),
+    chatReq<B>(`/chat/conversations/${id}/photo`, { method: "DELETE" }).then((d) => convert(d, toChatConversationDetail)),
 
   addMembers: (id: number, memberIds: number[]): Promise<ChatConversationDetail> =>
     chatReq<B>(`/chat/conversations/${id}/members`, {
       method: "POST",
       body: JSON.stringify({ member_ids: memberIds }),
-    }).then(toChatConversationDetail),
+    }).then((d) => convert(d, toChatConversationDetail)),
 
   removeMember: (id: number, staffId: number): Promise<ChatConversationDetail> =>
     chatReq<B>(`/chat/conversations/${id}/members/${staffId}`, { method: "DELETE" })
-      .then(toChatConversationDetail),
+      .then((d) => convert(d, toChatConversationDetail)),
 
   /** One page of history. Pass `beforeId` to walk further back (keyset paging). */
   listMessages: (id: number, opts?: { beforeId?: number; limit?: number }): Promise<ChatMessage[]> => {
@@ -7410,7 +7431,7 @@ export const chatApi = {
     if (opts?.limit) p.set("limit", String(opts.limit));
     const qs = p.toString();
     return chatReq<B[]>(`/chat/conversations/${id}/messages${qs ? `?${qs}` : ""}`)
-      .then((d) => d.map(toChatMessage));
+      .then((d) => mapList(d, toChatMessage));
   },
 
   /** Backs the Media / Links / Docs tabs on the info panel — a filtered slice
@@ -7424,14 +7445,14 @@ export const chatApi = {
     if (opts?.beforeId) p.set("before_id", String(opts.beforeId));
     if (opts?.limit) p.set("limit", String(opts.limit));
     return chatReq<B[]>(`/chat/conversations/${id}/media?${p.toString()}`)
-      .then((d) => d.map(toChatMessage));
+      .then((d) => mapList(d, toChatMessage));
   },
 
   sendMessage: (id: number, text: string, replyToId?: number): Promise<ChatMessage> =>
     chatReq<B>(`/chat/conversations/${id}/messages`, {
       method: "POST",
       body: JSON.stringify({ text, reply_to_id: replyToId ?? null }),
-    }).then(toChatMessage),
+    }).then((d) => convert(d, toChatMessage)),
 
   /**
    * Send a WhatsApp-Pay-style payment note — a formatted "₹500, for fuel" card,
@@ -7442,7 +7463,7 @@ export const chatApi = {
     chatReq<B>(`/chat/conversations/${id}/messages`, {
       method: "POST",
       body: JSON.stringify({ content_type: "payment", amount, note: note?.trim() || undefined }),
-    }).then(toChatMessage),
+    }).then((d) => convert(d, toChatMessage)),
 
   /** Approve or reject a payment note. The sender can't decide their own; the
    * first decision made by anyone else in the thread is terminal. */
@@ -7450,23 +7471,23 @@ export const chatApi = {
     chatReq<B>(`/chat/messages/${messageId}/payment-status`, {
       method: "POST",
       body: JSON.stringify({ status }),
-    }).then(toChatMessage),
+    }).then((d) => convert(d, toChatMessage)),
 
   editMessage: (messageId: number, text: string): Promise<ChatMessage> =>
     chatReq<B>(`/chat/messages/${messageId}`, {
       method: "PATCH",
       body: JSON.stringify({ text }),
-    }).then(toChatMessage),
+    }).then((d) => convert(d, toChatMessage)),
 
   deleteMessage: (messageId: number): Promise<ChatMessage> =>
-    chatReq<B>(`/chat/messages/${messageId}`, { method: "DELETE" }).then(toChatMessage),
+    chatReq<B>(`/chat/messages/${messageId}`, { method: "DELETE" }).then((d) => convert(d, toChatMessage)),
 
   /** React with an emoji, switch my reaction, or pass null to remove it. */
   setReaction: (messageId: number, emoji: string | null): Promise<ChatMessage> =>
     chatReq<B>(`/chat/messages/${messageId}/reaction`, {
       method: "PUT",
       body: JSON.stringify({ emoji }),
-    }).then(toChatMessage),
+    }).then((d) => convert(d, toChatMessage)),
 
   markRead: (id: number, messageId: number): Promise<void> =>
     chatReq<void>(`/chat/conversations/${id}/read`, {
@@ -7655,7 +7676,7 @@ export type PaymentRequestEditEventRow = {
 
 export const paymentRequestsApi = {
   list: (): Promise<PaymentRequest[]> =>
-    req<B[]>("/payment-requests").then((d) => d.map(toPaymentRequest)),
+    req<B[]>("/payment-requests").then((d) => mapList(d, toPaymentRequest)),
   listEditEvents: (): Promise<PaymentRequestEditEventRow[]> =>
     req<Record<string, unknown>[]>(`/payment-requests/edit-events`).then((rows) =>
       rows.map((r) => ({
@@ -7674,7 +7695,7 @@ export const paymentRequestsApi = {
     req<B>(`/payment-requests/${id}/decision`, {
       method: "POST",
       body: JSON.stringify({ status }),
-    }).then(toPaymentRequest),
+    }).then((d) => convert(d, toPaymentRequest)),
 
   /** Mark an already-approved (Unpaid) request as actually paid — a separate,
    * later action from `decide`, often performed by a different person. A
@@ -7887,10 +7908,10 @@ export const roomSummonApi = {
     req<B>("/room-summon", {
       method: "POST",
       body: JSON.stringify({ target_type: targetType, target_id: targetId }),
-    }).then(toRoomSummon),
+    }).then((d) => convert(d, toRoomSummon)),
 
   list: (limit = 50): Promise<RoomSummon[]> =>
-    req<B[]>(`/room-summon?limit=${limit}`).then((d) => d.map(toRoomSummon)),
+    req<B[]>(`/room-summon?limit=${limit}`).then((d) => mapList(d, toRoomSummon)),
 
   /** Invites addressed to me that I haven't seen — polled, since the WebSocket
    * push can't reach browsers in production. rawReq: must never be cached. */
@@ -8052,7 +8073,7 @@ function toNotice(b: B): Notice {
 /** Uncached (rawReq): the board must never show stale notices. */
 export const noticesApi = {
   list: (q?: string): Promise<Notice[]> =>
-    rawReq<B[]>(`/notices${q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`).then((d) => d.map(toNotice)),
+    rawReq<B[]>(`/notices${q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`).then((d) => mapList(d, toNotice)),
   unseen: (): Promise<UnseenNotice[]> =>
     rawReq<B[]>("/notices/unseen").then((d) => d.map((u) => ({
       id: Number(u.id), title: String(u.title ?? ""), preview: String(u.preview ?? ""), authorName: String(u.author_name ?? ""),
@@ -8069,7 +8090,7 @@ export const noticesApi = {
         title: payload.title, body: payload.body, important: payload.important,
         expires_in_days: payload.expiresInDays, has_images: payload.hasImages,
       }),
-    }).then(toNotice),
+    }).then((d) => convert(d, toNotice)),
   /** expiresInDays: 0 = never, 1 / 7 / 30 = from now; leave out to keep it. */
   update: (id: number, patch: { title?: string; body?: string; important?: boolean; expiresInDays?: 0 | 1 | 7 | 30 }): Promise<Notice> =>
     rawReq<B>(`/notices/${id}`, {
@@ -8077,12 +8098,12 @@ export const noticesApi = {
       body: JSON.stringify({
         title: patch.title, body: patch.body, important: patch.important, expires_in_days: patch.expiresInDays,
       }),
-    }).then(toNotice),
+    }).then((d) => convert(d, toNotice)),
   remove: (id: number): Promise<void> => rawReq<void>(`/notices/${id}`, { method: "DELETE" }),
   pin: (id: number, pinned: boolean): Promise<Notice> =>
-    rawReq<B>(`/notices/${id}/pin`, { method: "PUT", body: JSON.stringify({ pinned }) }).then(toNotice),
+    rawReq<B>(`/notices/${id}/pin`, { method: "PUT", body: JSON.stringify({ pinned }) }).then((d) => convert(d, toNotice)),
   react: (id: number, emoji: string): Promise<Notice> =>
-    rawReq<B>(`/notices/${id}/reactions`, { method: "PUT", body: JSON.stringify({ emoji }) }).then(toNotice),
+    rawReq<B>(`/notices/${id}/reactions`, { method: "PUT", body: JSON.stringify({ emoji }) }).then((d) => convert(d, toNotice)),
   uploadImage: async (id: number, file: File): Promise<NoticeImage> => {
     const form = new FormData();
     form.append("file", file, file.name || "image");
@@ -8128,9 +8149,9 @@ export function fetchReportPreview<T = unknown>(path: string): Promise<{ filenam
 export const notesApi = {
   list: (): Promise<{ items: NoteSummary[]; usage: NoteUsage }> =>
     rawReq<B>("/notes").then((d) => ({ items: (d.items ?? []).map(toNoteSummary), usage: toNoteUsage(d.usage ?? {}) })),
-  get: (id: number): Promise<Note> => rawReq<B>(`/notes/${id}`).then(toNote),
+  get: (id: number): Promise<Note> => rawReq<B>(`/notes/${id}`).then((d) => convert(d, toNote)),
   create: (payload: { title?: string; body?: string } = {}): Promise<Note> =>
-    rawReq<B>("/notes", { method: "POST", body: JSON.stringify(payload) }).then(toNote),
+    rawReq<B>("/notes", { method: "POST", body: JSON.stringify(payload) }).then((d) => convert(d, toNote)),
   update: (
     id: number,
     patch: { title?: string; body?: string; pinned?: boolean },
@@ -8140,7 +8161,7 @@ export const notesApi = {
       note: toNoteSummary(d.note ?? {}),
       usage: toNoteUsage(d.usage ?? {}),
     })),
-  remove: (id: number): Promise<NoteUsage> => rawReq<B>(`/notes/${id}`, { method: "DELETE" }).then(toNoteUsage),
+  remove: (id: number): Promise<NoteUsage> => rawReq<B>(`/notes/${id}`, { method: "DELETE" }).then((d) => convert(d, toNoteUsage)),
   /** Admin only — counts and sizes per person, never note content. */
   adminUsage: (): Promise<NoteAdminUsageRow[]> =>
     rawReq<B[]>("/notes/admin/usage").then((rows) =>
@@ -8196,7 +8217,7 @@ export const todosApi = {
     rawReq<B>("/todos", {
       method: "POST",
       body: JSON.stringify({ title: payload.title, due_date: payload.dueDate || null, important: !!payload.important }),
-    }).then(toTodo),
+    }).then((d) => convert(d, toTodo)),
   /** Only the fields given are changed; dueDate: null clears the due date. */
   update: (id: number, patch: { title?: string; done?: boolean; important?: boolean; dueDate?: string | null }): Promise<Todo> => {
     const body: Record<string, unknown> = {};
@@ -8204,10 +8225,10 @@ export const todosApi = {
     if (patch.done !== undefined) body.done = patch.done;
     if (patch.important !== undefined) body.important = patch.important;
     if (patch.dueDate !== undefined) body.due_date = patch.dueDate || null;
-    return rawReq<B>(`/todos/${id}`, { method: "PATCH", body: JSON.stringify(body) }).then(toTodo);
+    return rawReq<B>(`/todos/${id}`, { method: "PATCH", body: JSON.stringify(body) }).then((d) => convert(d, toTodo));
   },
-  remove: (id: number): Promise<TodoUsage> => rawReq<B>(`/todos/${id}`, { method: "DELETE" }).then(toTodoUsage),
-  clearCompleted: (): Promise<TodoUsage> => rawReq<B>("/todos/completed", { method: "DELETE" }).then(toTodoUsage),
+  remove: (id: number): Promise<TodoUsage> => rawReq<B>(`/todos/${id}`, { method: "DELETE" }).then((d) => convert(d, toTodoUsage)),
+  clearCompleted: (): Promise<TodoUsage> => rawReq<B>("/todos/completed", { method: "DELETE" }).then((d) => convert(d, toTodoUsage)),
 };
 
 export const eventsApi = {
@@ -8229,16 +8250,16 @@ export const eventsApi = {
         ends_at: payload.endsAt || undefined,
         targets: payload.targets.map((t) => ({ target_type: t.type, target_id: t.id })),
       }),
-    }).then(toEvent),
+    }).then((d) => convert(d, toEvent)),
 
   listUpcoming: (): Promise<CanaanEvent[]> =>
-    req<B[]>("/events/upcoming").then((d) => d.map(toEvent)),
+    req<B[]>("/events/upcoming").then((d) => mapList(d, toEvent)),
 
   listHistory: (): Promise<CanaanEvent[]> =>
-    req<B[]>("/events/history").then((d) => d.map(toEvent)),
+    req<B[]>("/events/history").then((d) => mapList(d, toEvent)),
 
   complete: (id: number): Promise<CanaanEvent> =>
-    req<B>(`/events/${id}/complete`, { method: "POST" }).then(toEvent),
+    req<B>(`/events/${id}/complete`, { method: "POST" }).then((d) => convert(d, toEvent)),
 
   cancel: (id: number): Promise<void> => req<void>(`/events/${id}`, { method: "DELETE" }),
 };

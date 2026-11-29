@@ -30,11 +30,15 @@ const SetWorkingHoursDialog = dynamic(() => import("@/components/attendance/SetW
 const EDIT_EVENT_ICON: Record<StaffAttendanceEditEventRow["event"], typeof Plus> = {
   "Attendance Marked": Plus,
   "Attendance Updated": Pencil,
+  "Shift Closed": Clock,
+  "Shift Resumed": Clock,
 };
 
 const EDIT_EVENT_COLOR: Record<StaffAttendanceEditEventRow["event"], string> = {
   "Attendance Marked": "bg-accent-surface-strong text-accent-text",
   "Attendance Updated": "bg-warning-surface-strong text-warning-text",
+  "Shift Closed": "bg-danger-surface-strong text-danger-text",
+  "Shift Resumed": "bg-success-surface-strong text-success-text",
 };
 
 function getStaffAttendanceForDate(

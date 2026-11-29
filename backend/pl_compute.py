@@ -55,6 +55,14 @@ def _r(v):
 def rates(db: Session, mode: str) -> dict:
     """Every per-km figure the numbers below use, for one mode."""
     from routers.running_cost import get_cost_parts_all, get_cost_parts_per_km, get_cost_per_km, get_mileage_cost_per_km
+    import read_memo
+    # One pass: the four ask for the same per-km figures (each mode's six
+    # times), each re-reading fuel, maintenance and documents.
+    with read_memo.one_pass(db):
+        return _rates(db, mode, get_cost_parts_all, get_cost_parts_per_km, get_cost_per_km, get_mileage_cost_per_km)
+
+
+def _rates(db, mode, get_cost_parts_all, get_cost_parts_per_km, get_cost_per_km, get_mileage_cost_per_km) -> dict:
     return {
         "cpk": get_cost_per_km(db).get(mode, {}),                 # truck → Cost/KM
         "diesel": get_mileage_cost_per_km(db).get(mode, {}),      # truck → diesel ₹/km (trips)
@@ -262,6 +270,12 @@ def compute(db: Session, start: date, end: date, mode: str, search: str = "", R:
             rounded: bool = True) -> dict:
     """rounded=False keeps each trip's / truck's figures at full precision —
     the Excel needs that so its preview equals what Excel's own formulas give."""
+    import read_memo
+    with read_memo.one_pass(db):      # read-only: each truck's sheet order etc. worked out once
+        return _compute(db, start, end, mode, search, R, rounded)
+
+
+def _compute(db: Session, start: date, end: date, mode: str, search: str, R: dict | None, rounded: bool) -> dict:
     from routers.pl_summary import get_pl_summary
     R = R or rates(db, mode)
     entries = get_pl_summary(start, end, None, db)

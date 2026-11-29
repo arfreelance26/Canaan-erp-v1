@@ -229,6 +229,7 @@ export default function RetreadQueuePage() {
         open={moveTarget !== null}
         onClose={() => !moving && setMoveTarget(null)}
         title={moveTarget ? `Move ${moveTarget.tyreNumber} to Inventory` : "Move to Inventory"}
+        tour="retread-done"
       >
         <form onSubmit={handleMoveSubmit} className="flex flex-col gap-4 p-1">
           <label className="flex flex-col gap-1 text-sm">

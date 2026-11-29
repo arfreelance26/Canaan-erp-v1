@@ -1,6 +1,8 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { setVisibleInterval } from "@/lib/visible-interval";
+import { sameOr } from "@/lib/same";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { birthdayApi, type BirthdayToday } from "@/lib/api";
 import { PREVIEW_EVENT } from "@/lib/celebration-preview";
@@ -55,14 +57,14 @@ export function BirthdayProvider({ children }: { children: ReactNode }) {
     if (!uid) { setInfo(null); return; }
     let cancelled = false;
     const load = () => birthdayApi.today()
-      .then((r) => { if (!cancelled) { setInfo(r); setHidden(readHidden(uid, r.date)); } })
+      .then((r) => { if (!cancelled) { setInfo((p) => sameOr(p, r)); setHidden(readHidden(uid, r.date)); } })
       .catch(() => {});
     load();
-    const id = window.setInterval(load, REFRESH_MS);
+    const stop = setVisibleInterval(load, REFRESH_MS);
     window.addEventListener("focus", load);
     window.addEventListener(PREVIEW_EVENT, load);
     return () => {
-      cancelled = true; window.clearInterval(id);
+      cancelled = true; stop();
       window.removeEventListener("focus", load); window.removeEventListener(PREVIEW_EVENT, load);
     };
   }, [uid]);
@@ -73,8 +75,9 @@ export function BirthdayProvider({ children }: { children: ReactNode }) {
     setHidden(true);
   }, [info, uid]);
 
-  return (
-    <BirthdayContext.Provider value={{
+  // One object while nothing in it changes (each refetch re-rendered every reader).
+
+  const value = useMemo(() => ({
       festive: !!info?.celebrating && !hidden,
       decorated: !!info?.celebrating && !hidden && onDashboard,
       mine: !!info?.mine,
@@ -83,7 +86,11 @@ export function BirthdayProvider({ children }: { children: ReactNode }) {
       message: info?.message ?? "",
       signature: info?.signature ?? "",
       hideForToday,
-    }}>
+    }), [info, hidden, onDashboard, hideForToday]);
+
+  return (
+
+    <BirthdayContext.Provider value={value}>
       {children}
     </BirthdayContext.Provider>
   );

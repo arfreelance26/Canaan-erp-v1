@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { RiSearchLine as Search, RiSendPlaneLine as Send, RiMessage3Line as MessageSquare, RiEmotionLine as Smile, RiAttachment2 as Paperclip, RiMicLine as Mic, RiMore2Line as MoreVertical, RiCheckDoubleLine as CheckCheck, RiGroupLine as Users, RiAddLine as Plus, RiCloseLine as X, RiLoader4Line as Loader2, RiImageLine as ImageIcon, RiLink as Link2, RiFileTextLine as FileText, RiCalendarLine as Calendar, RiVipCrownLine as Crown, RiPencilLine as Pencil, RiCheckLine as Check, RiUserAddLine as UserPlus, RiUserUnfollowLine as UserMinus, RiLogoutBoxRLine as LogOut, RiDeleteBinLine as Trash2, RiReplyLine as Reply, RiPlayLine as Play, RiPauseLine as Pause, RiDownloadLine as Download, RiFileLine as FileIcon, RiMoneyRupeeCircleLine as IndianRupee, RiCameraLine as Camera, RiKey2Line as KeyRound, RiArrowLeftLine as ArrowLeft, RiExternalLinkLine as ExternalLink, RiEmotionHappyLine as SmilePlus } from "@remixicon/react";
 import { chatApi, chatOwnerApi, toChatMessage } from "@/lib/api";
 import { OwnerViewDialog, type OwnerViewToken } from "@/components/chat/OwnerViewDialog";
@@ -11,6 +11,7 @@ import { Avatar, getInitials, formatTime, senderColor } from "@/components/chat/
 import type { ChatConversation, ChatConversationDetail, ChatMember, ChatMessage } from "@/types/chat";
 import { useAuth } from "@/context/AuthContext";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
+import { useWebSocket } from "@/context/WebSocketContext";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { showError, confirmAction } from "@/lib/feedback";
 
@@ -818,6 +819,18 @@ function MediaListView({
   );
 }
 
+/** Short one-line preview of a message, for reply banners and quoted blocks. */
+function messagePreview(m: ChatMessage): string {
+  if (m.deleted) return "Deleted message";
+  switch (m.contentType) {
+    case "image": return "Photo";
+    case "voice": return "Voice message";
+    case "file": return "File";
+    case "payment": return "Payment request";
+    default: return m.text ?? "";
+  }
+}
+
 export default function CanaanChatPage() {
   const { user } = useAuth();
   const myId = user?.id ?? null;
@@ -1097,6 +1110,8 @@ export default function CanaanChatPage() {
   );
 
   // -- realtime -------------------------------------------------------------
+  const { isConnected: isWsConnected } = useWebSocket();
+
   useWebSocketEvent("chat_message", (payload) => {
     const incoming = toChatMessage(payload);
 
@@ -1211,9 +1226,16 @@ export default function CanaanChatPage() {
   // WebSockets are ever restored.
   useEffect(() => {
     const POLL_MS = 2000;
+    // While the live connection is open, new / edited / deleted messages arrive
+    // as events (handlers above), so this is only a safety net: every 5th tick
+    // (10 s) instead of every 2 s. With no connection it polls every 2 s as before.
+    const CONNECTED_EVERY = 5;
+    let tick = 0;
 
     const poll = () => {
       if (typeof document !== "undefined" && document.hidden) return; // skip background tabs
+      tick += 1;
+      if (isWsConnected() && tick % CONNECTED_EVERY !== 0) return;
 
       // 1) Conversation list — new threads, unread counts, ordering.
       chatApi
@@ -1263,7 +1285,7 @@ export default function CanaanChatPage() {
 
     const id = setInterval(poll, POLL_MS);
     return () => clearInterval(id);
-  }, [markMessageFresh]);
+  }, [markMessageFresh, isWsConnected]);
 
   // -- derived --------------------------------------------------------------
   // Group message avatars: sender staff id -> profile photo, from the contact
@@ -1532,17 +1554,6 @@ export default function CanaanChatPage() {
     }
   }
 
-  /** Short one-line preview of a message, for reply banners and quoted blocks. */
-  function messagePreview(m: ChatMessage): string {
-    if (m.deleted) return "Deleted message";
-    switch (m.contentType) {
-      case "image": return "Photo";
-      case "voice": return "Voice message";
-      case "file": return "File";
-      case "payment": return "Payment request";
-      default: return m.text ?? "";
-    }
-  }
 
   /** Jump to the original message a reply points at, and flash-highlight it. */
   function scrollToMessage(id: number | null) {
@@ -2049,6 +2060,298 @@ export default function CanaanChatPage() {
     }
   }
 
+  // The click handlers the message list uses, kept current here and read when
+  // clicked, so the memoised list below needn't be drawn again for them.
+  const msgActions = useRef({ handleDeleteMessage, handleReact, openReactionMenu, scrollToMessage, startEdit, startReply });
+  useLayoutEffect(() => {
+    msgActions.current = { handleDeleteMessage, handleReact, openReactionMenu, scrollToMessage, startEdit, startReply };
+  });
+  // The message bubbles. The message being typed lives in this page, so every
+  // letter used to draw every bubble again; now they are drawn again only when
+  // something they show changes. Same bubbles, same order.
+  const messageBubbles = useMemo(() => {
+    if (!selected) return null;
+    return messages.map((m, i) => {
+      const fromMe = myId != null && m.senderId === Number(myId);
+      // Blue double-tick once the other side has read up to here.
+      const tickClass =
+        fromMe && m.id <= (peerReadByConv[selected.id] ?? 0)
+          ? "text-teal-text"
+          : "text-text-tertiary";
+      const prev = messages[i - 1];
+      const showDay =
+        !prev || dayLabel(prev.createdAt) !== dayLabel(m.createdAt);
+      // In groups, label a run of messages with the sender's name once.
+      const showSender =
+        selected.kind === "group" &&
+        !fromMe &&
+        (!prev || prev.senderId !== m.senderId || showDay);
+      // Tighten the gap between consecutive messages from the same
+      // sender, and open it back up across a sender change — reads as
+      // grouped "runs" instead of a uniform, monotonous stack.
+      const grouped = !showDay && prev && prev.senderId === m.senderId;
+      // Only messages that arrived live this session animate in — the
+      // initial history load and "load earlier" pages render instantly.
+      const origin = freshMessageOrigins[m.id];
+      const entranceAnim =
+        origin === "sent"
+          ? "animate-chat-bubble-sent"
+          : origin === "received"
+            ? "animate-chat-bubble-received"
+            : "";
+      const payment = m.contentType === "payment" ? parsePayment(m.text) : null;
+      // Only plain text messages can be edited; any live message can be replied to.
+      const isTextMsg = !["voice", "image", "file", "payment", "system"].includes(m.contentType);
+      // The message this one is a reply to (may be off the loaded page → null).
+      const replyParent = m.replyToId != null ? messages.find((x) => x.id === m.replyToId) ?? null : null;
+      // Group reactions by emoji (first-reacted first) for the chips under the bubble.
+      const reactionGroups: { emoji: string; names: string[]; mine: boolean }[] = [];
+      for (const r of m.deleted ? [] : m.reactions) {
+        let g = reactionGroups.find((x) => x.emoji === r.emoji);
+        if (!g) reactionGroups.push((g = { emoji: r.emoji, names: [], mine: false }));
+        const isMe = myId != null && r.staffId === Number(myId);
+        g.names.push(isMe ? "You" : (r.staffName ?? "Someone"));
+        if (isMe) g.mine = true;
+      }
+      const myReaction = reactionGroups.find((g) => g.mine)?.emoji ?? null;
+      const reactButton = (
+        <button
+          type="button"
+          data-emoji-toggle
+          onClick={(e) => msgActions.current.openReactionMenu(m, e.currentTarget, fromMe ? "end" : "start")}
+          title="React"
+          aria-label="React to message"
+          className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-fill-3 hover:text-accent-text-strong ${
+            reactionMenu?.messageId === m.id ? "text-accent-text-strong" : "text-text-tertiary"
+          }`}
+        >
+          <SmilePlus className="h-4 w-4" />
+        </button>
+      );
+      return (
+        <div
+          key={m.id}
+          id={`chat-msg-${m.id}`}
+          className={`${grouped ? "mt-0.5" : "mt-2.5"} rounded-lg transition-colors duration-500 ${
+            highlightedMsgId === m.id ? "bg-gold-solid/20" : ""
+          }`}
+        >
+          {showDay && (
+            <div className="animate-chat-day mb-3 mt-1 flex justify-center">
+              <span className="rounded-full bg-background-primary-default px-3 py-1 text-caption-2-medium text-text-secondary shadow-sm">
+                {dayLabel(m.createdAt)}
+              </span>
+            </div>
+          )}
+          {m.contentType === "system" ? (
+            // A plain app-generated notice ("Your Payment Request Has Been
+            // Approved") — centered like the day pill, not a bubble from
+            // either side, since it isn't a reply from either participant.
+            <div className={`${entranceAnim} my-1 flex justify-center`}>
+              <span className="rounded-full bg-background-primary-default px-3 py-1.5 text-center text-caption-2-medium text-accent-text-strong shadow-sm">
+                {m.text}
+              </span>
+            </div>
+          ) : (
+          <div className={`group flex items-end gap-1.5 ${fromMe ? "justify-end" : "justify-start"}`}>
+            {fromMe && !m.deleted && (
+              <div className={`mb-1 flex shrink-0 items-center gap-0.5 transition-opacity group-hover:opacity-100 ${
+                reactionMenu?.messageId === m.id ? "opacity-100" : "opacity-0"
+              }`}>
+                {reactButton}
+                <button
+                  type="button"
+                  onClick={() => msgActions.current.startReply(m)}
+                  title="Reply"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-text-tertiary hover:bg-fill-3 hover:text-accent-text-strong"
+                >
+                  <Reply className="h-4 w-4" />
+                </button>
+                {isTextMsg && (
+                  <button
+                    type="button"
+                    onClick={() => msgActions.current.startEdit(m)}
+                    title="Edit"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-text-tertiary hover:bg-fill-3 hover:text-accent-text-strong"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => msgActions.current.handleDeleteMessage(m)}
+                  title="Delete message"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-text-tertiary hover:bg-danger-surface-strong hover:text-danger-text"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+            {selected.kind === "group" && !fromMe && (
+              showSender ? (
+                m.senderId != null && photoBySender.has(m.senderId) ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={photoBySender.get(m.senderId)}
+                    alt={m.senderName ?? "Unknown"}
+                    title={m.senderName ?? "Unknown"}
+                    className="mb-0.5 h-6 w-6 shrink-0 rounded-full object-cover"
+                  />
+                ) : (
+                <span title={m.senderName ?? "Unknown"} className="mb-0.5 shrink-0">
+                  <PersonAvatar label={m.senderName || "Unknown"} size={24} />
+                </span>
+                )
+              ) : (
+                <div className="w-6 shrink-0" />
+              )
+            )}
+            <Bubble
+              align={fromMe ? "end" : "start"}
+              variant={fromMe ? "mine" : "theirs"}
+              className={`${entranceAnim} max-w-[70%] text-[14px] shadow-md ${
+                m.contentType === "image" && !m.deleted ? "p-1" : "px-3 py-1.5"
+              } ${
+                fromMe
+                  ? `rounded-l-2xl rounded-br-md ${grouped ? "rounded-tr-md" : "rounded-tr-2xl"}`
+                  : `rounded-r-2xl rounded-bl-md ${grouped ? "rounded-tl-md" : "rounded-tl-2xl"}`
+              } ${reactionGroups.length > 0 ? "mb-4" : ""}`}
+            >
+              <BubbleContent>
+              {showSender && (
+                <p className={`mb-0.5 text-caption-2-semibold ${senderColor(m.senderId).text}`}>
+                  {m.senderName ?? "Unknown"}
+                </p>
+              )}
+              {m.replyToId != null && !m.deleted && (
+                <button
+                  type="button"
+                  onClick={() => msgActions.current.scrollToMessage(m.replyToId)}
+                  disabled={!replyParent}
+                  title={replyParent ? "Go to message" : "Original message not loaded"}
+                  className="mb-1 block w-full rounded-md border-l-2 border-gold-solid bg-scrim/5 px-2 py-1 text-left transition-colors hover:bg-scrim/10 disabled:cursor-default disabled:hover:bg-scrim/5"
+                >
+                  <p className="text-[10.5px] font-semibold opacity-80">
+                    {replyParent
+                      ? (myId != null && replyParent.senderId === Number(myId) ? "You" : (replyParent.senderName ?? "Unknown"))
+                      : "Message"}
+                  </p>
+                  <p className="truncate text-[12px] opacity-70">
+                    {replyParent && <PreviewIcon m={replyParent} />}
+                    {replyParent ? messagePreview(replyParent) : "Original message"}
+                  </p>
+                </button>
+              )}
+              {m.deleted ? (
+                <p className="flex items-center gap-2 py-0.5 text-text-tertiary">
+                  This message was deleted
+                  <span className="text-[10px] not-italic text-text-tertiary">
+                    {formatTime(m.createdAt)}
+                  </span>
+                </p>
+              ) : m.contentType === "voice" ? (
+                <>
+                  <VoiceBubble message={m} />
+                  <span className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-text-tertiary">
+                    {formatTime(m.createdAt)}
+                    {fromMe && <CheckCheck className={`h-3.5 w-3.5 ${tickClass}`} />}
+                  </span>
+                </>
+              ) : m.contentType === "image" ? (
+                <div className="relative">
+                  <ImageBubble
+                    message={m}
+                    onOpen={(url, name) => setLightbox({ url, name })}
+                  />
+                  <span className="absolute bottom-1.5 right-1.5 flex items-center gap-1 rounded-full bg-scrim/40 px-1.5 py-0.5 text-[10px] text-on-solid">
+                    {formatTime(m.createdAt)}
+                    {fromMe && <CheckCheck className={`h-3 w-3 ${tickClass === "text-teal-text" ? "text-on-solid/80" : ""}`} />}
+                  </span>
+                </div>
+              ) : m.contentType === "file" ? (
+                <>
+                  <FileBubble message={m} />
+                  <span className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-text-tertiary">
+                    {formatTime(m.createdAt)}
+                    {fromMe && <CheckCheck className={`h-3.5 w-3.5 ${tickClass}`} />}
+                  </span>
+                </>
+              ) : payment ? (
+                <>
+                  <PaymentBubble
+                    message={m}
+                    amount={payment.amount}
+                    note={payment.note}
+                    fromMe={fromMe}
+                    onDecide={handlePaymentDecision}
+                  />
+                  <span className="mt-1 flex items-center justify-end gap-1 text-[10px] text-text-tertiary">
+                    {formatTime(m.createdAt)}
+                    {fromMe && <CheckCheck className={`h-3.5 w-3.5 ${tickClass}`} />}
+                  </span>
+                </>
+              ) : (
+                // The time+ticks float at the end of the text — WhatsApp's own
+                // trick: a right-floated span placed after the text sits on the
+                // last line if there's room, or wraps to its own line if not,
+                // instead of always reserving a full separate row underneath.
+                <p className="whitespace-pre-wrap break-words pr-1 leading-snug after:clear-both after:table after:content-['']">
+                  {m.text}
+                  <span className="float-right ml-2 mt-1 flex translate-y-0.5 items-center gap-1 whitespace-nowrap text-[10px] text-text-tertiary">
+                    {m.editedAt && <span className="italic">edited</span>}
+                    {formatTime(m.createdAt)}
+                    {fromMe && <CheckCheck className={`h-3.5 w-3.5 ${tickClass}`} />}
+                  </span>
+                </p>
+              )}
+              </BubbleContent>
+              {reactionGroups.length > 0 && (
+                <BubbleReactions align={fromMe ? "end" : "start"}>
+                  {reactionGroups.map((g) => (
+                    <button
+                      key={g.emoji}
+                      type="button"
+                      onClick={() => msgActions.current.handleReact(m.id, g.mine ? null : g.emoji)}
+                      title={`${g.names.join(", ")}${g.mine ? " — tap to remove yours" : ""}`}
+                      aria-label={`${g.emoji} ${g.names.length}${g.mine ? ", including you" : ""}`}
+                      aria-pressed={g.mine}
+                      className={`flex h-6 items-center gap-0.5 rounded-full px-1.5 text-[13px] leading-none transition-colors ${
+                        g.mine
+                          ? "bg-accent-solid/10 ring-1 ring-accent-solid/30 "
+                          : "hover:bg-fill-3"
+                      }`}
+                    >
+                      <span>{g.emoji}</span>
+                      {g.names.length > 1 && (
+                        <span className="text-caption-2-semibold text-text-secondary">{g.names.length}</span>
+                      )}
+                    </button>
+                  ))}
+                </BubbleReactions>
+              )}
+            </Bubble>
+            {!fromMe && !m.deleted && (
+              <div className={`mb-1 flex shrink-0 items-center gap-0.5 transition-opacity group-hover:opacity-100 ${
+                reactionMenu?.messageId === m.id ? "opacity-100" : "opacity-0"
+              }`}>
+                <button
+                  type="button"
+                  onClick={() => msgActions.current.startReply(m)}
+                  title="Reply"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-text-tertiary hover:bg-fill-3 hover:text-accent-text-strong"
+                >
+                  <Reply className="h-4 w-4" />
+                </button>
+                {reactButton}
+              </div>
+            )}
+          </div>
+          )}
+        </div>
+      );
+    });
+  }, [messages, freshMessageOrigins, highlightedMsgId, peerReadByConv, reactionMenu, myId, photoBySender, selected, handlePaymentDecision]);
+
   if (loading) return <PageSkeleton hasButton={false} hasSearch columns={4} />;
 
   const rows = activeTab === "chats" ? chatRows : groupRows;
@@ -2325,285 +2628,7 @@ export default function CanaanChatPage() {
                         </button>
                       </div>
                     )}
-                    {messages.map((m, i) => {
-                      const fromMe = myId != null && m.senderId === Number(myId);
-                      // Blue double-tick once the other side has read up to here.
-                      const tickClass =
-                        fromMe && m.id <= (peerReadByConv[selected.id] ?? 0)
-                          ? "text-teal-text"
-                          : "text-text-tertiary";
-                      const prev = messages[i - 1];
-                      const showDay =
-                        !prev || dayLabel(prev.createdAt) !== dayLabel(m.createdAt);
-                      // In groups, label a run of messages with the sender's name once.
-                      const showSender =
-                        selected.kind === "group" &&
-                        !fromMe &&
-                        (!prev || prev.senderId !== m.senderId || showDay);
-                      // Tighten the gap between consecutive messages from the same
-                      // sender, and open it back up across a sender change — reads as
-                      // grouped "runs" instead of a uniform, monotonous stack.
-                      const grouped = !showDay && prev && prev.senderId === m.senderId;
-                      // Only messages that arrived live this session animate in — the
-                      // initial history load and "load earlier" pages render instantly.
-                      const origin = freshMessageOrigins[m.id];
-                      const entranceAnim =
-                        origin === "sent"
-                          ? "animate-chat-bubble-sent"
-                          : origin === "received"
-                            ? "animate-chat-bubble-received"
-                            : "";
-                      const payment = m.contentType === "payment" ? parsePayment(m.text) : null;
-                      // Only plain text messages can be edited; any live message can be replied to.
-                      const isTextMsg = !["voice", "image", "file", "payment", "system"].includes(m.contentType);
-                      // The message this one is a reply to (may be off the loaded page → null).
-                      const replyParent = m.replyToId != null ? messages.find((x) => x.id === m.replyToId) ?? null : null;
-                      // Group reactions by emoji (first-reacted first) for the chips under the bubble.
-                      const reactionGroups: { emoji: string; names: string[]; mine: boolean }[] = [];
-                      for (const r of m.deleted ? [] : m.reactions) {
-                        let g = reactionGroups.find((x) => x.emoji === r.emoji);
-                        if (!g) reactionGroups.push((g = { emoji: r.emoji, names: [], mine: false }));
-                        const isMe = myId != null && r.staffId === Number(myId);
-                        g.names.push(isMe ? "You" : (r.staffName ?? "Someone"));
-                        if (isMe) g.mine = true;
-                      }
-                      const myReaction = reactionGroups.find((g) => g.mine)?.emoji ?? null;
-                      const reactButton = (
-                        <button
-                          type="button"
-                          data-emoji-toggle
-                          onClick={(e) => openReactionMenu(m, e.currentTarget, fromMe ? "end" : "start")}
-                          title="React"
-                          aria-label="React to message"
-                          className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-fill-3 hover:text-accent-text-strong ${
-                            reactionMenu?.messageId === m.id ? "text-accent-text-strong" : "text-text-tertiary"
-                          }`}
-                        >
-                          <SmilePlus className="h-4 w-4" />
-                        </button>
-                      );
-                      return (
-                        <div
-                          key={m.id}
-                          id={`chat-msg-${m.id}`}
-                          className={`${grouped ? "mt-0.5" : "mt-2.5"} rounded-lg transition-colors duration-500 ${
-                            highlightedMsgId === m.id ? "bg-gold-solid/20" : ""
-                          }`}
-                        >
-                          {showDay && (
-                            <div className="animate-chat-day mb-3 mt-1 flex justify-center">
-                              <span className="rounded-full bg-background-primary-default px-3 py-1 text-caption-2-medium text-text-secondary shadow-sm">
-                                {dayLabel(m.createdAt)}
-                              </span>
-                            </div>
-                          )}
-                          {m.contentType === "system" ? (
-                            // A plain app-generated notice ("Your Payment Request Has Been
-                            // Approved") — centered like the day pill, not a bubble from
-                            // either side, since it isn't a reply from either participant.
-                            <div className={`${entranceAnim} my-1 flex justify-center`}>
-                              <span className="rounded-full bg-background-primary-default px-3 py-1.5 text-center text-caption-2-medium text-accent-text-strong shadow-sm">
-                                {m.text}
-                              </span>
-                            </div>
-                          ) : (
-                          <div className={`group flex items-end gap-1.5 ${fromMe ? "justify-end" : "justify-start"}`}>
-                            {fromMe && !m.deleted && (
-                              <div className={`mb-1 flex shrink-0 items-center gap-0.5 transition-opacity group-hover:opacity-100 ${
-                                reactionMenu?.messageId === m.id ? "opacity-100" : "opacity-0"
-                              }`}>
-                                {reactButton}
-                                <button
-                                  type="button"
-                                  onClick={() => startReply(m)}
-                                  title="Reply"
-                                  className="flex h-7 w-7 items-center justify-center rounded-full text-text-tertiary hover:bg-fill-3 hover:text-accent-text-strong"
-                                >
-                                  <Reply className="h-4 w-4" />
-                                </button>
-                                {isTextMsg && (
-                                  <button
-                                    type="button"
-                                    onClick={() => startEdit(m)}
-                                    title="Edit"
-                                    className="flex h-7 w-7 items-center justify-center rounded-full text-text-tertiary hover:bg-fill-3 hover:text-accent-text-strong"
-                                  >
-                                    <Pencil className="h-4 w-4" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteMessage(m)}
-                                  title="Delete message"
-                                  className="flex h-7 w-7 items-center justify-center rounded-full text-text-tertiary hover:bg-danger-surface-strong hover:text-danger-text"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              </div>
-                            )}
-                            {selected.kind === "group" && !fromMe && (
-                              showSender ? (
-                                m.senderId != null && photoBySender.has(m.senderId) ? (
-                                  // eslint-disable-next-line @next/next/no-img-element
-                                  <img
-                                    src={photoBySender.get(m.senderId)}
-                                    alt={m.senderName ?? "Unknown"}
-                                    title={m.senderName ?? "Unknown"}
-                                    className="mb-0.5 h-6 w-6 shrink-0 rounded-full object-cover"
-                                  />
-                                ) : (
-                                <span title={m.senderName ?? "Unknown"} className="mb-0.5 shrink-0">
-                                  <PersonAvatar label={m.senderName || "Unknown"} size={24} />
-                                </span>
-                                )
-                              ) : (
-                                <div className="w-6 shrink-0" />
-                              )
-                            )}
-                            <Bubble
-                              align={fromMe ? "end" : "start"}
-                              variant={fromMe ? "mine" : "theirs"}
-                              className={`${entranceAnim} max-w-[70%] text-[14px] shadow-md ${
-                                m.contentType === "image" && !m.deleted ? "p-1" : "px-3 py-1.5"
-                              } ${
-                                fromMe
-                                  ? `rounded-l-2xl rounded-br-md ${grouped ? "rounded-tr-md" : "rounded-tr-2xl"}`
-                                  : `rounded-r-2xl rounded-bl-md ${grouped ? "rounded-tl-md" : "rounded-tl-2xl"}`
-                              } ${reactionGroups.length > 0 ? "mb-4" : ""}`}
-                            >
-                              <BubbleContent>
-                              {showSender && (
-                                <p className={`mb-0.5 text-caption-2-semibold ${senderColor(m.senderId).text}`}>
-                                  {m.senderName ?? "Unknown"}
-                                </p>
-                              )}
-                              {m.replyToId != null && !m.deleted && (
-                                <button
-                                  type="button"
-                                  onClick={() => scrollToMessage(m.replyToId)}
-                                  disabled={!replyParent}
-                                  title={replyParent ? "Go to message" : "Original message not loaded"}
-                                  className="mb-1 block w-full rounded-md border-l-2 border-gold-solid bg-scrim/5 px-2 py-1 text-left transition-colors hover:bg-scrim/10 disabled:cursor-default disabled:hover:bg-scrim/5"
-                                >
-                                  <p className="text-[10.5px] font-semibold opacity-80">
-                                    {replyParent
-                                      ? (myId != null && replyParent.senderId === Number(myId) ? "You" : (replyParent.senderName ?? "Unknown"))
-                                      : "Message"}
-                                  </p>
-                                  <p className="truncate text-[12px] opacity-70">
-                                    {replyParent && <PreviewIcon m={replyParent} />}
-                                    {replyParent ? messagePreview(replyParent) : "Original message"}
-                                  </p>
-                                </button>
-                              )}
-                              {m.deleted ? (
-                                <p className="flex items-center gap-2 py-0.5 text-text-tertiary">
-                                  This message was deleted
-                                  <span className="text-[10px] not-italic text-text-tertiary">
-                                    {formatTime(m.createdAt)}
-                                  </span>
-                                </p>
-                              ) : m.contentType === "voice" ? (
-                                <>
-                                  <VoiceBubble message={m} />
-                                  <span className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-text-tertiary">
-                                    {formatTime(m.createdAt)}
-                                    {fromMe && <CheckCheck className={`h-3.5 w-3.5 ${tickClass}`} />}
-                                  </span>
-                                </>
-                              ) : m.contentType === "image" ? (
-                                <div className="relative">
-                                  <ImageBubble
-                                    message={m}
-                                    onOpen={(url, name) => setLightbox({ url, name })}
-                                  />
-                                  <span className="absolute bottom-1.5 right-1.5 flex items-center gap-1 rounded-full bg-scrim/40 px-1.5 py-0.5 text-[10px] text-on-solid">
-                                    {formatTime(m.createdAt)}
-                                    {fromMe && <CheckCheck className={`h-3 w-3 ${tickClass === "text-teal-text" ? "text-on-solid/80" : ""}`} />}
-                                  </span>
-                                </div>
-                              ) : m.contentType === "file" ? (
-                                <>
-                                  <FileBubble message={m} />
-                                  <span className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-text-tertiary">
-                                    {formatTime(m.createdAt)}
-                                    {fromMe && <CheckCheck className={`h-3.5 w-3.5 ${tickClass}`} />}
-                                  </span>
-                                </>
-                              ) : payment ? (
-                                <>
-                                  <PaymentBubble
-                                    message={m}
-                                    amount={payment.amount}
-                                    note={payment.note}
-                                    fromMe={fromMe}
-                                    onDecide={handlePaymentDecision}
-                                  />
-                                  <span className="mt-1 flex items-center justify-end gap-1 text-[10px] text-text-tertiary">
-                                    {formatTime(m.createdAt)}
-                                    {fromMe && <CheckCheck className={`h-3.5 w-3.5 ${tickClass}`} />}
-                                  </span>
-                                </>
-                              ) : (
-                                // The time+ticks float at the end of the text — WhatsApp's own
-                                // trick: a right-floated span placed after the text sits on the
-                                // last line if there's room, or wraps to its own line if not,
-                                // instead of always reserving a full separate row underneath.
-                                <p className="whitespace-pre-wrap break-words pr-1 leading-snug after:clear-both after:table after:content-['']">
-                                  {m.text}
-                                  <span className="float-right ml-2 mt-1 flex translate-y-0.5 items-center gap-1 whitespace-nowrap text-[10px] text-text-tertiary">
-                                    {m.editedAt && <span className="italic">edited</span>}
-                                    {formatTime(m.createdAt)}
-                                    {fromMe && <CheckCheck className={`h-3.5 w-3.5 ${tickClass}`} />}
-                                  </span>
-                                </p>
-                              )}
-                              </BubbleContent>
-                              {reactionGroups.length > 0 && (
-                                <BubbleReactions align={fromMe ? "end" : "start"}>
-                                  {reactionGroups.map((g) => (
-                                    <button
-                                      key={g.emoji}
-                                      type="button"
-                                      onClick={() => handleReact(m.id, g.mine ? null : g.emoji)}
-                                      title={`${g.names.join(", ")}${g.mine ? " — tap to remove yours" : ""}`}
-                                      aria-label={`${g.emoji} ${g.names.length}${g.mine ? ", including you" : ""}`}
-                                      aria-pressed={g.mine}
-                                      className={`flex h-6 items-center gap-0.5 rounded-full px-1.5 text-[13px] leading-none transition-colors ${
-                                        g.mine
-                                          ? "bg-accent-solid/10 ring-1 ring-accent-solid/30 "
-                                          : "hover:bg-fill-3"
-                                      }`}
-                                    >
-                                      <span>{g.emoji}</span>
-                                      {g.names.length > 1 && (
-                                        <span className="text-caption-2-semibold text-text-secondary">{g.names.length}</span>
-                                      )}
-                                    </button>
-                                  ))}
-                                </BubbleReactions>
-                              )}
-                            </Bubble>
-                            {!fromMe && !m.deleted && (
-                              <div className={`mb-1 flex shrink-0 items-center gap-0.5 transition-opacity group-hover:opacity-100 ${
-                                reactionMenu?.messageId === m.id ? "opacity-100" : "opacity-0"
-                              }`}>
-                                <button
-                                  type="button"
-                                  onClick={() => startReply(m)}
-                                  title="Reply"
-                                  className="flex h-7 w-7 items-center justify-center rounded-full text-text-tertiary hover:bg-fill-3 hover:text-accent-text-strong"
-                                >
-                                  <Reply className="h-4 w-4" />
-                                </button>
-                                {reactButton}
-                              </div>
-                            )}
-                          </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {messageBubbles}
                     {reactionMenu && messages.some((x) => x.id === reactionMenu.messageId && !x.deleted) && (
                       <ReactionMenu
                         anchor={reactionMenu.anchor}

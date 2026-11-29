@@ -17,6 +17,7 @@ import maintenance_reminders
 from websocket_manager import emit
 from routers.deletion_approvals import auto_reject_stale_requests
 from security import get_current_user, TokenUser, require_roles
+from read_memo import per_pass
 
 router = APIRouter(tags=["Maintenance"])
 
@@ -528,6 +529,7 @@ def get_compliance(db: Session = Depends(get_db)):
     return result
 
 
+@per_pass
 def maintenance_cost_summary_all(db: Session, as_of: date | None = None) -> dict[int, dict]:
     """Per-truck maintenance cost over the last 12 months — the ONE place it's
     worked out (Truck Maintenance → Full Status, the calculator, Profitability).
@@ -755,6 +757,7 @@ def get_all_fuel_stats(db: Session = Depends(get_db)):
     return fuel_mileage_all(db)
 
 
+@per_pass
 def fuel_mileage_all(db: Session, until: date | None = None) -> dict[str, float]:
     """Each truck's average mileage (km/L), keyed by trucks.id as a string —
     from its fills up to `until` (all of them when None): fills in odometer
@@ -1021,6 +1024,7 @@ def remove_adblue_log(db: Session, log: models.AdBlueLog, actor_name: str, actor
     db.delete(log)
 
 
+@per_pass
 def get_all_adblue_stats(db: Session) -> dict[str, float]:
     """Each truck's AdBlue km per litre (keyed by trucks.id as a string) —
     exactly how Fuel History works out mileage: the km between consecutive

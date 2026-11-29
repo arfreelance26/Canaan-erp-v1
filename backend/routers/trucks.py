@@ -13,6 +13,7 @@ from websocket_manager import emit
 from security import get_current_user, TokenUser, require_roles
 from routers.deletion_approvals import auto_reject_stale_requests
 from routers.compliance_records import COMPLIANCE_TRUCK_FIELDS, seed_first_entries
+from read_memo import per_pass
 
 # Compliance date fields → human-readable label
 _COMPLIANCE_FIELDS: dict[str, str] = {
@@ -169,6 +170,7 @@ def save_base_tyre_cost(payload: schemas.TyreLayoutCostBulkSave, db: Session = D
 # Advanced Running Cost — compliance cost per km for all trucks
 # ---------------------------------------------------------------------------
 
+@per_pass
 def _compliance_per_day_all(db: Session) -> dict[int, float]:
     """Per-truck total compliance cost per WORKING day — mirrors the Cost
     Breakdown dialog's "Per Day" total: Σ (expense ÷ validity days) per
@@ -197,6 +199,7 @@ COMPLIANCE_COST_DOCS = [
 ]
 
 
+@per_pass
 def compliance_docs_all(db: Session, truck_ids: set[int] | None = None) -> dict[int, list[dict]]:
     """Every truck's 7 documents with what each costs per calendar day
     (expense ÷ validity days; None when it can't be worked out, with why) —

@@ -16,6 +16,7 @@ import trip_km
 from duplicate_checks import check_trip_duplicates
 from websocket_manager import emit
 from routers.deletion_approvals import auto_reject_stale_requests
+from read_memo import whole_call
 
 router = APIRouter(prefix="/trips", tags=["Trips"])
 
@@ -312,14 +313,28 @@ def _combined_invoice_trip_ids(db: Session) -> set:
     return {tid for (tid,) in rows}
 
 
-def _enrich(trip: models.Trip, driver_names: dict = {}, truck_regs: dict = {}, combined_trip_ids: set = frozenset()) -> dict:
-    """Return a dict matching TripOut, including computed has_closure / has_sheet."""
+def _enrich(trip: models.Trip, driver_names: dict = {}, truck_regs: dict = {}, combined_trip_ids: set = frozenset(),
+            *, closure_ids: set | None = None, sheet_info: dict | None = None, return_of: dict | None = None) -> dict:
+    """Return a dict matching TripOut, including computed has_closure / has_sheet.
+
+    The list endpoint passes closure_ids / sheet_info / return_of, fetched once
+    for every trip (a few narrow queries), so no trip loads its whole closure
+    and sheet rows or runs a query of its own. Single-trip callers pass none
+    and read them from the trip, as before. Same output either way.
+    """
     data = {c.name: getattr(trip, c.name) for c in trip.__table__.columns}
-    data["has_closure"] = trip.closure is not None
-    data["has_sheet"] = trip.sheet is not None
+    if closure_ids is not None and sheet_info is not None:
+        data["has_closure"] = trip.id in closure_ids
+        sheet = sheet_info.get(trip.id)  # (trip_sheet_date, hire_amount)
+        data["has_sheet"] = sheet is not None
+        data["trip_sheet_date"] = sheet[0] if sheet else None
+        data["sheet_hire_amount"] = float(sheet[1]) if sheet and sheet[1] is not None else None
+    else:
+        data["has_closure"] = trip.closure is not None
+        data["has_sheet"] = trip.sheet is not None
+        data["trip_sheet_date"] = trip.sheet.trip_sheet_date if trip.sheet else None
+        data["sheet_hire_amount"] = float(trip.sheet.hire_amount) if trip.sheet and trip.sheet.hire_amount is not None else None
     data["is_combined_invoice"] = trip.id in combined_trip_ids
-    data["trip_sheet_date"] = trip.sheet.trip_sheet_date if trip.sheet else None
-    data["sheet_hire_amount"] = float(trip.sheet.hire_amount) if trip.sheet and trip.sheet.hire_amount is not None else None
 
     driver_name = driver_names.get(trip.driver_id)
     truck_reg = truck_regs.get(trip.vehicle_id)
@@ -342,7 +357,12 @@ def _enrich(trip: models.Trip, driver_names: dict = {}, truck_regs: dict = {}, c
     data["truck_registration"] = truck_reg
     data["return_of_trip_code"] = data["return_of_destination"] = None
     data["return_of_origin"] = data["return_of_category"] = None
-    if trip.return_of_trip_id:
+    if trip.return_of_trip_id and return_of is not None:
+        row = return_of.get(trip.return_of_trip_id)
+        if row:
+            (data["return_of_trip_code"], data["return_of_destination"],
+             data["return_of_origin"], data["return_of_category"]) = row
+    elif trip.return_of_trip_id:
         session = sa_inspect(trip).session
         row = session.query(models.Trip.trip_id, models.Trip.destination, models.Trip.origin, models.Trip.trip_category).filter(
             models.Trip.id == trip.return_of_trip_id).first() if session is not None else None
@@ -368,10 +388,9 @@ def list_trips(
     has_closure: Optional[bool] = Query(None, description="Only trips that have (true) / lack (false) a closure"),
     db: Session = Depends(get_db),
 ):
-    q = db.query(models.Trip).options(
-        joinedload(models.Trip.closure),
-        joinedload(models.Trip.sheet),
-    ).filter(models.Trip.deleted_at.is_(None))
+    # The trips alone: what the list needs from each closure and sheet comes
+    # from narrow queries below, not by loading those wide rows whole.
+    q = db.query(models.Trip).filter(models.Trip.deleted_at.is_(None))
     if status:
         q = q.filter(models.Trip.status == status)
     if has_closure is not None:
@@ -397,14 +416,27 @@ def list_trips(
     driver_names = {d.driver_id: d.name for d in db.query(models.Driver.driver_id, models.Driver.name).all()}
     truck_regs = {t.truck_id: t.registration_number for t in db.query(models.Truck.truck_id, models.Truck.registration_number).all()}
     combined_trip_ids = _combined_invoice_trip_ids(db)
+    cq = db.query(models.TripClosure.trip_id)
+    sq = db.query(models.TripSheet.trip_id, models.TripSheet.trip_sheet_date, models.TripSheet.hire_amount)
+    if len(trips) <= 500:  # a short (filtered) list: only its own trips' rows
+        ids = [t.id for t in trips]
+        cq, sq = cq.filter(models.TripClosure.trip_id.in_(ids)), sq.filter(models.TripSheet.trip_id.in_(ids))
+    closure_ids = {tid for (tid,) in cq} if trips else set()
+    sheet_info = {tid: (d, h) for tid, d, h in sq} if trips else {}
+    parent_ids = {t.return_of_trip_id for t in trips if t.return_of_trip_id}
+    return_of = {r[0]: tuple(r[1:]) for r in db.query(
+        models.Trip.id, models.Trip.trip_id, models.Trip.destination, models.Trip.origin, models.Trip.trip_category,
+    ).filter(models.Trip.id.in_(parent_ids))} if parent_ids else {}
 
-    return [_enrich(t, driver_names, truck_regs, combined_trip_ids) for t in trips]
+    return [_enrich(t, driver_names, truck_regs, combined_trip_ids,
+                    closure_ids=closure_ids, sheet_info=sheet_info, return_of=return_of) for t in trips]
 
 
 CPA_MODES = ("Basic", "Advanced", "Manual")
 
 
 @router.get("/customer-profitability", response_model=list[schemas.CustomerProfitabilityOut], tags=["Trips"], dependencies=[Depends(require_roles())])  # profit figures — Admin only
+@whole_call      # read-only: the per-km rates worked out once for all modes
 def get_customer_profitability(
     date_from: Optional[date_type] = Query(None, description="Trips completed on/after this date"),
     date_to: Optional[date_type] = Query(None, description="Trips completed on/before this date"),
@@ -711,7 +743,9 @@ def get_pnl_summary(
     } if vehicle_ids else {}
 
     import pl_km
-    journey_km = pl_km.km_map(db)      # each trip's P&L km: its Approx KM / route km (pl_km.py)
+    # Each trip's P&L km (its Approx KM / route km, pl_km.py) - just this page's
+    # trips: the same figures as working out every trip (checked trip by trip).
+    journey_km = pl_km.km_map(db, [trip.id for trip, _ in page])
     rows = []
     for trip, sheet in page:
         hire = float(sheet.hire_amount or 0) - float(trip.transport_commission_amount or 0)
@@ -1317,6 +1351,8 @@ def get_ai_counts(db: Session = Depends(get_db)):
         "active": _count(models.Trip.status.in_(_ACTIVE)),
         "pending_sheet_collection": _count(
             models.Trip.trip_sheet_collected == False,
+            # A sheet entered directly (no "Collected" tick) isn't waiting for the yard.
+            ~models.Trip.sheet.has(),
             models.Trip.status.in_(_ACTIVE | {"Completed"}),
         ),
         "pending_reconciliation": _count(
@@ -2527,13 +2563,15 @@ def get_trip_sheet(trip_id: int, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.patch("/{trip_id}/lr")
-def save_lr_data(trip_id: int, payload: schemas.LRDataSave, db: Session = Depends(get_db)):
+def save_lr_data(trip_id: int, payload: schemas.LRDataSave, db: Session = Depends(get_db),
+                 current_user: TokenUser = Depends(get_current_user)):
     trip = db.get(models.Trip, trip_id)
     if not trip:
         raise HTTPException(404, "Trip not found")
     for field, val in payload.model_dump().items():
         setattr(trip, field, val)
     trip.lr_saved_at = datetime.now(timezone.utc)
+    _log_sheet_event(db, trip_id, "LR Saved", current_user)
     db.commit()
     db.refresh(trip)
     return {"ok": True, "lr_saved_at": trip.lr_saved_at.isoformat()}
@@ -2593,7 +2631,8 @@ def verify_trip(
 
 
 @router.post("/{trip_id}/resubmit-verification", response_model=schemas.TripOut)
-def resubmit_verification(trip_id: int, db: Session = Depends(get_db)):
+def resubmit_verification(trip_id: int, db: Session = Depends(get_db),
+                          current_user: TokenUser = Depends(get_current_user)):
     """Docs re-submits a rejected trip sheet for accounts verification after corrections."""
     trip = db.query(models.Trip).options(
         joinedload(models.Trip.closure), joinedload(models.Trip.sheet)
@@ -2606,6 +2645,7 @@ def resubmit_verification(trip_id: int, db: Session = Depends(get_db)):
         raise HTTPException(400, "Trip sheet must exist before re-submitting")
     trip.verification_status = "pending"
     trip.verification_rejection_reason = None
+    _log_sheet_event(db, trip_id, "Resubmitted for Verification", current_user)
     db.commit()
     db.refresh(trip)
     return _enrich(trip)
@@ -2667,6 +2707,16 @@ def waive_invoice(trip_id: int, body: WaiveBody, db: Session = Depends(get_db),
     db.commit()
     db.refresh(trip)
     return _enrich(trip)
+
+
+def _log_sheet_event(db: Session, trip_id: int, event: str, user: TokenUser, remark: Optional[str] = None) -> None:
+    """A trip sheet step (delivered, received, rejected, advance checked, LR saved…)
+    in the trip's Edit History, with who did it. Added to the same commit as the change."""
+    db.add(models.TripEditEvent(
+        trip_id=trip_id, event=event,
+        actor_name=user.name, actor_role=user.role,
+        remark=(remark or "").strip()[:300] or None,
+    ))
 
 
 @router.post("/{trip_id}/flag", response_model=schemas.TripOut)
@@ -2883,7 +2933,8 @@ class AdvanceVerifyBody(BaseModel):
 
 
 @router.post("/{trip_id}/verify-advance", response_model=schemas.TripOut)
-def verify_driver_advance(trip_id: int, body: AdvanceVerifyBody, db: Session = Depends(get_db)):
+def verify_driver_advance(trip_id: int, body: AdvanceVerifyBody, db: Session = Depends(get_db),
+                          current_user: TokenUser = Depends(get_current_user)):
     """Yard Supervisor verifies whether the advance paid to driver matches records."""
     trip = db.query(models.Trip).options(
         joinedload(models.Trip.closure), joinedload(models.Trip.sheet)
@@ -2893,6 +2944,12 @@ def verify_driver_advance(trip_id: int, body: AdvanceVerifyBody, db: Session = D
     trip.advance_verified = body.verified
     trip.advance_verification_remark = body.remark if not body.verified else None
     trip.advance_corrected_amount = body.corrected_amount if not body.verified else None
+    if body.verified:
+        note = "Correct"
+    else:
+        amount = f" — right amount ₹{body.corrected_amount:,.0f}" if body.corrected_amount is not None else ""
+        note = f"Mismatch{amount}" + (f": {body.remark.strip()}" if (body.remark or "").strip() else "")
+    _log_sheet_event(db, trip_id, "Advance Checked", current_user, note)
     db.commit()
     db.refresh(trip)
     return _enrich(trip)
@@ -2946,6 +3003,7 @@ def collect_trip_sheet(
         trip.trip_sheet_received = False
         trip.trip_sheet_received_at = None
         trip.trip_sheet_received_by = None
+    _log_sheet_event(db, trip_id, "Sheet Delivered" if trip.trip_sheet_collected else "Sheet Delivery Undone", current_user)
     db.commit()
     db.refresh(trip)
     emit("sheet_collected", {"trip_id": trip_id, "collected": trip.trip_sheet_collected})
@@ -2975,6 +3033,7 @@ def receive_trip_sheet(
     trip.trip_sheet_received = True
     trip.trip_sheet_received_at = datetime.now(timezone.utc)
     trip.trip_sheet_received_by = current_user.name
+    _log_sheet_event(db, trip_id, "Sheet Received", current_user)
     db.commit()
     db.refresh(trip)
     emit("sheet_received", {
@@ -3025,6 +3084,7 @@ def reject_trip_sheet(
     trip.trip_sheet_reject_reason = reason
     trip.trip_sheet_rejected_by = current_user.name
     trip.trip_sheet_rejected_at = datetime.now(timezone.utc)
+    _log_sheet_event(db, trip_id, "Sheet Rejected", current_user, reason)
     # Alert the Yard Supervisor (kept, so it's there even if they weren't online).
     db.add(models.Notification(
         event_type="sheet_rejected",
@@ -3069,6 +3129,7 @@ def unmark_trip_sheet(
     trip.trip_sheet_collected_at = None
     trip.trip_sheet_received = False
     trip.trip_sheet_received_at = None
+    _log_sheet_event(db, trip_id, "Sheet Not Received", current_user)
     # Persist the alert so Admin sees it even without a live WebSocket connection
     db.add(models.Notification(
         event_type="sheet_not_received",
@@ -3137,6 +3198,7 @@ def flag_sheet_missing(
             "trip_id_str": trip.trip_id,
             "booking_reference_no": trip.booking_reference_no,
         })
+    _log_sheet_event(db, trip_id, "Sheet Reported Missing", current_user)
     # Persist the alert so it survives without a live WebSocket connection
     db.add(models.Notification(
         event_type="sheet_missing",

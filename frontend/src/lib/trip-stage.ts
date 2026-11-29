@@ -19,6 +19,17 @@ export const ACTIVE_TRIP_STATUSES = new Set(["Assigned", "Started", "Loaded", "O
 // trip sheet entered directly (e.g. by Admin/Accounts, bypassing the Yard
 // Supervisor "collected" -> Trip Sheet Register "received" workflow) can
 // have real sheet data with tripSheetReceived still false.
+/**
+ * The yard still has to collect this trip's sheet: "Collected" isn't ticked
+ * AND nobody has entered the sheet yet. A sheet that Admin or Accounts typed
+ * in directly (skipping the yard) is already in, so it isn't waiting for the
+ * yard, even though its "Collected" tick was never set. Used for every
+ * "awaiting collection" count and list (dashboards and Sheet Collection).
+ */
+export function awaitingCollection(trip: Pick<Trip, "tripSheetCollected" | "hasSheet">): boolean {
+  return !trip.tripSheetCollected && !trip.hasSheet;
+}
+
 export function getStageLabel(trip: Trip): string {
   if (trip.status === "Assigned") return "Assigned";
   if (trip.status === "Completed") {

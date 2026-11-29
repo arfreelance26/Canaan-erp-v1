@@ -51,17 +51,18 @@ function MiniTable({ title, headers, rows }: { title: string; headers: string[];
   return (
     <div>
       <p className="mb-1.5 text-caption-2-semibold text-text-tertiary">{title}</p>
-      <div className="max-h-72 overflow-auto rounded-lg border border-separator-border">
+      {/* Scrolls down only: long text wraps inside its cell, so the table never scrolls sideways. */}
+      <div className="max-h-72 overflow-y-auto overflow-x-hidden rounded-lg border border-separator-border">
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0">
             <tr className="border-b border-separator-border bg-fill-1">
-              {headers.map((h) => <th key={h} className="px-3 py-2 text-caption-2-semibold text-text-tertiary">{h}</th>)}
+              {headers.map((h) => <th key={h} className="px-3 py-2 align-bottom text-caption-2-semibold text-text-tertiary [overflow-wrap:anywhere]">{h}</th>)}
             </tr>
           </thead>
           <tbody className="divide-y divide-separator-border">
             {rows.map((row, r) => (
               <tr key={r}>
-                {row.map((cell, c) => <td key={c} className="px-3 py-2 text-text-primary">{cell}</td>)}
+                {row.map((cell, c) => <td key={c} className="px-3 py-2 align-top text-text-primary [overflow-wrap:anywhere]">{cell}</td>)}
               </tr>
             ))}
           </tbody>

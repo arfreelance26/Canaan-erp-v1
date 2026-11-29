@@ -97,6 +97,13 @@ def split_alone(db: Session, head: models.Trip, km: float, allow_geo: bool = Fal
 
 def compute(db: Session, start: date, end: date, mode: str, search: str = "", only_journeys: bool = False) -> dict:
     """only_journeys: just the Outstation trips with Return Trips (the totals follow)."""
+    # Read-only: every Return Trip link read once for the whole pass (journey.after).
+    import read_memo
+    with journey.links_known(db), read_memo.one_pass(db):
+        return _compute(db, start, end, mode, search, only_journeys)
+
+
+def _compute(db: Session, start: date, end: date, mode: str, search: str, only_journeys: bool) -> dict:
     R = pl_compute.rates(db, mode)
     base = pl_compute.compute(db, start, end, mode, R=R, rounded=False)
     rows = {t["trip_id"]: t for t in base["trips"] if t.get("trip_id")}
@@ -106,6 +113,10 @@ def compute(db: Session, start: date, end: date, mode: str, search: str = "", on
 
     # Every link at once (journey.members asks the database trip by trip).
     links = {t.return_of_trip_id: t for t in journey._live(db).filter(models.Trip.return_of_trip_id.isnot(None)).all()}
+    # Their sheets and routes in two queries (read trip by trip below: ~1,300 queries a year).
+    journey.preload_sheets(db, [*trips.values(), *links.values()])
+    _route_ids = {t.customer_destination_id for t in [*trips.values(), *links.values()] if t.customer_destination_id}
+    _routes_held = db.query(models.CustomerDestination).filter(models.CustomerDestination.id.in_(list(_route_ids) or [0])).all()  # noqa: F841 (kept alive: db.get finds them)
 
     def members(head: models.Trip) -> list[models.Trip]:
         out, cur, seen = [head], head, {head.id}

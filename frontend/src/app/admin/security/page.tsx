@@ -1,5 +1,6 @@
 "use client";
 
+import { setVisibleInterval } from "@/lib/visible-interval";
 import { useEffect, useState, useCallback } from "react";
 import { RiLockLine as Lock, RiShieldFlashLine as ShieldAlert, RiRefreshLine as RefreshCw, RiTimeLine as Clock, RiUserLine as User, RiGlobalLine as Globe, RiCheckboxCircleLine as CheckCircle2, RiCloseCircleLine as XCircle, RiAlertLine as AlertTriangle, RiArrowLeftSLine as ChevronLeft, RiArrowRightSLine as ChevronRight, RiInformationLine as Info, RiLockUnlockLine as Unlock, RiDownloadLine as Download, RiSearchLine as Search, RiCloseLine as X, RiEyeLine as Eye, RiSmartphoneLine as Smartphone, RiMessage3Line as MessageSquare } from "@remixicon/react";
 import { securityApi, fileUrl, chatOwnerApi, type AuditLogEntry, type LockoutEntry } from "@/lib/api";
@@ -274,13 +275,13 @@ export default function SecurityLogPage() {
     setAuditPage(0);
   }, [eventFilter, userFilter, dateFrom, dateTo]);
 
-  // Auto-refresh every 30 s silently in the background
+  // Auto-refresh every 30 s silently in the background (resting while the tab
+  // is hidden; one refresh on coming back if one came due meanwhile).
   useEffect(() => {
-    const id = setInterval(() => {
+    return setVisibleInterval(() => {
       void fetchAuditLogs();
       void fetchLockouts();
     }, REFRESH_INTERVAL * 1000);
-    return () => clearInterval(id);
   }, [fetchAuditLogs, fetchLockouts]);
 
   const totalPages = Math.ceil(auditTotal / PAGE_SIZE);

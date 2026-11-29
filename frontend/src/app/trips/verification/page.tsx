@@ -58,6 +58,15 @@ const EDIT_EVENT_ICON: Record<TripEditEventRow["event"], typeof Plus> = {
   "Verification Rejected": XCircle,
   "Trip Deleted": Trash2,
   "Trip Restored": RotateCcw,
+  "Sheet Delivered": CheckCircle2,
+  "Sheet Delivery Undone": RotateCcw,
+  "Sheet Received": CheckCircle2,
+  "Sheet Rejected": XCircle,
+  "Sheet Not Received": XCircle,
+  "Sheet Reported Missing": XCircle,
+  "Advance Checked": CheckCircle2,
+  "LR Saved": ClipboardList,
+  "Resubmitted for Verification": RotateCcw,
 };
 
 const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
@@ -70,6 +79,15 @@ const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
   "Verification Rejected": "bg-danger-surface-strong text-danger-text",
   "Trip Deleted": "bg-danger-surface-strong text-danger-text",
   "Trip Restored": "bg-success-surface-strong text-success-text",
+  "Sheet Delivered": "bg-success-surface-strong text-success-text",
+  "Sheet Delivery Undone": "bg-warning-surface-strong text-warning-text",
+  "Sheet Received": "bg-success-surface-strong text-success-text",
+  "Sheet Rejected": "bg-danger-surface-strong text-danger-text",
+  "Sheet Not Received": "bg-danger-surface-strong text-danger-text",
+  "Sheet Reported Missing": "bg-danger-surface-strong text-danger-text",
+  "Advance Checked": "bg-accent-surface-strong text-accent-text",
+  "LR Saved": "bg-purple-surface-strong text-purple-text",
+  "Resubmitted for Verification": "bg-accent-surface-strong text-accent-text",
 };
 type SheetDialogMode = "view" | "edit";
 
@@ -1377,6 +1395,8 @@ export default function TripVerificationPage() {
                             <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption-2-semibold", EDIT_EVENT_COLOR[ev.event])}>
                               <Icon className="h-3 w-3" /> {ev.event}
                             </span>
+                            {/* Why: a rejection reason, an advance mismatch, a save over a skipped trip. */}
+                            {ev.remark && <p className="mt-1 max-w-[260px] whitespace-normal text-[11px] text-warning-text">{ev.remark}</p>}
                           </td>
                           <td className="px-3 py-2 text-text-secondary">
                             {ev.actorName}

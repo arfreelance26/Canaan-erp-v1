@@ -140,7 +140,7 @@ def test_an_approx_km_typo_is_not_trusted(api, world):
     assert row["km_ignored"]["km"] == 47400 and "3,000" in row["km_ignored"]["why"]
     assert data["data_health"]["km_ignored"] >= 1
     assert not [x for x in data["empties"] if x["trip_id"] == t["id"]]       # no empty running from a typo
-    # Over 3 x its sheet (a smaller typo) is not trusted either; a sane one is.
+    # Over 2 x its sheet (a smaller typo) is not trusted either; a sane one is.
     t2 = fresh_trip(api, world, approx_km=1300)
     complete_and_close(api, t2)
     _sheet(api, t2, start=100, end=400)
@@ -286,3 +286,18 @@ def test_view_reports_show_km_source_split_and_journey_order(api, world):
     parts = [r[1] for ws in book.worksheets for r in ws.iter_rows(values_only=True) if r and r[0] == out["trip_id"] and r[1]]
     assert parts[-5:] == ["Run from the truck's last trip", "Trip", "Empty run (on its sheet)", "Return Trip",
                           "Empty running (on its sheet)"], parts
+
+
+def test_a_blank_sheet_is_not_charged_route_or_approx_km(api, world):
+    """Found on a copy of the real data (2026-11-29): TRP-2334's sheet has no
+    readings and the truck's odometer runs on with no gap around it - once its
+    route got a distance it was charged 348 km the truck never drove. A blank
+    sheet stays "no km" (can't be judged), as before."""
+    t = fresh_trip(api, world, trip_category="OUTSTATION", origin="TUTICORIN", destination="ERODE", approx_km=348)
+    complete_and_close(api, t)
+    _sheet(api, t)
+    data = _computed(api, t["trip_id"])
+    row = _trip(data, t)
+    assert row["total_km"] == 0 and row["km_source"] == "sheet"
+    assert row["money"]["final_profit"] is None
+    assert not [x for x in data["empties"] if x["trip_id"] == t["id"]]

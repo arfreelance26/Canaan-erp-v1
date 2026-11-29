@@ -533,6 +533,12 @@ def close_shift(staff_id: int, db: Session = Depends(get_db), current_user: Toke
     # is still a guess, same as auto-close, so it stays resumable (see
     # resume_shift below).
     record.closed_by = "self" if current_user.id == staff_id else "admin"
+    if current_user.id != staff_id:
+        # Admin closing someone else's shift is an edit to their attendance.
+        db.add(models.StaffAttendanceEditEvent(
+            staff_id=record.staff_id, staff_name=record.staff_name or "(deleted)", date=record.date,
+            event="Shift Closed", actor_name=current_user.name, actor_role=current_user.role,
+        ))
     db.commit()
     db.refresh(record)
     emit("attendance_updated", {"staff_id": staff_id})
@@ -569,6 +575,11 @@ def resume_shift(staff_id: int, db: Session = Depends(get_db), current_user: Tok
     record.check_out_time = None
     record.auto_closed = False
     record.closed_by = None
+    if current_user.id != staff_id:
+        db.add(models.StaffAttendanceEditEvent(
+            staff_id=record.staff_id, staff_name=record.staff_name or "(deleted)", date=record.date,
+            event="Shift Resumed", actor_name=current_user.name, actor_role=current_user.role,
+        ))
     db.commit()
     db.refresh(record)
     emit("attendance_updated", {"staff_id": staff_id})

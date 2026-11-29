@@ -15,6 +15,7 @@ import json
 import logging
 import re
 from collections import Counter, namedtuple
+from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -322,6 +323,188 @@ NOT_WORK = frozenset({
     "POST /vendors/{vendor_id}/restore",
 })
 
+# Activity Log names for the saves above that aren't Staff Work Report work, so
+# every save in the log has a plain name, not "Saved changes in Trips".
+# tests/test_work_report.py checks every NOT_WORK route is here (or in NEVER_LOGGED).
+NOT_WORK_NAMES = {
+    "POST /attendance/drivers/late-entry-log": "Late attendance entry logged",
+    "POST /attendance/drivers/remarks": "Driver attendance remark added",
+    "DELETE /attendance/drivers/remarks/{remark_id}": "Driver attendance remark deleted",
+    "PUT /attendance/drivers/remarks/{remark_id}": "Driver attendance remark edited",
+    "POST /attendance/holidays": "Holiday added",
+    "DELETE /attendance/holidays/{holiday_id}": "Holiday deleted",
+    "POST /attendance/leave-requests": "Leave requested",
+    "POST /attendance/staff": "Staff attendance marked",
+    "POST /attendance/staff/close-shift": "Shift closed",
+    "POST /attendance/staff/resume-shift": "Shift resumed",
+    "POST /attendance/staff/self-mark": "Own attendance marked",
+    "PUT /attendance/staff/{record_id}": "Staff attendance updated",
+    "POST /auth/lockouts/reset": "Login lockout cleared",
+    "POST /branches": "Branch added",
+    "DELETE /branches/{branch_id}": "Branch deleted",
+    "PUT /branches/{branch_id}": "Branch edited",
+    "PUT /celebrations/festivals": "Celebration days saved",
+    "PUT /celebrations/messages": "Celebration messages saved",
+    "PUT /celebrations/switch": "Celebrations turned on/off",
+    "POST /cfs-yard/distance": "Distance between facilities looked up",
+    "DELETE /cfs-yard/{entry_id}": "Facility deleted",
+    "DELETE /cfs-yard/{entry_id}/permanent": "Facility permanently deleted",
+    "POST /cfs-yard/{entry_id}/pin-label": "Facility map pin named",
+    "POST /cfs-yard/{entry_id}/restore": "Facility restored",
+    "POST /chat/conversations/direct": "Chat opened",
+    "POST /chat/conversations/group": "Chat group created",
+    "PATCH /chat/conversations/{conversation_id}": "Chat group renamed",
+    "POST /chat/conversations/{conversation_id}/attachment": "File sent in chat",
+    "POST /chat/conversations/{conversation_id}/members": "Chat group members added",
+    "DELETE /chat/conversations/{conversation_id}/members/{staff_id}": "Chat group member removed",
+    "POST /chat/conversations/{conversation_id}/messages": "Chat message sent",
+    "POST /chat/conversations/{conversation_id}/mute": "Chat muted/unmuted",
+    "DELETE /chat/conversations/{conversation_id}/photo": "Chat group photo removed",
+    "POST /chat/conversations/{conversation_id}/photo": "Chat group photo changed",
+    "POST /chat/conversations/{conversation_id}/read": "Chat read",
+    "POST /chat/conversations/{conversation_id}/typing": "Typing in chat",
+    "POST /chat/conversations/{conversation_id}/voice": "Voice message sent",
+    "DELETE /chat/messages/{message_id}": "Chat message deleted",
+    "PATCH /chat/messages/{message_id}": "Chat message edited",
+    "POST /chat/messages/{message_id}/payment-status": "Payment request status changed",
+    "PUT /chat/messages/{message_id}/reaction": "Reacted to a chat message",
+    "POST /chat/owner-view/change-password": "Owner View password changed",
+    "POST /chat/owner-view/lock": "Owner View locked",
+    "POST /chat/owner-view/unlock": "Owner View unlocked",
+    "POST /compliance-records/truck/{truck_id}/{doc_type}/undo-renewal": "Document renewal undone",
+    "POST /customers/route-distance": "Route distance looked up",
+    "POST /customers/routes/{dest_id}/distance": "Route km measured",
+    "DELETE /customers/{customer_id}": "Customer deleted",
+    "DELETE /customers/{customer_id}/destinations/{dest_id}": "Customer route deleted",
+    "DELETE /customers/{customer_id}/final-pricing/{pricing_id}": "Final pricing deleted",
+    "POST /customers/{customer_id}/origins": "Customer origin added",
+    "DELETE /customers/{customer_id}/origins/{origin_id}": "Customer origin deleted",
+    "DELETE /customers/{customer_id}/permanent": "Customer permanently deleted",
+    "DELETE /customers/{customer_id}/pricing/{price_id}": "Pricing deleted",
+    "POST /customers/{customer_id}/restore": "Customer restored",
+    "PUT /default-batta-rates": "Default batta saved",
+    "POST /deletion-approvals": "Deletion requested",
+    "POST /deletion-approvals/mine/mark-seen": "Deletion request replies seen",
+    "POST /drivers": "Driver added",
+    "DELETE /drivers/assignments/{driver_id_str}": "Driver unassigned from truck",
+    "DELETE /drivers/{driver_id}": "Driver deleted",
+    "PUT /drivers/{driver_id}": "Driver edited",
+    "DELETE /drivers/{driver_id}/permanent": "Driver permanently deleted",
+    "POST /drivers/{driver_id}/restore": "Driver restored",
+    "POST /edit-approvals": "Edit requested",
+    "POST /edit-approvals/mine/mark-seen": "Edit request replies seen",
+    "DELETE /edit-approvals/{request_id}": "Edit request withdrawn",
+    "POST /events": "Meeting scheduled",
+    "DELETE /events/{event_id}": "Meeting cancelled",
+    "POST /events/{event_id}/complete": "Meeting marked done",
+    "DELETE /files/{entity}/{entity_id}/{field}": "Document removed",
+    "POST /files/{entity}/{entity_id}/{field}": "Document uploaded",
+    "DELETE /finance/compensation/{tx_id}": "Compensation entry deleted",
+    "DELETE /finance/emi/{emi_id}": "EMI deleted",
+    "DELETE /finance/recurring-payments/{payment_id}": "Recurring payment deleted",
+    "POST /maintenance-categories": "Maintenance type added",
+    "DELETE /maintenance-categories/{category_id}": "Maintenance type deleted",
+    "PUT /maintenance-categories/{category_id}": "Maintenance type edited",
+    "POST /maintenance-categories/{category_id}/repairs": "Repair added to a maintenance type",
+    "DELETE /maintenance-categories/{category_id}/repairs/{repair_id}": "Repair removed from a maintenance type",
+    "PUT /maintenance-categories/{category_id}/repairs/{repair_id}": "Repair in a maintenance type edited",
+    "POST /maintenance-requests/mine/mark-seen": "Maintenance request replies seen",
+    "POST /maintenance-requests/{request_id}/proofs": "Maintenance request proof uploaded",
+    "DELETE /maintenance/adblue-logs/{log_id}": "AdBlue log deleted",
+    "POST /maintenance/adblue-manufacturers": "AdBlue manufacturer added",
+    "DELETE /maintenance/adblue-manufacturers/{manufacturer_id}": "AdBlue manufacturer deleted",
+    "PUT /maintenance/adblue-manufacturers/{manufacturer_id}": "AdBlue manufacturer edited",
+    "PUT /maintenance/fuel-base-config": "Fuel base settings saved",
+    "DELETE /maintenance/fuel-logs/{log_id}": "Fuel log deleted",
+    "DELETE /maintenance/records/{record_id}": "Maintenance record deleted",
+    "DELETE /maintenance/records/{record_id}/proofs/{proof_id}": "Maintenance proof removed",
+    "POST /notes": "Note created",
+    "DELETE /notes/{note_id}": "Note deleted",
+    "PATCH /notes/{note_id}": "Note edited",
+    "POST /notices": "Notice posted",
+    "POST /notices/seen": "Notices seen",
+    "DELETE /notices/{notice_id}": "Notice deleted",
+    "PATCH /notices/{notice_id}": "Notice edited",
+    "POST /notices/{notice_id}/images": "Notice image added",
+    "DELETE /notices/{notice_id}/images/{image_id}": "Notice image removed",
+    "PUT /notices/{notice_id}/pin": "Notice pinned/unpinned",
+    "PUT /notices/{notice_id}/reactions": "Reacted to a notice",
+    "POST /notifications/bell-hidden": "Notifications cleared from the bell",
+    "POST /notifications/read-all": "All notifications marked read",
+    "POST /notifications/{notification_id}/read": "Notification opened",
+    "DELETE /party-halt/{trip_id}/paid": "Party halt paid mark undone",
+    "POST /pl-summary/journeys/{trip_id}/measure": "Journey route km measured",
+    "POST /repair-types": "Repair type added",
+    "DELETE /repair-types/{repair_type_id}": "Repair type deleted",
+    "PUT /repair-types/{repair_type_id}": "Repair type edited",
+    "POST /room-summon": "Invite sent",
+    "PUT /running-cost/cost-per-km": "Running cost figure saved",
+    "PUT /running-cost/state": "Running Cost Calculator settings saved",
+    "POST /sac-codes": "SAC code added",
+    "DELETE /sac-codes/{sac_code_id}": "SAC code deleted",
+    "PUT /sac-codes/{sac_code_id}": "SAC code edited",
+    "PATCH /sac-codes/{sac_code_id}/auto-populate": "SAC code auto-fill changed",
+    "PATCH /sac-codes/{sac_code_id}/link-expense": "SAC code linked to an expense",
+    "PUT /settings/attendance-mandatory": "Attendance-required setting changed",
+    "PUT /settings/auto-close-enabled": "Shift auto-close setting changed",
+    "PUT /settings/device-lock": "Device lock setting changed",
+    "POST /settings/device-lock/reset-all": "All device locks reset",
+    "PUT /settings/driver-advance-max": "Driver advance limit changed",
+    "PUT /settings/max-shift-hours": "Maximum shift hours changed",
+    "POST /staff": "Staff added",
+    "DELETE /staff/{staff_id}": "Staff deleted",
+    "PUT /staff/{staff_id}": "Staff edited",
+    "POST /staff/{staff_id}/force-logout": "Staff logged out by Admin",
+    "POST /staff/{staff_id}/freeze": "Staff login frozen",
+    "DELETE /staff/{staff_id}/permanent": "Staff permanently deleted",
+    "POST /staff/{staff_id}/reset-device": "Staff device lock reset",
+    "POST /staff/{staff_id}/restore": "Staff restored",
+    "POST /staff/{staff_id}/unfreeze": "Staff login unfrozen",
+    "POST /todos": "To-do added",
+    "DELETE /todos/completed": "Done to-dos cleared",
+    "DELETE /todos/{todo_id}": "To-do deleted",
+    "PATCH /todos/{todo_id}": "To-do updated",
+    "PUT /trip-expense-rates": "Trip expense rates saved",
+    "POST /trips/after-outstation-km": "Empty run after an Outstation trip looked up",
+    "POST /trips/empty-run-km": "Empty run looked up",
+    "DELETE /trips/{trip_id}": "Trip deleted",
+    "DELETE /trips/{trip_id}/permanent": "Trip permanently deleted",
+    "POST /trips/{trip_id}/restore": "Trip restored",
+    "POST /trips/{trip_id}/sheet/km-check": "Trip sheet km checked",
+    "POST /trips/{trip_id}/unmark-sheet": "Trip sheet marked not received",
+    "POST /trucks": "Truck added",
+    "PUT /trucks/base-tyre-cost": "Base tyre cost saved",
+    "PUT /trucks/run-config": "Truck run settings saved",
+    "DELETE /trucks/{truck_id}": "Truck deleted",
+    "PUT /trucks/{truck_id}": "Truck edited",
+    "POST /trucks/{truck_id}/branch-change": "Truck branch changed",
+    "POST /trucks/{truck_id}/odometer-correction": "Odometer corrected",
+    "DELETE /trucks/{truck_id}/permanent": "Truck permanently deleted",
+    "POST /trucks/{truck_id}/restore": "Truck restored",
+    "POST /trucks/{truck_id}/sell": "Truck marked sold",
+    "DELETE /tyre-inventory/{tyre_id}": "Tyre deleted",
+    "DELETE /tyre-inventory/{tyre_id}/permanent": "Tyre permanently deleted",
+    "DELETE /tyre-inventory/{tyre_id}/proof": "Tyre proof removed",
+    "POST /tyre-inventory/{tyre_id}/proof": "Tyre proof uploaded",
+    "POST /tyre-inventory/{tyre_id}/restore": "Tyre restored",
+    "POST /tyre-inventory/{tyre_id}/restore-from-discard": "Discarded tyre brought back",
+    "DELETE /tyre-inventory/{tyre_id}/retreads/{event_id}/proof": "Retread proof removed",
+    "POST /tyre-inventory/{tyre_id}/retreads/{event_id}/proof": "Retread proof uploaded",
+    "PUT /tyre-layout-type-config": "Tyre quantity settings saved",
+    "PUT /tyre-range-config": "Tyre range settings saved",
+    "DELETE /tyre-range-config/{tyre_type}": "Tyre type removed from range settings",
+    "POST /tyre-remark-presets": "Tyre remark preset added",
+    "DELETE /tyre-remark-presets/{preset_id}": "Tyre remark preset deleted",
+    "POST /vendor-categories": "Vendor category added",
+    "DELETE /vendor-categories/{vendor_category_id}": "Vendor category deleted",
+    "DELETE /vendors/{vendor_id}": "Vendor deleted",
+    "DELETE /vendors/{vendor_id}/permanent": "Vendor permanently deleted",
+    "POST /vendors/{vendor_id}/restore": "Vendor restored",
+}
+# Never written to the Activity Log as a named save (the middleware skips the
+# first two; login/logout are their own kinds), so they need no name.
+NEVER_LOGGED = frozenset({"POST /activity/batch", "POST /usage/heartbeat", "POST /auth/login", "POST /auth/logout"})
+
 _LOOKUPS = {
     "trip": (models.Trip, models.Trip.trip_id, "trip_id"),
     "truck": (models.Truck, models.Truck.registration_number, "truck_id"),
@@ -331,7 +514,14 @@ _LOOKUPS = {
 }
 _ROUTE_TEMPLATES = {re.sub(r"\{[^}]+\}", "{id}", k.split(" ", 1)[1]): k for k in WORK}
 # (method, "/trips/{id}/reject-sheet") -> "Trip sheet rejected": the Activity Log's name for an event.
-_ACTION_NAMES = {(k.split(" ", 1)[0], re.sub(r"\{[^}]+\}", "{id}", k.split(" ", 1)[1])): w.label for k, w in WORK.items()}
+_ALL_NAMES = {**NOT_WORK_NAMES, **{k: w.label for k, w in WORK.items()}}
+_ACTION_NAMES = {(k.split(" ", 1)[0], re.sub(r"\{[^}]+\}", "{id}", k.split(" ", 1)[1])): name for k, name in _ALL_NAMES.items()}
+# Routes with a text part (/files/{entity}/…, /compliance-records/…/{doc_type}/…) are
+# logged with that text kept ("/files/staff/{id}/aadhar"), so they're matched by pattern.
+_ACTION_PATTERNS = [
+    (k.split(" ", 1)[0], re.compile("^" + re.sub(r"\\{[^}]+\\}", "[^/]+", re.escape(k.split(" ", 1)[1])) + "$"), name)
+    for k, name in _ALL_NAMES.items() if re.search(r"\{\w*(entity|field|doc_type|_str|tyre_type)\w*\}", k)
+]
 # A save that also does a second piece of work when a query flag is on.
 EXTRA_WORK = {
     ("POST /maintenance-requests", "complete"): Work("In-trip repairs marked complete", "Maintenance"),
@@ -342,7 +532,15 @@ def action_name(method: str | None, route: str | None) -> str | None:
     """The plain name of a logged save/delete ("Trip sheet rejected"), or None."""
     if not method or not route:
         return None
-    return _ACTION_NAMES.get((method.upper(), route.split("?")[0]))
+    return _action_name(method.upper(), route.split("?")[0])
+
+
+@lru_cache(maxsize=4096)
+def _action_name(method: str, route: str) -> str | None:
+    name = _ACTION_NAMES.get((method, route))
+    if name is None:
+        name = next((n for m, rx, n in _ACTION_PATTERNS if m == method and rx.match(route)), None)
+    return name
 
 
 def extra_work(key: str, query: dict) -> list[tuple[str, Work]]:

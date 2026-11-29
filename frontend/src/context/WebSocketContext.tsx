@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useAuth } from "./AuthContext";
 import { cacheInvalidate } from "@/lib/api-cache";
 
@@ -26,17 +26,18 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
   const tokenRef     = useRef<string | undefined>(undefined);
   const failCountRef = useRef(0);
 
-  function isConnected(): boolean {
-    return wsRef.current?.readyState === WebSocket.OPEN;
-  }
+  // Stable (refs only): a new function each render made every page's
+  // subscriptions tear down and re-subscribe, and every consumer re-render.
+  const isConnected = useCallback((): boolean => wsRef.current?.readyState === WebSocket.OPEN, []);
 
-  function subscribe(eventType: string, handler: EventHandler): Unsubscribe {
+  const subscribe = useCallback((eventType: string, handler: EventHandler): Unsubscribe => {
     if (!handlersRef.current.has(eventType)) {
       handlersRef.current.set(eventType, new Set());
     }
     handlersRef.current.get(eventType)!.add(handler);
-    return () => handlersRef.current.get(eventType)?.delete(handler);
-  }
+    return () => { handlersRef.current.get(eventType)?.delete(handler); };
+  }, []);
+  const value = useMemo(() => ({ subscribe, isConnected }), [subscribe, isConnected]);
 
   useEffect(() => {
     tokenRef.current = user?.token;
@@ -94,7 +95,7 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
   }, [user?.token]);
 
   return (
-    <WebSocketContext.Provider value={{ subscribe, isConnected }}>
+    <WebSocketContext.Provider value={value}>
       {children}
     </WebSocketContext.Provider>
   );

@@ -1,5 +1,6 @@
 "use client";
 
+import { setVisibleInterval, whenIdle } from "@/lib/visible-interval";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { animate } from "animejs";
 import { useAuth } from "@/context/AuthContext";
@@ -186,9 +187,11 @@ export function JoshinePet() {
         .some((el) => !el.closest("[data-joshine-ui]") && el.offsetParent !== null && Boolean(el.querySelector(FIELD)));
       setFormOpen((was) => (was === open ? was : open));
     };
-    look();
-    const id = window.setInterval(look, 600);
-    return () => window.clearInterval(id);
+    // In idle time (layout already worked out, so offsetParent is cheap rather
+    // than forcing a re-layout mid-animation), and resting while the tab is hidden.
+    let cancelIdle = whenIdle(look);
+    const stop = setVisibleInterval(() => { cancelIdle(); cancelIdle = whenIdle(look); }, 600);
+    return () => { stop(); cancelIdle(); };
   }, [user?.id]);
 
   // Chai at tea time: 11:00–11:02 and 16:00–16:02 (India). Follows the same

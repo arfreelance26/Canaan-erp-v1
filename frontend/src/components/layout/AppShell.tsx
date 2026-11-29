@@ -2,7 +2,7 @@
 
 import { CelebrationPreviewBar } from "./CelebrationPreviewBar";
 import { JoshinePet } from "@/components/joshine/JoshinePet";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { TOUR_SIDEBAR_EVENT } from "@/lib/tours";
 import { usePathname, useRouter } from "next/navigation";
 import { Sidebar } from "./Sidebar";
@@ -33,6 +33,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarHovered, setSidebarHovered] = useState(false);
+  // Stable, so the memoised Topbar isn't re-rendered by the shell's own state.
+  const toggleMobileMenu = useCallback(() => setMobileMenuOpen((v) => !v), []);
   // Joshine's app tour points at the menu: it opens the sidebar (the drawer
   // on phones) and holds it open, then puts it back as it was.
   const [tourHold, setTourHold] = useState(false);
@@ -171,7 +173,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className={cn("hidden shrink-0 md:block", collapsed ? "md:w-16" : "md:w-64")} />
       <div className="flex min-w-0 flex-1 flex-col [contain:layout_style]">
         <CelebrationPreviewBar />
-        <Topbar onMenuOpen={() => setMobileMenuOpen((v) => !v)} attendanceLocked={attendanceLocked} />
+        <Topbar onMenuOpen={toggleMobileMenu} attendanceLocked={attendanceLocked} />
         {/* The bottom padding keeps room for Joshine (--joshine-space, set by
             JoshinePet), so the last rows and buttons scroll clear of it. */}
         <main className="flex-1 overflow-y-auto bg-background-full p-4 pb-[max(1rem,var(--joshine-space,0px))] md:p-6 md:pb-[max(1.5rem,var(--joshine-space,0px))]">

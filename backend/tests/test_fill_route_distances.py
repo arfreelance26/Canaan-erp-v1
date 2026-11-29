@@ -173,3 +173,55 @@ def test_a_sure_answer_that_doesnt_fit_the_trips_is_not_saved():
     assert f.misfit(350, 791) is None       # one way of a round trip
     assert f.misfit(21, 64) is None         # a local run with extra moves
     assert f.misfit(500, None) is None      # no trips to compare with
+
+
+def test_a_namesake_too_short_for_its_trips_is_not_saved():
+    """Found on a copy of the real data (2026-11-29): the map was sure of
+    SARAVANAMPATTI near Karur (241 km; trips ran 772 there and back) and of
+    KUNNATHUR near Trichy (250 km; trips ran 703). A there-and-back sheet is
+    twice the route plus yard / CFS moves, so neither can be its one way."""
+    import fill_route_distances as f
+    assert f.misfit(241, 772) and f.misfit(250, 703)
+    # Right ones, yard moves and all (Madurai, Sivakasi, Edappadi, Chennai -> Harur).
+    for km, sheet in ((138, 370), (95, 255), (364, 922), (279, 708), (56, 161), (528, 563)):
+        assert f.misfit(km, sheet) is None, (km, sheet)
+
+
+def test_only_our_own_pins_come_from_the_place_list(db):
+    """The India Post part of the place list put DINDIGUL at its district's
+    middle (253 km instead of ~205) and METTUR at a village near Tirunelveli
+    (Chennai -> Mettur 681 km instead of ~350): only places we pinned
+    ourselves are taken from it; anything else goes to the map."""
+    import fill_route_distances as f
+    import models
+    assert f.place_pin(db, "DINDIGUL", "TAMIL NADU") is None
+    assert f.place_pin(db, "METTUR", "TAMIL NADU") is None
+    p = models.Place(name="PYTEST PINNED YARD", state="TAMIL NADU", lat=8.8, lon=78.1)
+    db.add(p)
+    db.commit()
+    try:
+        assert f.place_pin(db, "PYTEST PINNED YARD", "TAMIL NADU") == (8.8, 78.1)
+    finally:
+        db.delete(p)
+        db.commit()
+
+
+def test_a_namesake_with_no_trips_to_check_is_not_saved(api, world, script, monkeypatch, tmp_path):
+    """No trips to check the map's pick against, and the name is a place in
+    several districts: listed for someone to pin, not saved. A district town
+    (the name of the district itself) is saved."""
+    import models
+    _fake(monkeypatch, km=300)
+    names = {}
+    for e in __import__("places")._load("TAMIL NADU"):
+        if e["kind"] == "office" and e["name"].isalpha():
+            names.setdefault(e["name"], set()).add(e["district"])
+    village = next(n for n, d in names.items() if len(d) > 2 and script.namesakes(n, "TAMIL NADU") > 1)
+    db = _session()
+    r = _route(db, destination_name=None, destination_address=village)
+    r.destination_state = "TAMIL NADU"
+    db.commit()
+    out = _only(db, script, r, tmp_path, apply=True)
+    assert out["rows"][0]["result"] == "rough" and "pin it on the map" in out["rows"][0]["note"]
+    assert script.namesakes("TIRUPPUR", "TAMIL NADU") == 0      # a district: the town is meant
+    db.close()

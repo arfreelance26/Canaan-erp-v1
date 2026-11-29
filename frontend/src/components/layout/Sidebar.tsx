@@ -1,5 +1,6 @@
 "use client";
 
+import { setVisibleInterval } from "@/lib/visible-interval";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -18,6 +19,7 @@ import { useSeason } from "@/context/SeasonContext";
 import { useFounding } from "@/context/FoundingContext";
 import dynamic from "next/dynamic";
 import { hasRole } from "@/lib/roles";
+import { warmRoutes } from "@/lib/dev-warmup";
 
 // Celebration decor only draws on festive days, so it loads on demand.
 const LogoShine = dynamic(() => import("./FoundingDecor").then((m) => m.LogoShine));
@@ -149,8 +151,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
   }, [pathname, refreshChatUnread]);
 
   useEffect(() => {
-    const id = setInterval(refreshChatUnread, 20000);
-    return () => clearInterval(id);
+    return setVisibleInterval(refreshChatUnread, 20000);
   }, [refreshChatUnread]);
 
   useWebSocketEvent("chat_message", refreshChatUnread);
@@ -187,8 +188,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
   }, [pathname, refreshPendingPaymentRequests]);
 
   useEffect(() => {
-    const id = setInterval(refreshPendingPaymentRequests, 20000);
-    return () => clearInterval(id);
+    return setVisibleInterval(refreshPendingPaymentRequests, 20000);
   }, [refreshPendingPaymentRequests]);
 
   // A payment note becomes/leaves this bucket only via chat events (peer
@@ -209,6 +209,14 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
   };
 
   const sections = visibleSections(user?.softwareDesignation, locked);
+
+  // Dev only (removed from the production build): compile this role's pages in
+  // the background so the first click on each opens at once. See dev-warmup.ts.
+  const navHrefs = sections.flatMap((section) => section.items.map((item) => item.href)).join("|");
+  useEffect(() => {
+    if (process.env.NODE_ENV !== "development" || !navHrefs) return;
+    return warmRoutes(navHrefs.split("|"));
+  }, [navHrefs]);
 
   // Celebrations (managed in /admin/celebrations). On the Dashboard a birthday
   // outranks Founding Day, which outranks the Christmas decorations.

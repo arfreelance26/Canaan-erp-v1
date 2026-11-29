@@ -17,9 +17,14 @@ journey where a trip has no Approx KM (nor route km).
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 import models
+
+_LINKS = "journey_links"     # db.info key: {trip id: the live trip linked after it}, inside links_known()
 
 
 def _f(v) -> float:
@@ -35,7 +40,43 @@ def _live(db: Session):
 
 def after(db: Session, trip: models.Trip) -> models.Trip | None:
     """The trip linked right after this one (its Return Trip, or the next Outstation trip)."""
+    known = db.info.get(_LINKS)
+    if known is not None:
+        return known.get(trip.id)
     return _live(db).filter(models.Trip.return_of_trip_id == trip.id).first()
+
+
+@contextmanager
+def links_known(db: Session):
+    """For a read-only pass over many trips (Journey Profitability): every link
+    read once, so after() / members() / planned() don't ask the database trip
+    by trip (580 queries on a year). The same answers: the lowest id first, as
+    the return_of_trip_id index hands them to .first()."""
+    if db.info.get(_LINKS) is not None:      # already inside one
+        yield
+        return
+    known: dict[int, models.Trip] = {}
+    for t in _live(db).filter(models.Trip.return_of_trip_id.isnot(None)).order_by(models.Trip.id).all():
+        known.setdefault(t.return_of_trip_id, t)
+    db.info[_LINKS] = known
+    try:
+        yield
+    finally:
+        db.info.pop(_LINKS, None)
+
+
+def preload_sheets(db: Session, trips) -> None:
+    """Load the trip sheet of every one of these trips in one query, so reading
+    trip.sheet doesn't ask the database trip by trip. Only trips whose sheet
+    isn't loaded yet; a trip with no sheet gets None (what reading it gives)."""
+    todo = {t.id: t for t in trips if t is not None and "sheet" not in t.__dict__}
+    if not todo:
+        return
+    found: dict[int, models.TripSheet] = {}
+    for s in db.query(models.TripSheet).filter(models.TripSheet.trip_id.in_(list(todo))).order_by(models.TripSheet.id):
+        found.setdefault(s.trip_id, s)
+    for tid, t in todo.items():
+        set_committed_value(t, "sheet", found.get(tid))
 
 
 def root(db: Session, trip: models.Trip) -> models.Trip | None:

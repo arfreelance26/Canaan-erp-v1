@@ -2,7 +2,8 @@
  * CSS motion recipes (BoardUI motion language). JS-driven motion lives in
  * src/lib/motion (anime.js); these cover mount animations for overlays.
  *
- *   animate-modal-in     panel condenses in: 300ms, scale .96 + 4px blur
+ *   animate-modal-in     panel condenses in: 300ms, scale .96 (no blur: blurring a
+ *                        whole form every frame made big dialogs stutter as they opened)
  *   animate-scrim-in     backdrop fades in: 300ms ease-out
  *   animate-pop-in       menus / popovers: 150ms, scale .96 + 2px blur
  *
@@ -10,8 +11,8 @@
  * panel never becomes the containing block for position:fixed children.
  * --------------------------------------------------------------------------- */
 @keyframes modal-in {
-  from { opacity: 0; transform: scale(0.96); filter: blur(4px); }
-  to   { opacity: 1; transform: scale(1);    filter: blur(0); }
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: scale(1); }
 }
 @keyframes scrim-in {
   from { opacity: 0; }

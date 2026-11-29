@@ -1,5 +1,6 @@
 "use client";
 
+import { sameOr } from "@/lib/same";
 import { Fragment, useState, useMemo, useEffect, useRef, type ReactNode } from "react";
 import { COST_INPUT_RESOURCES } from "@/lib/api-cache";
 import { PendingCostNotice } from "@/components/maintenance/PendingCostNotice";
@@ -835,7 +836,7 @@ function TripProfitabilityTab({
   return (
     <div className="flex flex-col gap-5">
       {/* Summary cards */}
-      <div data-tour="pl-trip-cards" className="grid grid-cols-2 gap-4 sm:grid-cols-4 xl:grid-cols-7">
+      <div data-tour="pl-trip-cards" className="grid grid-cols-2 gap-4 sm:grid-cols-4 xl:grid-cols-8">
         <StatCard label="Total Trips"      value={String(totals.trips)} icon={<BarChart3 className="h-4 w-4" />} color="blue" />
         <StatCard label="Profitable Trips" value={`${totals.profitable} / ${judged}`}
           sub={judged ? `${totals.profitablePct}% · after all costs${totals.unjudged ? ` · ${totals.unjudged} can't be judged (${reasons})` : ""}` : `No cost-per-km set (${mode})`}
@@ -859,14 +860,23 @@ function TripProfitabilityTab({
           icon={totals.gross >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />}
           color={!totals.grossTrips ? "slate" : (totals.gross >= 0 ? "emerald" : "red")} />
         {(() => {
-          const fin = totals.empty.km > 0 ? totals.finalAfterEmpty : totals.final;
+          // Two cards: the trips' own Final Profit, and the same after the
+          // period's empty running (its own cost line, not any one trip's).
+          const trips = totals.final;
+          const withEmpty = totals.empty.km > 0 ? totals.finalAfterEmpty : totals.final;
+          const icon = (v: number | null | undefined) => ((v ?? 0) >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />);
+          const color = (v: number | null | undefined) => (v == null ? "slate" : v >= 0 ? "emerald" : "red");
           return (
-            <StatCard label="Final Profit" value={fin != null ? fmt(fin) : "—"} exact={fin}
-              sub={fin == null ? `No cost-per-km set (${mode})`
-                : totals.empty.km > 0 ? `Trips ${fmt(totals.final ?? 0)} − empty running ${fmt(totals.empty.cost)}`
-                : `After truck expenses · ${totals.finalTrips} of ${totals.counted} trips`}
-              icon={(fin ?? 0) >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />}
-              color={fin == null ? "slate" : (fin >= 0 ? "emerald" : "red")} />
+            <>
+              <StatCard label="Final Profit Excluding Empty Runs" value={trips != null ? fmt(trips) : "—"} exact={trips}
+                sub={trips == null ? `No cost-per-km set (${mode})` : `After truck expenses · ${totals.finalTrips} of ${totals.counted} trips`}
+                icon={icon(trips)} color={color(trips)} />
+              <StatCard label="Final Profit Including Empty Runs" value={withEmpty != null ? fmt(withEmpty) : "—"} exact={withEmpty}
+                sub={withEmpty == null ? `No cost-per-km set (${mode})`
+                  : totals.empty.km > 0 ? `Less empty running ${fmt(totals.empty.cost)} (${Math.round(totals.empty.km).toLocaleString("en-IN")} km)`
+                  : "No empty running this period"}
+                icon={icon(withEmpty)} color={color(withEmpty)} />
+            </>
           );
         })()}
       </div>
@@ -1951,7 +1961,8 @@ export default function PLSummaryPage() {
     setError(null);
     try {
       const result = await plSummaryApi.getComputed(s, e, mode, debouncedSearch);
-      if (req === latestRequest.current) setComputed(result);   // ignore a slower, older answer
+      // sameOr: the same figures keep the same object (tables don't redo their work).
+      if (req === latestRequest.current) setComputed((p) => sameOr(p, result));   // ignore a slower, older answer
     } catch (err) {
       if (req === latestRequest.current) setError(err instanceof Error ? err.message : "Failed to load data");
     } finally {

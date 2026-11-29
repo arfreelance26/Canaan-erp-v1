@@ -13,7 +13,10 @@ from world import complete_and_close, create_trip, fresh_trip, tag  # noqa: E402
 def test_what_counts_as_a_typo():
     assert F.why_wrong(47400, 47400, 800) == "over 3,000 km"
     assert F.why_wrong(2500, 2500, 0) == "same as the hire amount"
-    assert F.why_wrong(1300, 20000, 400) == "over 3 x its sheet's 400 km"
+    assert F.why_wrong(1300, 20000, 400) == "over 2 x its sheet's 400 km"
+    assert F.why_wrong(2000, 26000, 786) == "over 2 x its sheet's 786 km"   # TRP-2084: 2,000 km on a 786 km sheet
+    assert F.why_wrong(75, 3000, 60) is None             # a rough estimate on a short sheet, not a typo
+    assert F.why_wrong(500, 20000, 300) is None          # 1-2 x: either may be wrong; Profitability flags the sheet "short"
     assert F.why_wrong(400, 20000, 800) is None          # an Outstation sheet holds there and back
     assert F.why_wrong(900, 900, 0) is None              # small: may really be both
 

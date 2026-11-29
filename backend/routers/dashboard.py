@@ -123,10 +123,13 @@ def get_overview(db: Session = Depends(get_db)):
 @router.get("/trips-overview")
 def get_trips_overview(db: Session = Depends(get_db)):
     """Lightweight trip summary used by the Trip Status card on every role dashboard."""
+    # Just the columns the card shows (whole trip rows were most of the time).
+    T = models.Trip
+    cols = (T.trip_id, T.status, T.origin, T.destination, T.scheduled_date, T.vehicle_id, T.driver_id)
     trips = (
-        db.query(models.Trip)
-        .filter(models.Trip.status.in_(ACTIVE_TRIP_STATUSES | {"Completed"}))
-        .order_by(models.Trip.scheduled_date.desc())
+        db.query(*cols)
+        .filter(T.status.in_(ACTIVE_TRIP_STATUSES | {"Completed"}))
+        .order_by(T.scheduled_date.desc(), T.id)     # same-day trips by id: a fixed order (it was MySQL's pick)
         .all()
     )
 
@@ -152,7 +155,7 @@ def get_trips_overview(db: Session = Depends(get_db)):
 
     current = [_row(t) for t in trips if t.status in ACTIVE_TRIP_STATUSES]
     completed_all = [_row(t) for t in trips if t.status == "Completed"]
-    pending_invoice = [_row(t) for t in pending_invoice_query(db).order_by(models.Trip.scheduled_date.desc())]
+    pending_invoice = [_row(t) for t in pending_invoice_query(db).with_entities(*cols).order_by(T.scheduled_date.desc(), T.id)]
 
     return {
         "current_trips": current,

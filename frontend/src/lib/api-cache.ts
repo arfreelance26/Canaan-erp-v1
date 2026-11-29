@@ -31,6 +31,20 @@ export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_LS_ENTRIES = 120;
 
 const mem = new Map<string, Entry>();
+// The JSON of what mem holds (so a refresh is compared without re-serialising
+// the old value) and when each key was last written to localStorage.
+const jsonOf = new Map<string, string>();
+const savedAt = new Map<string, number>();
+// Unchanged data is re-saved to localStorage at most this often (only its time
+// moves on): writing a multi-MB list there blocks the screen on every refresh.
+const RESAVE_MS = 5 * 60 * 1000;
+// Unchanged data keeps handing out the same object for up to this long, then
+// a fresh copy once. Pages that show time-based labels from it ("Overdue",
+// "Expiring soon", "today / yesterday") re-rendered on every refresh before
+// (each one built new objects); this keeps them current to within a minute
+// while sparing the re-render on every few-second refresh.
+export const STABLE_MS = 60 * 1000;
+const handedOutAt = new Map<string, number>();
 const inflight = new Map<string, Promise<unknown>>();
 const revalListeners = new Set<() => void>();
 // Per-resource write counter ("/trips" -> n), bumped on every invalidation. A
@@ -55,25 +69,78 @@ function lsKey(key: string) {
 function readLS(key: string): Entry | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(lsKey(key));
+    const raw = pendingLS.get(key) ?? window.localStorage.getItem(lsKey(key));
     return raw ? (JSON.parse(raw) as Entry) : null;
   } catch {
     return null;
   }
 }
 
-function writeLS(key: string, entry: Entry) {
+// Writes waiting for the browser to be idle (key → text). localStorage writes
+// block the screen (the trip list alone is ~2.6 MB), so they're made between
+// frames, never in the middle of a click, a scroll or typing. A newer write to
+// the same key replaces the waiting one, and an invalidation drops it.
+const pendingLS = new Map<string, string>();
+// Texts this long didn't fit even after making room: don't evict everything
+// else again for a write that can't succeed (key → failed length).
+const tooBig = new Map<string, number>();
+let flushScheduled = false;
+
+function writeLS(key: string, entry: Entry, json?: string) {
   if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(lsKey(key), JSON.stringify(entry));
-  } catch {
-    // Quota hit — evict the oldest half of our cache entries and retry once.
-    evictOldest();
+  // Same text JSON.stringify(entry) gives, without serialising the data twice.
+  const text = json !== undefined ? `{"data":${json},"ts":${entry.ts}}` : JSON.stringify(entry);
+  savedAt.set(key, entry.ts);
+  pendingLS.set(key, text);
+  scheduleFlush();
+}
+
+function scheduleFlush() {
+  if (flushScheduled) return;
+  flushScheduled = true;
+  const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number };
+  if (w.requestIdleCallback) w.requestIdleCallback(flushLS, { timeout: 2000 });
+  else window.setTimeout(flushLS, 200);
+}
+
+/** Make the waiting writes now (also when the page is being hidden or closed). */
+export function flushLS() {
+  flushScheduled = false;
+  if (typeof window === "undefined") return;
+  for (const [key, text] of Array.from(pendingLS)) {
+    pendingLS.delete(key);
+    if (text.length >= (tooBig.get(key) ?? Infinity)) continue;
     try {
-      window.localStorage.setItem(lsKey(key), JSON.stringify(entry));
+      window.localStorage.setItem(lsKey(key), text);
     } catch {
-      /* give up silently; in-memory cache still works */
+      // Quota hit — evict the oldest half of our cache entries and retry once.
+      evictOldest();
+      try {
+        window.localStorage.setItem(lsKey(key), text);
+        tooBig.delete(key);
+      } catch {
+        /* give up silently; in-memory cache still works. */
+        tooBig.set(key, text.length);
+      }
     }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushLS);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushLS(); });
+}
+
+/** An entry's time, read off the end of its text ({"data":…,"ts":N}) rather
+ *  than parsing megabytes of data just to sort by age. */
+function storedTs(raw: string | null): number {
+  if (!raw) return 0;
+  const m = /"ts":(\d+)\}\s*$/.exec(raw.slice(-40));
+  if (m) return Number(m[1]);
+  try {
+    return (JSON.parse(raw) as Entry).ts ?? 0;
+  } catch {
+    return 0;
   }
 }
 
@@ -83,12 +150,7 @@ function evictOldest() {
   for (let i = 0; i < window.localStorage.length; i++) {
     const k = window.localStorage.key(i);
     if (!k || !k.startsWith(LS_PREFIX)) continue;
-    try {
-      const e = JSON.parse(window.localStorage.getItem(k) || "{}") as Entry;
-      entries.push({ k, ts: e.ts ?? 0 });
-    } catch {
-      entries.push({ k, ts: 0 });
-    }
+    entries.push({ k, ts: storedTs(window.localStorage.getItem(k)) });
   }
   entries.sort((a, b) => a.ts - b.ts);
   const removeCount = Math.max(entries.length - Math.floor(MAX_LS_ENTRIES / 2), Math.ceil(entries.length / 2));
@@ -102,6 +164,7 @@ export function cacheGet(key: string): Entry | null {
     const persisted = readLS(key);
     if (persisted) {
       mem.set(key, persisted);
+      savedAt.set(key, persisted.ts);
       entry = persisted;
     }
   }
@@ -110,14 +173,75 @@ export function cacheGet(key: string): Entry | null {
   return entry;
 }
 
+/** Store a fresh response. Returns whether it changed, and the value to hand
+ *  out: when nothing changed that is the value already cached, the very same
+ *  object, so pages see the same data, their memos hold and React skips the
+ *  re-render (a new copy of the same 1,700 trips re-rendered whole tables). */
+export function cacheStore(key: string, data: unknown, text?: string): { changed: boolean; data: unknown } {
+  const prev = mem.get(key);
+  // The server's own response text when given: comparing it costs next to
+  // nothing, where serialising 1,700 trips again took a noticeable moment.
+  const json = text ?? JSON.stringify(data) ?? "null";
+  const prevJson = prev ? (jsonOf.get(key) ?? JSON.stringify(prev.data)) : undefined;
+  const changed = prevJson !== json;
+  const now = Date.now();
+  const keep = !changed && !!prev && now - (handedOutAt.get(key) ?? 0) < STABLE_MS;
+  if (!keep) handedOutAt.set(key, now);
+  const entry: Entry = { data: keep ? prev!.data : data, ts: now };
+  mem.set(key, entry);
+  jsonOf.set(key, json);
+  if (changed || now - (savedAt.get(key) ?? 0) >= RESAVE_MS) writeLS(key, entry, json);
+  return { changed, data: entry.data };
+}
+
+/**
+ * A refresh whose response text is exactly what is cached: hand back the
+ * cached value (and mark it fresh) without parsing the text at all. Parsing
+ * an unchanged 2.6 MB trip list took 25-40 ms of the main thread on every
+ * refresh; comparing the text is a fraction of that. Undefined when the text
+ * differs, or when the cached value has been handed out for STABLE_MS (then
+ * the caller parses as before, so a fresh copy still goes out once a minute).
+ */
+export function cacheReuse(key: string, text: string): { data: unknown } | undefined {
+  const prev = mem.get(key);
+  if (!prev || jsonOf.get(key) !== text) return undefined;
+  const now = Date.now();
+  if (now - (handedOutAt.get(key) ?? 0) >= STABLE_MS) return undefined;
+  const entry: Entry = { data: prev.data, ts: now };
+  mem.set(key, entry);
+  if (now - (savedAt.get(key) ?? 0) >= RESAVE_MS) writeLS(key, entry, text);
+  return { data: prev.data };
+}
+
 /** Store a value; returns true if the value actually changed vs. what was cached. */
 export function cacheSet(key: string, data: unknown): boolean {
-  const prev = mem.get(key);
-  const changed = !prev || JSON.stringify(prev.data) !== JSON.stringify(data);
-  const entry: Entry = { data, ts: Date.now() };
-  mem.set(key, entry);
-  writeLS(key, entry);
-  return changed;
+  return cacheStore(key, data).changed;
+}
+
+// One converted copy per cached response and converter: the same raw list
+// gives back the same converted list, so a refresh that changed nothing
+// doesn't rebuild every row (and re-render every table) for nothing.
+const converted = new WeakMap<object, Map<unknown, unknown>>();
+
+/** `list.map(fn)`, remembered for this exact list and fn. */
+export function mapList<I, O>(list: I[], fn: (item: I, index: number, all: I[]) => O): O[] {
+  if (!Array.isArray(list)) return (list as unknown as I[]).map(fn);  // same error as before on a bad response
+  return convertOnce(list, fn, () => list.map(fn));
+}
+
+/** `fn(value)`, remembered for this exact value and fn. */
+export function convert<I, O>(value: I, fn: (value: I) => O): O {
+  if (value === null || typeof value !== "object") return fn(value);
+  return convertOnce(value as object, fn, () => fn(value));
+}
+
+function convertOnce<O>(value: object, fn: unknown, make: () => O): O {
+  let byFn = converted.get(value);
+  if (!byFn) converted.set(value, (byFn = new Map()));
+  if (byFn.has(fn)) return byFn.get(fn) as O;
+  const out = make();
+  byFn.set(fn, out);
+  return out;
 }
 
 /** Deduplicate concurrent identical GETs into one in-flight promise. */
@@ -176,7 +300,8 @@ const COST_DERIVED_PREFIXES = [
 
 function dropWhere(seg: string, drop: (k: string) => boolean) {
   generations.set(seg, (generations.get(seg) ?? 0) + 1);
-  for (const k of Array.from(mem.keys())) if (drop(k)) mem.delete(k);
+  for (const k of Array.from(mem.keys())) if (drop(k)) { mem.delete(k); jsonOf.delete(k); savedAt.delete(k); handedOutAt.delete(k); }
+  for (const k of Array.from(pendingLS.keys())) if (drop(k)) pendingLS.delete(k);
   // Forget in-flight GETs too: they started before this write, so a read made
   // after it must not join them and get pre-write data back.
   for (const k of Array.from(inflight.keys())) if (drop(k)) inflight.delete(k);
@@ -193,6 +318,10 @@ function dropWhere(seg: string, drop: (k: string) => boolean) {
 /** Wipe the entire cache (call on logout / user switch). */
 export function cacheClear() {
   mem.clear();
+  jsonOf.clear();
+  savedAt.clear();
+  pendingLS.clear();
+  handedOutAt.clear();
   inflight.clear();
   if (typeof window === "undefined") return;
   for (let i = window.localStorage.length - 1; i >= 0; i--) {

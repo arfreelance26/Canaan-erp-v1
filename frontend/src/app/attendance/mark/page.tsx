@@ -81,9 +81,9 @@ const prefersReducedMotion = () =>
 
 /** Counts from the number on screen to `target` (ease-out, ~0.6 s) — on load
  * from 0, on a month change from the old month's figure. */
-function useCountUp(target: number, ms = 600): number {
-  const [shown, setShown] = useState(target);
-  const from = useRef(target);
+function useCountUp(target: number, ms = 600, initial = target): number {
+  const [shown, setShown] = useState(initial);
+  const from = useRef(initial);
   useEffect(() => {
     if (from.current === target) return;
     const start = from.current;
@@ -101,6 +101,14 @@ function useCountUp(target: number, ms = 600): number {
     return () => cancelAnimationFrame(raf);
   }, [target, ms]);
   return shown;
+}
+
+/** One counting figure. The count runs in this small component, so only the
+ *  number re-draws on each animation frame, not the whole page around it.
+ *  `from` is what the page showed when it first opened, so it counts up from
+ *  exactly where it did when these counters lived in the page itself. */
+function CountUp({ value, from }: { value: number; from: number }) {
+  return <>{useCountUp(value, 600, from)}</>;
 }
 
 export default function MarkAttendancePage() {
@@ -358,12 +366,11 @@ export default function MarkAttendancePage() {
   const standingDot = pct >= 75 ? "bg-success-solid" : pct >= 50 ? "bg-warning-solid" : "bg-danger-solid";
 
   // The figures count up to their value (hooks — so before the early returns).
-  const pctShown = useCountUp(pct);
-  const presentShown = useCountUp(summary?.present ?? 0);
-  const absentShown = useCountUp(summary?.absent ?? 0);
-  const onLeaveShown = useCountUp(summary?.onLeave ?? 0);
-  const holidaysShown = useCountUp(summary?.holidays ?? 0);
-  const notMarkedShown = useCountUp(summary?.notMarked ?? 0);
+  // The figures as they were when the page opened: the counters start there.
+  const [countFrom] = useState(() => ({
+    pct, present: summary?.present ?? 0, absent: summary?.absent ?? 0, onLeave: summary?.onLeave ?? 0,
+    holidays: summary?.holidays ?? 0, notMarked: summary?.notMarked ?? 0,
+  }));
 
   if (!ready) return null;
 
@@ -447,14 +454,14 @@ export default function MarkAttendancePage() {
                   />
                 </svg>
                 <div className="absolute flex flex-col items-center">
-                  <span className="text-title-1-semibold leading-none tabular-nums text-text-primary">{pctShown}%</span>
+                  <span className="text-title-1-semibold leading-none tabular-nums text-text-primary"><CountUp value={pct} from={countFrom.pct} />%</span>
                   <span className="mt-1 text-[10px] text-text-tertiary">attendance</span>
                 </div>
               </div>
 
               <div className="flex min-w-[260px] flex-1 flex-col gap-3">
                 <p className="text-sm text-text-secondary">
-                  <span className="font-medium tabular-nums text-text-primary">{presentShown}</span> present out of{" "}
+                  <span className="font-medium tabular-nums text-text-primary"><CountUp value={summary?.present ?? 0} from={countFrom.present} /></span> present out of{" "}
                   <span className="font-medium tabular-nums text-text-primary">{summary?.workingDays ?? 26}</span> working days
                 </p>
 
@@ -467,18 +474,18 @@ export default function MarkAttendancePage() {
 
                 <div className="grid grid-cols-2 gap-2 pt-1 sm:grid-cols-5">
                   {[
-                    { label: "Present", count: presentShown, dot: "bg-success-solid" },
-                    { label: "Absent", count: absentShown, dot: "bg-danger-solid" },
-                    { label: "On leave", count: onLeaveShown, dot: "bg-warning-solid" },
-                    { label: "Holiday", count: holidaysShown, dot: "bg-accent-solid" },
-                    { label: "Unmarked", count: notMarkedShown, dot: "bg-fill-4" },
-                  ].map(({ label, count, dot }) => (
+                    { label: "Present", count: summary?.present ?? 0, from: countFrom.present, dot: "bg-success-solid" },
+                    { label: "Absent", count: summary?.absent ?? 0, from: countFrom.absent, dot: "bg-danger-solid" },
+                    { label: "On leave", count: summary?.onLeave ?? 0, from: countFrom.onLeave, dot: "bg-warning-solid" },
+                    { label: "Holiday", count: summary?.holidays ?? 0, from: countFrom.holidays, dot: "bg-accent-solid" },
+                    { label: "Unmarked", count: summary?.notMarked ?? 0, from: countFrom.notMarked, dot: "bg-fill-4" },
+                  ].map(({ label, count, from, dot }) => (
                     <div key={label} className="rounded-xl border border-separator-border bg-fill-1 px-3 py-2">
                       <p className="flex items-center gap-1.5 text-[11px] text-text-secondary">
                         <i className={`h-1.5 w-1.5 rounded-full ${dot}`} />
                         {label}
                       </p>
-                      <p className="mt-0.5 text-title-3-semibold tabular-nums text-text-primary">{count}</p>
+                      <p className="mt-0.5 text-title-3-semibold tabular-nums text-text-primary"><CountUp value={count} from={from} /></p>
                     </div>
                   ))}
                 </div>

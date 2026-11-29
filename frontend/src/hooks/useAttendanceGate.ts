@@ -1,5 +1,6 @@
 "use client";
 
+import { setVisibleInterval } from "@/lib/visible-interval";
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
@@ -68,9 +69,9 @@ export function useAttendanceGate() {
   // regains focus.
   useEffect(() => {
     if (marked !== false) return;
-    const id = window.setInterval(refreshMarked, 10_000);
+    const stop = setVisibleInterval(refreshMarked, 10_000);
     window.addEventListener("focus", refreshMarked);
-    return () => { window.clearInterval(id); window.removeEventListener("focus", refreshMarked); };
+    return () => { stop(); window.removeEventListener("focus", refreshMarked); };
   }, [marked, refreshMarked]);
 
   const isAdmin = user?.softwareDesignation === "Admin";

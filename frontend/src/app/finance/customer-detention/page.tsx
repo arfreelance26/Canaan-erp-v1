@@ -1,5 +1,6 @@
 "use client";
 
+import { sameOr } from "@/lib/same";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { RiCheckboxCircleLine as CheckCircle2, RiLoader4Line as Loader2, RiAttachment2 as Paperclip, RiTimerLine as Timer, RiArrowGoBackLine as Undo2, RiUploadLine as Upload, RiCloseLine as X } from "@remixicon/react";
@@ -70,7 +71,8 @@ export default function CustomerDetentionPage() {
   useEffect(() => {
     if (!isAllowed) return;
     detentionApi.list()
-      .then((d) => { setRows(d.rows); setTotals(d.totals); })
+      // sameOr: an unchanged refresh keeps the same rows (no re-render).
+      .then((d) => { setRows((p) => sameOr(p, d.rows)); setTotals((p) => sameOr(p, d.totals)); })
       .catch(() => { if (refreshKey === 0) showError("Could not load customer detention."); })
       .finally(() => setLoading(false));
   }, [refreshKey, isAllowed]);

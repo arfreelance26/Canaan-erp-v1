@@ -42,7 +42,10 @@ export function useEnter<T extends HTMLElement>(ref: RefObject<T | null>, key?: 
     const anim = animate(targets, {
       opacity: [0, 1],
       translateY: [4, 0],
-      filter: ["blur(2px)", "blur(0px)"],
+      // The blur only on small marked pieces: blurring the whole page (the
+      // shell runs this on every page change) re-paints all of it each frame,
+      // the biggest single cost of opening a page. Fade + rise are unchanged.
+      ...(marked.length ? { filter: ["blur(2px)", "blur(0px)"] } : {}),
       duration: MOTION.duration.enter,
       delay: stagger(MOTION.stagger),
       ease: MOTION.easeOut,

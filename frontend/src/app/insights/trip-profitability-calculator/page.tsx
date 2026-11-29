@@ -3,7 +3,7 @@
 import { PillSearch } from "@/components/ui/PillSearch";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
 import { Segmented } from "@/components/ui/Segmented";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { RiMoneyRupeeCircleLine as IndianRupee, RiTruckLine as TruckIcon, RiCloseLine as X, RiArrowDownSLine as ChevronDown, RiGasStationLine as Fuel, RiEditLine as PencilLine, RiBookOpenLine as BookOpen, RiQuestionLine as HelpCircle, RiCheckboxCircleLine as CheckCircle2, RiCalculatorLine as Calculator } from "@remixicon/react";
 import { trucksApi, branchesApi, financeApi, fuelLogsApi, tyreApi, tyreRangeConfigApi, maintenanceApi, adblueApi, type AdBlueStats } from "@/lib/api";
 import { isEmiCompleted } from "@/lib/emi-schedule";
@@ -532,7 +532,7 @@ function HowCalculatedModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function TruckProfitCard({
+function TruckProfitCardImpl({
   truck,
   tollPrices,
   hireAmount,
@@ -936,6 +936,10 @@ function TruckProfitCard({
 // ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
+
+// memo: every card's inputs are plain values; a keystroke elsewhere (truck
+// search, a dialog) no longer re-renders every truck card.
+const TruckProfitCard = memo(TruckProfitCardImpl);
 
 export default function TripProfitabilityCalculatorPage() {
   const [trucks, setTrucks]               = useState<Truck[]>([]);

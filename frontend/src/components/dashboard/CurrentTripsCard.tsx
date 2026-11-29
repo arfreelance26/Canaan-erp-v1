@@ -1,5 +1,6 @@
 "use client";
 
+import { sameList } from "@/lib/same";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RiArrowRightLine as ArrowRight, RiNavigationLine as Navigation, RiSearchLine as Search, RiTruckLine as Truck, RiCloseLine as X } from "@remixicon/react";
 import { notificationsApi, tripsApi, customersApi } from "@/lib/api";
@@ -125,10 +126,12 @@ export function CurrentTripsCard() {
   useEffect(() => {
     tripsApi.list()
       .then((all) => {
-        setTrips(all.filter((t) => {
+        const onCard = all.filter((t) => {
           if (t.isInvoiced || t.invoiceWaived) return false; // done — drop off the card
           return ACTIVE_TRIP_STATUSES.has(t.status ?? "") || t.status === "Completed";
-        }));
+        });
+        // sameList: an unchanged refresh keeps the same array (no re-render).
+        setTrips((p) => sameList(p, onCard));
         let latest: Trip | null = null;
         for (const t of all) {
           const d = bookedOn(t);

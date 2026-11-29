@@ -191,9 +191,16 @@ def get_pl_summary(
     import trip_km
     # Each gap belongs to the trip AFTER it - the empty run to that trip's pickup,
     # dated on its day (decided 2026-11-26) - with the two places it ran between.
-    sheet_gap_of = {g["to_id"]: g for g in trip_km.gaps_by_trip(db, [v for v in sheets_by_vehicle if v]).values()}
+    # Only gaps ending at one of the period's sheets are read (below, per counted
+    # sheet): the trucks' gaps from every other period aren't given places.
+    sheet_gap_of = {g["to_id"]: g for g in trip_km.gaps_by_trip(db, [v for v in sheets_by_vehicle if v]).values()
+                    if g["to_id"] in trips_meta}
     _place_ids = {i for g in sheet_gap_of.values() for i in (g["from_id"], g["to_id"])} - set(trips_meta)
     _places = {t.id: t for t in db.query(models.Trip).filter(models.Trip.id.in_(list(_place_ids) or [0])).all()}
+    import journey
+    # Their sheets in one query (read below for each gap's places; one by one was ~760 queries a year).
+    journey.preload_sheets(db, [t for i in {i for g in sheet_gap_of.values() for i in (g["from_id"], g["to_id"])}
+                                for t in (trips_meta.get(i) or _places.get(i),)])
     for g in sheet_gap_of.values():
         a = trips_meta.get(g["from_id"]) or _places.get(g["from_id"])
         b = trips_meta.get(g["to_id"]) or _places.get(g["to_id"])

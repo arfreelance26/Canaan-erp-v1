@@ -1,6 +1,8 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { setVisibleInterval } from "@/lib/visible-interval";
+import { sameOr } from "@/lib/same";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { seasonApi, type FestiveSeason } from "@/lib/api";
 import { PREVIEW_EVENT } from "@/lib/celebration-preview";
@@ -59,7 +61,7 @@ export function SeasonProvider({ children }: { children: ReactNode }) {
     if (!uid) return Promise.resolve();
     return seasonApi.get()
       .then((r) => {
-        setInfo(r);
+        setInfo((p) => sameOr(p, r));
         setHidden(readFlag(dayKey(uid, r.date)) || readFlag(seasonKey(uid, r.seasonKey)));
       })
       .catch(() => {});
@@ -69,10 +71,10 @@ export function SeasonProvider({ children }: { children: ReactNode }) {
     setHidden(false);
     if (!uid) { setInfo(null); return; }
     load();
-    const id = window.setInterval(load, REFRESH_MS);
+    const stop = setVisibleInterval(load, REFRESH_MS);
     window.addEventListener("focus", load);
     window.addEventListener(PREVIEW_EVENT, load);
-    return () => { window.clearInterval(id); window.removeEventListener("focus", load); window.removeEventListener(PREVIEW_EVENT, load); };
+    return () => { stop(); window.removeEventListener("focus", load); window.removeEventListener(PREVIEW_EVENT, load); };
   }, [uid, load]);
 
   const hideForToday = useCallback(() => {
@@ -90,8 +92,8 @@ export function SeasonProvider({ children }: { children: ReactNode }) {
   const on = !!info?.active && !hidden;
   const md = (info?.date ?? "").slice(5);
   const day = !on ? null : md === "12-25" ? "christmas" : md === "12-31" ? "nye" : ["01-01", "01-02", "01-03", "01-04"].includes(md) ? "newyearday" : null;
-  return (
-    <SeasonContext.Provider value={{
+  // One object while nothing in it changes (each refetch re-rendered every reader).
+  const value = useMemo((): SeasonCtx => ({
       festive: on,
       decorated: on && onDashboard,
       greeting: on ? info?.greeting ?? null : null,
@@ -100,7 +102,9 @@ export function SeasonProvider({ children }: { children: ReactNode }) {
       messages: info?.messages ?? { christmas: "", newyear: "", signature: "" },
       day, refresh: load,
       hideForToday, hideForSeason,
-    }}>
+    }), [on, onDashboard, info, day, load, hideForToday, hideForSeason]);
+  return (
+    <SeasonContext.Provider value={value}>
       {children}
     </SeasonContext.Provider>
   );

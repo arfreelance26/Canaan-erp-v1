@@ -168,20 +168,24 @@ export default function UniversalSearchPalette({
     [allowedHrefs],
   );
 
-  // Load the record lists the first time the window opens. A list that fails
-  // just doesn't appear; pages still search.
+  // Load the record lists the first time the window opens — just after its
+  // opening, so six downloads and their processing don't land mid-animation.
+  // A list that fails just doesn't appear; pages still search.
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     if (!open || loaded || kinds.length === 0) return;
-    setLoaded(true);
     setLoading(true);
-    Promise.allSettled(kinds.map((k) => k.load().then((hits) => [k.key, hits] as const)))
-      .then((results) => {
-        const next: Record<string, RecordHit[]> = {};
-        for (const r of results) if (r.status === "fulfilled") next[r.value[0]] = r.value[1];
-        setRecords(next);
-      })
-      .finally(() => setLoading(false));
+    const t = window.setTimeout(() => {
+      setLoaded(true);
+      Promise.allSettled(kinds.map((k) => k.load().then((hits) => [k.key, hits] as const)))
+        .then((results) => {
+          const next: Record<string, RecordHit[]> = {};
+          for (const r of results) if (r.status === "fulfilled") next[r.value[0]] = r.value[1];
+          setRecords(next);
+        })
+        .finally(() => setLoading(false));
+    }, 250);
+    return () => window.clearTimeout(t);
   }, [open, loaded, kinds]);
 
   const q = norm(query.trim());

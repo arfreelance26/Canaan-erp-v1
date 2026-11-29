@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { useWebSocket } from "@/context/WebSocketContext";
 import { onRevalidated } from "@/lib/api-cache";
+import { BACKGROUND_RESOURCES } from "@/lib/same";
 
 /**
  * Realtime-first refresh hook.
@@ -24,11 +25,25 @@ import { onRevalidated } from "@/lib/api-cache";
 const FALLBACK_MS = 3_500;  // WS silence before polling kicks in → ~4s poll cadence when WS is down
 const CHECK_MS    = 2_000;  // how often the fallback timer re-checks the silence window
 const DEBOUNCE_MS = 300;    // merge rapid bursts of events into one refresh
+// While the live connection is open every save anywhere arrives as an event, so
+// polling is only a safety net: once a minute instead of every few seconds.
+// (Before, other people's background pings kept the socket "busy" and hid how
+// often pages would otherwise poll; when the connection is down, polling runs at
+// the caller's interval exactly as before.)
+const CONNECTED_POLL_MS = 60_000;
+// Background pings (page views/clicks, worked time; BACKGROUND_RESOURCES) that
+// no page shows live. Older servers still broadcast them as "data_changed":
+// ignore them here, or every open page refetches and re-renders on each one.
+
+const tabHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
 export function useAutoRefresh(callback: () => void, intervalMs: number = 5000) {
   const savedCallback = useRef(callback);
   const lastWsEvent   = useRef(0); // tracks last received data_changed event
-  const { subscribe } = useWebSocket();
+  // A refresh that came due while the tab was hidden: run it the moment the tab
+  // is shown again, so a returning user sees current data straight away.
+  const missed        = useRef(false);
+  const { subscribe, isConnected } = useWebSocket();
 
   useEffect(() => {
     savedCallback.current = callback;
@@ -38,6 +53,11 @@ export function useAutoRefresh(callback: () => void, intervalMs: number = 5000) 
   useEffect(() => {
     let debounce: ReturnType<typeof setTimeout> | null = null;
     const runWhenIdle = () => {
+      // No one is looking: catch up when the tab is shown again.
+      if (tabHidden()) {
+        missed.current = true;
+        return;
+      }
       // Same rule as the polling path: if the user is mid-entry, wait and
       // retry shortly rather than refetch and clobber their input.
       if (isUserEditing()) {
@@ -46,7 +66,8 @@ export function useAutoRefresh(callback: () => void, intervalMs: number = 5000) 
       }
       savedCallback.current();
     };
-    const unsub = subscribe("data_changed", () => {
+    const unsub = subscribe("data_changed", (payload) => {
+      if (BACKGROUND_RESOURCES.has(String(payload?.resource ?? ""))) return;
       lastWsEvent.current = Date.now();
       if (debounce) clearTimeout(debounce);
       debounce = setTimeout(runWhenIdle, DEBOUNCE_MS);
@@ -60,7 +81,22 @@ export function useAutoRefresh(callback: () => void, intervalMs: number = 5000) 
   // Cache revalidation — when a background SWR refresh discovers changed data,
   // re-run the callback so the component pulls the now-fresh cached value.
   useEffect(() => {
-    return onRevalidated(() => savedCallback.current());
+    return onRevalidated(() => {
+      if (tabHidden()) { missed.current = true; return; }
+      savedCallback.current();
+    });
+  }, []);
+
+  // Back to the tab: one refresh if anything came due while it was hidden.
+  useEffect(() => {
+    const onShow = () => {
+      if (tabHidden() || !missed.current) return;
+      missed.current = false;
+      lastWsEvent.current = Date.now();
+      savedCallback.current();
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
   }, []);
 
   // Fallback polling — only fires when WS has been silent for FALLBACK_MS
@@ -70,7 +106,13 @@ export function useAutoRefresh(callback: () => void, intervalMs: number = 5000) 
       // Poll at the caller's interval (never faster than FALLBACK_MS). Before,
       // every page polled every ~3.5s whenever WS was silent, regardless of
       // intervalMs — a heavy load on shared hosting where WS rarely delivers.
-      if (Date.now() - lastWsEvent.current < Math.max(FALLBACK_MS, intervalMs)) return;
+      const every = isConnected() ? Math.max(CONNECTED_POLL_MS, intervalMs) : Math.max(FALLBACK_MS, intervalMs);
+      if (Date.now() - lastWsEvent.current < every) return;
+      // Hidden tab: don't fetch for no one; catch up when it's shown.
+      if (tabHidden()) {
+        missed.current = true;
+        return;
+      }
       // Never refresh while the user is actively typing/editing a field — a
       // background refetch here would re-render the open form and wipe what
       // they're entering. Skip this cycle without advancing the timer, so the
@@ -80,7 +122,7 @@ export function useAutoRefresh(callback: () => void, intervalMs: number = 5000) 
       savedCallback.current();
     }, Math.min(intervalMs, CHECK_MS));
     return () => clearInterval(id);
-  }, [intervalMs]);
+  }, [intervalMs, isConnected]);
 }
 
 /**

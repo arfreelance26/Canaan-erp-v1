@@ -7,6 +7,7 @@ import {
   Dialog as AriaDialog,
   Header as AriaHeader,
   Input as AriaInput,
+  ListLayout,
   Menu as AriaMenu,
   MenuItem as AriaMenuItem,
   MenuSection as AriaMenuSection,
@@ -14,6 +15,7 @@ import {
   ModalOverlay as AriaModalOverlay,
   SearchField as AriaSearchField,
   useFilter,
+  Virtualizer,
 } from "react-aria-components";
 import type { Key, MenuItemProps as AriaMenuItemProps } from "react-aria-components";
 import { RiCornerDownLeftLine, RiSearchLine } from "@remixicon/react";
@@ -35,7 +37,8 @@ import { cx } from "@/utils/cx";
  *
  * Promoted from the docs site's component search, with its surface and
  * motion: a black/20 scrim, a radius/3xl panel 12vh from the top that fades
- * in, lifts 10px and sharpens from a 4px blur over 200ms, a search row over
+ * in and lifts 10px over 200ms (no blur: blurring the whole panel each frame
+ * made it stutter as it opened, as it did for Dialog), a search row over
  * a scrolling list (with the shared progressive top blur), and a footer of
  * keyboard hints.
  *
@@ -48,6 +51,31 @@ import { cx } from "@/utils/cx";
  * placeholder, empty state, hints) goes through `useTemplateCopy`, so a
  * TemplateCopyProvider translates it.
  */
+
+/**
+ * The list builds only the rows in view (plus a few either side) and adds the
+ * rest as you scroll: opening the search window with ~80 pages used to build
+ * every row at once, which was most of the pause on opening. The sizes are
+ * the rows' own (see CommandPaletteItem / CommandPaletteSection): 40px rows,
+ * 2px between, 8px round the list. Headings are given their size rather than
+ * measured (measuring each one cost more than the rows saved): 26px for the
+ * list's first, 34px for the rest, the extra 8px being the space above a new
+ * section — the heading's text sits at the bottom of its box.
+ */
+const LIST_LAYOUT = { rowSize: 40, gap: 2, padding: 8 };
+const HEADING_SIZE = 26;
+const SECTION_SPACE = 8;
+
+class CommandPaletteLayout extends ListLayout<object> {
+  protected buildSectionHeader(...args: Parameters<ListLayout<object>["buildSectionHeader"]>) {
+    const built = super.buildSectionHeader(...args);
+    const info = built.layoutInfo;
+    info.rect.height = HEADING_SIZE + (info.rect.y > this.padding ? SECTION_SPACE : 0);
+    info.estimatedSize = false;
+    built.validRect = info.rect.intersection(this.requestedRect);
+    return built;
+  }
+}
 
 type IconComponent = ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" | "false" }>;
 
@@ -138,10 +166,10 @@ export function CommandPalette({
       <AriaModal
         className={cx(
           "relative flex max-h-[min(560px,76vh)] w-full max-w-[560px] flex-col outline-none",
-          "transition-[opacity,translate,scale,filter] duration-200 ease-out",
+          "transition-[opacity,translate,scale] duration-200 ease-out",
           "data-[entering]:opacity-0 data-[exiting]:opacity-0",
-          "motion-safe:data-[entering]:translate-y-2.5 motion-safe:data-[entering]:scale-[0.98] motion-safe:data-[entering]:blur-[4px]",
-          "motion-safe:data-[exiting]:translate-y-2 motion-safe:data-[exiting]:scale-[0.98] motion-safe:data-[exiting]:blur-[3px]",
+          "motion-safe:data-[entering]:translate-y-2.5 motion-safe:data-[entering]:scale-[0.98]",
+          "motion-safe:data-[exiting]:translate-y-2 motion-safe:data-[exiting]:scale-[0.98]",
         )}
       >
         <AriaDialog
@@ -167,6 +195,7 @@ export function CommandPalette({
               />
             </AriaSearchField>
             <div className="relative flex min-h-0 flex-1 flex-col">
+              <Virtualizer layout={CommandPaletteLayout} layoutOptions={LIST_LAYOUT}>
               <AriaMenu
                 aria-label={label}
                 onScroll={fade.onScroll}
@@ -175,14 +204,18 @@ export function CommandPalette({
                   onAction?.(key);
                 }}
                 renderEmptyState={() => (
-                  <div className="flex min-h-32 flex-col items-center justify-center gap-1 px-4 text-center text-body-medium text-text-tertiary">
-                    {localize(emptyState)}
+                  // p-2: the list's padding, which the layout leaves out when empty
+                  <div className="p-2">
+                    <div className="flex min-h-32 flex-col items-center justify-center gap-1 px-4 text-center text-body-medium text-text-tertiary">
+                      {localize(emptyState)}
+                    </div>
                   </div>
                 )}
-                className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-2 outline-none [scrollbar-width:thin]"
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none [scrollbar-width:thin]"
               >
                 {children}
               </AriaMenu>
+              </Virtualizer>
               <ScrollFade progress={fade.progress} />
             </div>
           </AriaAutocomplete>
@@ -252,9 +285,11 @@ export interface CommandPaletteSectionProps {
 }
 
 export function CommandPaletteSection({ title, className, children }: CommandPaletteSectionProps) {
+  // The list is virtualized: CommandPaletteLayout sizes the heading's box (the
+  // space above a new section included), and the text sits at its bottom.
   return (
-    <AriaMenuSection className={cx("flex flex-col gap-0.5 [&:not(:first-child)]:pt-2", className)}>
-      {title ? <AriaHeader className="px-3 pt-1 pb-1 text-body-2-medium text-text-tertiary">{title}</AriaHeader> : null}
+    <AriaMenuSection className={className}>
+      {title ? <AriaHeader className="flex h-full items-end px-3 pt-1 pb-1 text-body-2-medium text-text-tertiary">{title}</AriaHeader> : null}
       {children}
     </AriaMenuSection>
   );

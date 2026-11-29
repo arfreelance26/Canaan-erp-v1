@@ -1,5 +1,7 @@
 "use client";
 
+import { setVisibleInterval } from "@/lib/visible-interval";
+import { sameOr } from "@/lib/same";
 import { useEffect, useState } from "react";
 import { RiNotification4Line as BellRing, RiLoader4Line as Loader2, RiSearchLine as Search, RiSendPlaneLine as Send, RiGroupLine as Users } from "@remixicon/react";
 import { cn } from "@/lib/utils";
@@ -13,6 +15,11 @@ import { showError, showToast } from "@/lib/feedback";
 type Tab = "user" | "group";
 
 const PRESENCE_REFRESH_MS = 20_000;
+
+// The last lists seen, so reopening shows them at once while a fresh copy loads.
+let lastContacts: ChatMember[] | null = null;
+let lastGroups: ChatConversation[] | null = null;
+let lastPresence: Presence | null = null;
 const STATUS_RANK: Record<PresenceStatus, number> = { active: 0, idle: 1, offline: 2 };
 
 function lastSeen(raw: string | null): string {
@@ -42,26 +49,47 @@ export function AlertsButton() {
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [presence, setPresence] = useState<Presence | null>(null);
   const [onlineOnly, setOnlineOnly] = useState(false);
+  // The list (60-odd drawn avatars) appears once the window has finished
+  // opening (Dialog's 300ms entrance), so the opening itself stays smooth.
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (!open) { setOpened(false); return; }
+    const t = window.setTimeout(() => setOpened(true), 300);
+    return () => window.clearTimeout(t);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    setLoading(true);
+    // Seen before: show that list now; the fresh copy replaces it only if it changed.
+    if (lastContacts && lastGroups) {
+      setContacts(lastContacts);
+      setGroups(lastGroups);
+    } else {
+      setLoading(true);
+    }
     Promise.all([chatApi.listContacts(), chatApi.listConversations()])
       .then(([c, convs]) => {
-        setContacts(c);
-        setGroups(convs.filter((v) => v.kind === "group"));
+        const g = convs.filter((v) => v.kind === "group");
+        lastContacts = sameOr(lastContacts ?? c, c);
+        lastGroups = sameOr(lastGroups ?? g, g);
+        setContacts(lastContacts);
+        setGroups(lastGroups);
       })
-      .catch(() => showError("Could not load Canaan Chat contacts/groups."))
+      .catch(() => { if (!lastContacts) showError("Could not load Canaan Chat contacts/groups."); })
       .finally(() => setLoading(false));
   }, [open]);
 
   // A status that can't load just leaves the list without dots.
   useEffect(() => {
     if (!open) return;
-    const load = () => activityApi.presence().then(setPresence).catch(() => {});
+    // sameOr: an unchanged refresh keeps the same object (no re-draw).
+    if (lastPresence) setPresence(lastPresence);
+    const load = () => activityApi.presence().then((p) => {
+      lastPresence = p;
+      setPresence((prev) => sameOr(prev, p));
+    }).catch(() => {});
     load();
-    const timer = setInterval(load, PRESENCE_REFRESH_MS);
-    return () => clearInterval(timer);
+    return setVisibleInterval(load, PRESENCE_REFRESH_MS);
   }, [open]);
 
   function closeAndReset() {
@@ -131,7 +159,7 @@ export function AlertsButton() {
         onClick={() => setOpen(true)}
         className={cn(
           "group relative flex h-10 w-10 items-center justify-center rounded-full border shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] transition duration-300",
-          "shadow-md focus:outline-none focus:ring-4 focus:ring-warning-solid/20",
+          "shadow-md focus:outline-none focus-visible:ring-4 focus-visible:ring-warning-solid/20",
           "border-warning-border bg-warning-surface text-warning-text hover:border-warning-border-strong"
         )}
       >
@@ -174,7 +202,7 @@ export function AlertsButton() {
             />
           </div>
 
-          {tab === "user" && presence && !loading && (
+          {tab === "user" && presence && !loading && opened && (
             <div className="flex items-center justify-between gap-3 px-1">
               <p className="flex items-center gap-2 text-caption-1-medium text-text-secondary">
                 <span className="relative flex h-2 w-2">
@@ -199,7 +227,7 @@ export function AlertsButton() {
           )}
 
           <div className="flex max-h-80 flex-col gap-1 overflow-y-auto">
-            {loading ? (
+            {loading || !opened ? (
               <div className="flex items-center justify-center py-10">
                 <Loader2 className="h-5 w-5 animate-spin text-text-tertiary" />
               </div>
@@ -217,7 +245,7 @@ export function AlertsButton() {
                       type="button"
                       onClick={() => summonUser(c)}
                       disabled={sendingId !== null}
-                      className="flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-fill-2 disabled:opacity-60"
+                      className="flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_64px] hover:bg-fill-2 disabled:opacity-60"
                     >
                       <span className="relative shrink-0">
                         <Avatar name={c.name} photoUrl={c.photoUrl} size={36} />
@@ -256,7 +284,7 @@ export function AlertsButton() {
                     type="button"
                     onClick={() => summonGroup(g)}
                     disabled={sendingId !== null}
-                    className="flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-fill-2 disabled:opacity-60"
+                    className="flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_52px] hover:bg-fill-2 disabled:opacity-60"
                   >
                     <Avatar name={g.title ?? "Group"} photoUrl={g.hasPhoto ? chatApi.groupPhotoUrl(g.id) : null} size={36} group seed={`group-${g.id}`} />
                     <div className="min-w-0 flex-1">

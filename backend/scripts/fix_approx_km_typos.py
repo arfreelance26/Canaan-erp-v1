@@ -12,7 +12,8 @@ same database as the app):
 A trip is listed when its Approx KM (or its older "approx trip distance"):
   over      is over 3,000 km (no trip from here runs that far one way), or
   hire      equals its hire amount (and is over 1,000), or
-  sheet     is more than 3 x what its own trip sheet ran (sheet over 50 km).
+  sheet     is more than 2 x what its own trip sheet ran, and 50 km more
+            (sheet over 50 km): one loaded leg can't run further than its whole sheet.
 
 What it is corrected to, first found:
   route     its customer route's Approx Distance
@@ -41,7 +42,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 SCRIPT_NAME = "Approx KM fix script"
 MAX_ONE_WAY = 3000
 HIRE_MIN = 1000
-SHEET_TIMES = 3
+SHEET_TIMES = 2      # one loaded leg can't run further than its whole sheet
+SHEET_SLACK = 50     # ... by this many km at least (a rough estimate on a short sheet isn't a typo)
 SHEET_MIN = 50
 
 
@@ -61,8 +63,8 @@ def why_wrong(km: float, hire: float, sheet_km: float) -> str | None:
         return f"over {MAX_ONE_WAY:,} km"
     if km > HIRE_MIN and hire and abs(km - hire) < 0.01:
         return "same as the hire amount"
-    if sheet_km > SHEET_MIN and km > sheet_km * SHEET_TIMES:
-        return f"over {SHEET_TIMES} x its sheet's {sheet_km:,.0f} km"
+    if sheet_km > SHEET_MIN and km > sheet_km * SHEET_TIMES and km - sheet_km >= SHEET_SLACK:
+        return f"over {SHEET_TIMES:g} x its sheet's {sheet_km:,.0f} km"
     return None
 
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { sameOr } from "@/lib/same";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import {
@@ -669,7 +670,8 @@ export default function JourneyProfitabilityPage() {
     setError(null);
     try {
       const result = await plSummaryApi.getJourneys(s, e, mode, debouncedSearch, onlyJourneys);
-      if (req === latestRequest.current) setData(result);
+      // sameOr: the same figures keep the same object (tables don't redo their work).
+      if (req === latestRequest.current) setData((p) => sameOr(p, result));
     } catch (err) {
       if (req === latestRequest.current) setError(err instanceof Error ? err.message : "Failed to load data");
     } finally {

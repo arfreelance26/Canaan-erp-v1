@@ -27,7 +27,11 @@ export function GoldWave({ className }: { className?: string }) {
         </defs>
         <path d={d} fill="none" stroke="url(#founding-wave)" strokeWidth={1.6} vectorEffect="non-scaling-stroke" />
       </svg>
-      <span className="founding-sweep absolute top-0 h-full w-40 bg-[radial-gradient(closest-side,rgba(255,244,205,0.95),rgba(243,217,139,0.35)_60%,transparent)]" />
+      {/* The light rides a full-width track moved by transform (the compositor
+          animates it; animating `left` repainted the bar every frame). */}
+      <span className="founding-sweep absolute inset-0">
+        <span className="absolute left-0 top-0 h-full w-40 bg-[radial-gradient(closest-side,rgba(255,244,205,0.95),rgba(243,217,139,0.35)_60%,transparent)]" />
+      </span>
     </div>
   );
 }
@@ -69,17 +73,22 @@ export function EstMark({ years }: { years: number }) {
  *  logo's own shape, so only the artwork shines, not its box. Place inside a
  *  `relative` wrapper around the logo image. */
 export function LogoShine({ src }: { src: string }) {
+  // The band is a wide strip slid by transform under the (still) logo mask,
+  // so the compositor moves it — the same band, path and timing as sliding
+  // the background, without a repaint every frame.
   return (
     <span
       aria-hidden
-      className="founding-shine pointer-events-none absolute inset-0"
+      className="pointer-events-none absolute inset-0 overflow-hidden"
       style={{
         WebkitMaskImage: `url(${src})`, maskImage: `url(${src})`,
         WebkitMaskSize: "contain", maskSize: "contain",
         WebkitMaskRepeat: "no-repeat", maskRepeat: "no-repeat",
         WebkitMaskPosition: "left center", maskPosition: "left center",
       }}
-    />
+    >
+      <span className="founding-shine absolute left-0 top-0 h-full w-[250%]" />
+    </span>
   );
 }
 

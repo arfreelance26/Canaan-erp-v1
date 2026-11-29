@@ -57,12 +57,9 @@ export function SegmentedControl({ className, children, variant = "solid", ref, 
     const measure = () => {
       const selected = el.querySelector<HTMLElement>("[data-selected]");
       if (selected) {
-        setThumb({
-          left: selected.offsetLeft,
-          top: selected.offsetTop,
-          width: selected.offsetWidth,
-          height: selected.offsetHeight,
-        });
+        const next = { left: selected.offsetLeft, top: selected.offsetTop, width: selected.offsetWidth, height: selected.offsetHeight };
+        // Unmoved → keep the same object (no re-render on every observed change).
+        setThumb((p) => (p && p.left === next.left && p.top === next.top && p.width === next.width && p.height === next.height ? p : next));
       }
     };
     measure();

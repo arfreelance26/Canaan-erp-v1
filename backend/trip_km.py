@@ -20,6 +20,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 import models
+from read_memo import per_pass
 
 GAP_WARN_KM = 5000      # Start KM this far past the previous trip's End KM
 JUMP_WARN_KM = 20000    # End KM this far above every other reading (an extra digit)
@@ -92,22 +93,27 @@ def gaps_by_trip(db: Session, vehicle_ids) -> dict[int, dict]:
     return out
 
 
+@per_pass
 def _ordered_sheets(db: Session, vehicle_ids) -> dict[str, list[dict]]:
     """Each truck's trip sheets with readings, in trip order (truck_sheets' order)."""
     vehicle_ids = [v for v in set(vehicle_ids or []) if v]
     if not vehicle_ids:
         return {}
-    rows = (db.query(models.Trip, models.TripSheet)
-            .join(models.TripSheet, models.TripSheet.trip_id == models.Trip.id)
-            .filter(models.Trip.vehicle_id.in_(vehicle_ids), models.Trip.deleted_at.is_(None),
-                    models.Trip.status != "Cancelled").all())
+    # Just the columns used (sheet_date's and the readings): whole trip + sheet
+    # rows for every truck took ~200 ms a call, these ~20 ms.
+    T, S = models.Trip, models.TripSheet
+    rows = (db.query(T.id, T.trip_id, T.vehicle_id, T.assigned_date, T.booking_created_date,
+                     S.start_km, S.end_km, S.trip_scheduled_date, S.trip_completed_date)
+            .join(S, S.trip_id == T.id)
+            .filter(T.vehicle_id.in_(vehicle_ids), T.deleted_at.is_(None), T.status != "Cancelled").all())
     by_truck: dict[str, list[dict]] = {}
-    for trip, sheet in rows:
-        s, e = _km(sheet.start_km), _km(sheet.end_km)
+    for r in rows:
+        s, e = _km(r.start_km), _km(r.end_km)
         if s <= 0 and e <= 0:
             continue                      # no readings (a Return Trip whose km are on its Outstation sheet)
-        by_truck.setdefault(trip.vehicle_id, []).append(
-            {"trip_code": trip.trip_id, "date": sheet_date(sheet, trip), "start_km": s, "end_km": e, "id": trip.id})
+        day = (r.trip_scheduled_date or r.trip_completed_date) or r.assigned_date or r.booking_created_date   # = sheet_date
+        by_truck.setdefault(r.vehicle_id, []).append(
+            {"trip_code": r.trip_id, "date": day, "start_km": s, "end_km": e, "id": r.id})
     for ss in by_truck.values():
         ss.sort(key=lambda r: (r["date"] or date_type.min, r["start_km"], r["id"]))
     return by_truck

@@ -184,6 +184,27 @@ export const FORM_TOURS: Record<string, FormTour> = {
       { field: "Auto-Debit Date (Day of Month)", title: "Debit day", text: "The day of the month the bank takes the EMI, so overdue ones can be spotted.", expression: "calm", side: "right" },
     ],
   },
+  "manage-tyres": {
+    title: "managing a truck's tyres",
+    steps: [
+      { title: "This truck's tyres", text: "The diagram shows every tyre position on this truck. Click a position to remove the tyre there or fit one from the inventory.", expression: "happy" },
+      { field: "Bulk Removal", title: "Take off several at once", text: "Tick the positions on the diagram, then give one removal date, odometer and remark for all of them.", expression: "focused", side: "right" },
+      { field: "Tyre Rotation", title: "Rotate tyres", text: "Swap left and right on every axle or one axle, inner and outer on a dual axle, or pick any two positions. You confirm the swap before it's saved.", expression: "curious", side: "right" },
+      { field: "Remove Tyre", title: "Removing a tyre", text: "The odometer and date at removal and a remark. The distance it covered on this truck is worked out from the odometer.", expression: "determined", side: "right" },
+      { field: "Attach a New Tyre", title: "Fitting a tyre", text: "Pick a tyre that's in the inventory, with the date and odometer at fitment.", expression: "determined", side: "right" },
+      { title: "Where it's recorded", text: "Every fit and removal shows in the Tyre Management page's Edit History, with who did it. A swap shows as a removal and a fit.", expression: "wink" },
+    ],
+  },
+  "retread-done": {
+    title: "moving a retreaded tyre back",
+    steps: [
+      { title: "Back from retreading", text: "Use this when the tyre comes back from retreading. It goes back into the inventory, ready to fit.", expression: "happy" },
+      { field: "Rethreading Done by", title: "Who retreaded it", text: "A vendor from Our Vendors, or a person's name.", expression: "focused", side: "right" },
+      { field: "Retread Cost (₹)", title: "Cost", text: "What the retreading cost. With a vendor picked, it also shows in that vendor's spend.", expression: "determined", side: "right" },
+      { field: "Expected Range (km)", title: "Expected range", text: "How far the tyre should run after this retread.", expression: "curious", side: "right" },
+      { field: "Proof of Payment/Invoice", title: "Proof", text: "The invoice or payment proof, as a PDF or image.", expression: "calm", side: "right" },
+    ],
+  },
   "tyre-form": {
     title: "the tyre form",
     steps: [

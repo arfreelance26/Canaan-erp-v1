@@ -24,28 +24,55 @@ export function containerRef(trip: Trip): string {
  * Matches trip ID, booking reference, origin/destination, truck registration
  * number, truck internal ID, driver name, container/cargo reference, and customer name.
  */
+// Per keystroke this ran for every trip (1,700) and, for each one, searched
+// the truck, driver and customer lists from the start and lower-cased 15
+// fields: hundreds of thousands of steps per letter typed. Now each list gets
+// an id index once, and each trip's own text is lower-cased once and kept
+// (trip objects stay the same between refreshes; see api-cache). Same matches.
+const indexes = new WeakMap<object, Map<unknown, unknown>>();
+function byId<T>(list: T[] | undefined, id: (item: T) => unknown): Map<unknown, T> | undefined {
+  if (!list) return undefined;
+  let index = indexes.get(list) as Map<unknown, T> | undefined;
+  if (!index) {
+    index = new Map();
+    for (const item of list) {
+      const key = id(item);
+      if (!index.has(key)) index.set(key, item); // first match wins, as find() did
+    }
+    indexes.set(list, index);
+  }
+  return index;
+}
+
+// A trip's own searchable fields, lower-cased, joined by a character nobody
+// types, so a match can't run across two fields.
+const SEP = "\u0001";
+const ownText = new WeakMap<Trip, string>();
+function tripText(trip: Trip): string {
+  let text = ownText.get(trip);
+  if (text === undefined) {
+    text = [
+      trip.tripId, trip.bookingReferenceNo, trip.origin, trip.destination, trip.vehicleId,
+      trip.containerNumber, trip.containerNumber1, trip.containerNumber2, trip.cargoReference,
+      // A customer typed on the trip ("Use Custom Input"), or the shipper / consignee.
+      trip.customCustomerName, trip.shipperConsignee,
+    ].map((v) => (v ?? "").toLowerCase()).join(SEP);
+    ownText.set(trip, text);
+  }
+  return text;
+}
+
 export function tripMatchesSearch(trip: Trip, query: string, trucks?: Truck[], drivers?: Driver[], customers?: Customer[]): boolean {
   if (!query) return true;
   const q = query.toLowerCase();
-  const truck = trucks?.find((t) => t.truckId === trip.vehicleId);
-  const driver = drivers?.find((d) => d.driverId === trip.driverId);
-  const customer = customers?.find((c) => c.id === trip.customerId);
+  if (!q.includes(SEP) && tripText(trip).includes(q)) return true;
+  const truck = byId(trucks, (t) => t.truckId)?.get(trip.vehicleId);
+  const driver = byId(drivers, (d) => d.driverId)?.get(trip.driverId);
+  const customer = byId(customers, (c) => c.id)?.get(trip.customerId);
   return (
-    (trip.tripId ?? "").toLowerCase().includes(q) ||
-    (trip.bookingReferenceNo ?? "").toLowerCase().includes(q) ||
-    (trip.origin ?? "").toLowerCase().includes(q) ||
-    (trip.destination ?? "").toLowerCase().includes(q) ||
-    (trip.vehicleId ?? "").toLowerCase().includes(q) ||
     (truck?.registrationNumber ?? "").toLowerCase().includes(q) ||
     (driver?.name ?? "").toLowerCase().includes(q) ||
-    (trip.containerNumber ?? "").toLowerCase().includes(q) ||
-    (trip.containerNumber1 ?? "").toLowerCase().includes(q) ||
-    (trip.containerNumber2 ?? "").toLowerCase().includes(q) ||
-    (trip.cargoReference ?? "").toLowerCase().includes(q) ||
-    (customer?.name ?? "").toLowerCase().includes(q) ||
-    // A customer typed on the trip ("Use Custom Input"), or the shipper / consignee.
-    (trip.customCustomerName ?? "").toLowerCase().includes(q) ||
-    (trip.shipperConsignee ?? "").toLowerCase().includes(q)
+    (customer?.name ?? "").toLowerCase().includes(q)
   );
 }
 

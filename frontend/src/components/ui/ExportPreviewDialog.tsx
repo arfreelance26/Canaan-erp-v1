@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { RiEyeLine as Eye, RiFileExcel2Line as FileSpreadsheet, RiFileTextLine as FileText, RiLoader4Line as Loader2, RiCloseLine as X } from "@remixicon/react";
 import { saveBlob } from "@/lib/api";
 import { showError } from "@/lib/feedback";
-import { SheetPreview, readSheet, hasWideTable, type SheetView } from "@/components/ui/SheetPreview";
+import { SheetPreview, readSheet, hasWideTable, columnsThatFit, CARD_COLUMNS, type SheetView } from "@/components/ui/SheetPreview";
 import { Segmented } from "@/components/ui/Segmented";
+import { GlassSelect } from "@/components/ui/GlassSelect";
 
 // The preview's layout choice (Auto / Table / Cards), remembered on this browser.
 const VIEW_KEY = "report-preview-view";
@@ -30,6 +31,9 @@ type Props = {
 };
 
 const PREVIEW_ROW_LIMIT = 200;
+// More sheets than this: on a phone they are picked from a list, not shown as tabs
+// (91 customer tabs would fill the screen before the table starts).
+const PHONE_TABS_MAX = 6;
 const PDF_ROW_LIMIT = 3000;
 
 // Read-only preview of an export (same data the Excel file contains) with the
@@ -43,8 +47,28 @@ export function ExportPreviewDialog({ title, filename, blob, sheets, onClose, on
   // The preview never scrolls sideways: SheetPreview fits each table to the
   // window, or shows a very wide one as cards (every value labelled).
   const shownRows = useMemo(() => sheet.rows.slice(0, PREVIEW_ROW_LIMIT + 1), [sheet.rows]);
-  const wide = useMemo(() => hasWideTable(readSheet(shownRows)), [shownRows]);
   const [view, setView] = useState<SheetView>("auto");
+  // How many columns fit the preview's width. On a phone even "Table" shows a
+  // wide table as cards, so no column is squeezed until its text is cut off.
+  // Only changes state when the count changes (resizing doesn't re-draw the sheet).
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState<number | undefined>(undefined);
+  const hasRows = body.length > 0;
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const measure = () => setFit(columnsThatFit(box.clientWidth - 24));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [hasRows]);
+  const blocks = useMemo(() => readSheet(shownRows), [shownRows]);
+  // Whether some table shows as cards: past CARD_COLUMNS in Auto, or past what fits the window.
+  const wide = useMemo(
+    () => hasWideTable(blocks, Math.min(view === "table" ? Infinity : CARD_COLUMNS, fit ?? Infinity)),
+    [blocks, view, fit],
+  );
   useEffect(() => {
     try {
       const saved = localStorage.getItem(VIEW_KEY) as SheetView | null;
@@ -165,8 +189,19 @@ export function ExportPreviewDialog({ title, filename, blob, sheets, onClose, on
         </div>
 
         {/* Sheet tabs */}
+        {sheets.length > PHONE_TABS_MAX && (
+          <div className="shrink-0 border-b px-5 py-2.5 sm:hidden">
+            <GlassSelect
+              size="sm"
+              aria-label="Sheet"
+              value={String(active)}
+              onChange={(v) => setActive(Number(v))}
+              options={sheets.map((s, i) => ({ value: String(i), label: `${s.name} (${i + 1} of ${sheets.length})` }))}
+            />
+          </div>
+        )}
         {sheets.length > 1 && (
-          <div className="flex shrink-0 flex-wrap gap-2 border-b px-5 py-2.5">
+          <div className={`shrink-0 flex-wrap gap-2 border-b px-5 py-2.5 ${sheets.length > PHONE_TABS_MAX ? "hidden sm:flex" : "flex"}`}>
             {sheets.map((s, i) => (
               <button
                 key={s.name + i}
@@ -191,7 +226,7 @@ export function ExportPreviewDialog({ title, filename, blob, sheets, onClose, on
               {/* Layout: Auto fits tables to the window and turns very wide ones into cards. */}
               <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-text-tertiary">
-                  {wide && view !== "table" ? "Wide tables are shown as cards, so nothing scrolls sideways." : "Tables fit the window: no sideways scrolling."}
+                  {wide ? "Wide tables are shown as cards, so nothing scrolls sideways." : "Tables fit the window: no sideways scrolling."}
                 </p>
                 <Segmented<SheetView>
                   value={view}
@@ -201,8 +236,8 @@ export function ExportPreviewDialog({ title, filename, blob, sheets, onClose, on
                 />
               </div>
               {/* Scrolls down only: overflow-x is clipped, every table fits the width. */}
-              <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-separator-border bg-background-primary-default p-3">
-                <SheetPreview rows={shownRows} view={view} />
+              <div ref={boxRef} className="custom-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-separator-border bg-background-primary-default p-3">
+                <SheetPreview rows={shownRows} view={view} fit={fit} />
               </div>
             </>
           )}

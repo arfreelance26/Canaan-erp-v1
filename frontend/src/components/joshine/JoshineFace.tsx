@@ -135,14 +135,24 @@ export function JoshineFace({ shape, expression, color, size, lively = false, bo
       target.y = y;
       if (!raf) raf = requestAnimationFrame(tick);
     };
+    // Measured once per frame (the latest pointer), not on every pointer event:
+    // a fast mouse sends 100+ a second and each measure could force a re-layout.
+    const pointer = { x: 0, y: 0 };
+    let measure = 0;
     const onMove = (e: PointerEvent) => {
-      const box = svgRef.current?.getBoundingClientRect();
-      if (!box) return;
-      const dx = e.clientX - (box.left + box.width / 2);
-      const dy = e.clientY - (box.top + box.height * 0.5);
-      const dist = Math.hypot(dx, dy) || 1;
-      const pull = Math.min(1, dist / 260);
-      aim((dx / dist) * REACH_X * pull, (dy / dist) * REACH_Y * pull);
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+      if (measure) return;
+      measure = requestAnimationFrame(() => {
+        measure = 0;
+        const box = svgRef.current?.getBoundingClientRect();
+        if (!box) return;
+        const dx = pointer.x - (box.left + box.width / 2);
+        const dy = pointer.y - (box.top + box.height * 0.5);
+        const dist = Math.hypot(dx, dy) || 1;
+        const pull = Math.min(1, dist / 260);
+        aim((dx / dist) * REACH_X * pull, (dy / dist) * REACH_Y * pull);
+      });
     };
     const onLeave = () => aim(0, 0);
     window.addEventListener("pointermove", onMove, { passive: true });
@@ -151,6 +161,7 @@ export function JoshineFace({ shape, expression, color, size, lively = false, bo
       window.removeEventListener("pointermove", onMove);
       document.documentElement.removeEventListener("pointerleave", onLeave);
       cancelAnimationFrame(raf);
+      cancelAnimationFrame(measure);
     };
   }, [lively, bodyOnly]);
 

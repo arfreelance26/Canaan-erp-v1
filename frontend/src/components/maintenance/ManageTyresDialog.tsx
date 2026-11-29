@@ -479,6 +479,7 @@ export function ManageTyresDialog({ open, onClose, truck }: ManageTyresDialogPro
       onClose={onClose}
       title={`Manage Tyres — ${truck.registrationNumber}`}
       className="max-w-4xl"
+      tour="manage-tyres"
       headerRight={
         tyreTypePills.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1.5">

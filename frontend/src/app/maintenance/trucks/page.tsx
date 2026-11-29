@@ -1,5 +1,6 @@
 "use client";
 
+import { sameOr } from "@/lib/same";
 import { useAuth } from "@/context/AuthContext";
 import { useEffect, useState } from "react";
 import { TruckMaintenanceTable } from "@/components/maintenance/TruckMaintenanceTable";
@@ -97,8 +98,9 @@ export default function TruckMaintenancePage() {
         setRecords(r);
       })
       .catch(() => {}).finally(() => setLoading(false));
-    maintenanceRequestsApi.scheduled().then(setScheduledJobs).catch(() => {});
-    maintenanceRequestsApi.sentBack().then(setSentBack).catch(() => {});
+    // sameOr: an unchanged refresh keeps the same lists (no re-render).
+    maintenanceRequestsApi.scheduled().then((v) => setScheduledJobs((p) => sameOr(p, v))).catch(() => {});
+    maintenanceRequestsApi.sentBack().then((v) => setSentBack((p) => sameOr(p, v))).catch(() => {});
   }, [refreshKey]);
 
   useAutoRefresh(() => setRefreshKey(k => k + 1), 5000);

@@ -97,10 +97,27 @@ def _timeline(db: Session, trip: models.Trip) -> list[dict]:
     # Sheet hand-over, invoice and waiver from the work log (kept for good).
     wanted = ("Trip sheet collected", "Trip sheet received", "Invoice generated", "Invoice waived",
               "Combined invoice generated", "Trip status updated", "Advance verified")
+    # Newer sheet steps are also in the Edit History (trips._log_sheet_event):
+    # a work row with the same step a minute either side of one is not shown twice.
+    same_step = {"Trip sheet collected": "Sheet Delivered", "Trip sheet received": "Sheet Received",
+                 "Advance verified": "Advance Checked"}
+    logged = [(e["what"], e["at"]) for e in out if e["kind"] == "edit" and e["what"] in same_step.values()]
+
+    def _already_logged(work: str, at) -> bool:
+        step = same_step.get(work)
+        if not step or at is None:
+            return False
+        for what, when in logged:
+            if what == step and when and abs((datetime.fromisoformat(when.rstrip("Z")).replace(tzinfo=None) - at).total_seconds()) <= 60:
+                return True
+        return False
+
     if trip.trip_id:
         for w in (db.query(models.WorkItem).filter(models.WorkItem.record == trip.trip_id,
                                                    models.WorkItem.work.in_(wanted))
                   .order_by(models.WorkItem.created_at)):
+            if _already_logged(w.work, w.created_at.replace(tzinfo=None) if w.created_at else None):
+                continue
             out.append({"at": _iso(w.created_at), "what": w.work, "who": w.user_name, "role": w.role or "",
                         "remark": "", "changes": [], "kind": "work"})
     out.sort(key=lambda x: x["at"] or "")

@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useDecorCanvas } from "./decorCanvas";
 
 // Party decorations for a staff birthday (see BirthdayContext). All of it is
 // pointer-events-none decoration; motion is CSS (bday-* keyframes in
@@ -66,15 +67,17 @@ export function Bunting({ className }: { className?: string }) {
   return (
     <div ref={ref} aria-hidden className={cn("pointer-events-none absolute inset-x-0 top-0 overflow-hidden", className)} style={{ height: H }}>
       {width > 0 && (
-        <svg width={width} height={H} viewBox={`${left} 0 ${width} ${H}`} className="block">
-          <defs>
-            {FLAG_FILLS.map((f, i) => (
-              <linearGradient key={i} id={`${uid}-f${i}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0" stopColor={f.top} />
-                <stop offset="1" stopColor={f.tip} />
-              </linearGradient>
-            ))}
-          </defs>
+        <>
+          <svg width={0} height={0} className="absolute">
+            <defs>
+              {FLAG_FILLS.map((f, i) => (
+                <linearGradient key={i} id={`${uid}-f${i}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stopColor={f.top} />
+                  <stop offset="1" stopColor={f.tip} />
+                </linearGradient>
+              ))}
+            </defs>
+          </svg>
           {STRINGS.map((s, si) => {
             // String: one smooth parabola per loop, drawn across the visible range.
             const first = Math.floor((left - s.phase) / s.span) * s.span + s.phase;
@@ -88,31 +91,40 @@ export function Bunting({ className }: { className?: string }) {
               const t = (((x - s.phase) % s.span) + s.span) % s.span;
               if (t > 8 && t < s.span - 8) flags.push(x);   // keep pins clear
             }
+            const w = s.flagW / 2;
+            const bw = s.flagW + 4, bh = s.flagH + 6;   // a flag's box, 2px spare round it
             return (
-              <g key={si} opacity={s.opacity}>
-                <path d={d} fill="none" className="stroke-[#b8892f] dark:stroke-[#e2bd6c]" strokeWidth={1.2} strokeLinecap="round" />
+              <div key={si} className="absolute inset-0" style={{ opacity: s.opacity }}>
+                <svg width={width} height={H} viewBox={`${left} 0 ${width} ${H}`} className="absolute inset-0 block">
+                  <path d={d} fill="none" className="stroke-[#b8892f] dark:stroke-[#e2bd6c]" strokeWidth={1.2} strokeLinecap="round" />
+                </svg>
+                {/* Each flag its own small layer: hung at its angle on the
+                    string, and swung by the compositor (no repaint) from the
+                    top centre of its drawing, as before. */}
                 {flags.map((x) => {
                   const { y, slope } = stringY(s, x);
                   const angle = (Math.atan(slope) * 180) / Math.PI;
                   const fi = Math.abs(Math.round(x / s.gap)) % FLAG_FILLS.length;
-                  const w = s.flagW / 2;
                   return (
-                    <g key={x} transform={`rotate(${angle.toFixed(2)} ${x} ${y.toFixed(2)})`}>
-                      <g className="bday-flag" style={{ animationDelay: `${-(6 - ((((x / 700) % 6) + 6) % 6))}s` }}>
-                        {/* own soft shadow — a filter on the whole SVG would be re-run every animation frame */}
-                        <path d={`M${x - w + 0.6} ${y + 1.4} L${x + w + 0.6} ${y + 1.4} L${x + 0.6} ${y + s.flagH + 1.6} Z`} className="fill-[rgba(15,23,42,0.14)] dark:fill-[rgba(0,0,0,0.45)]" />
-                        <path d={`M${x - w} ${y} L${x + w} ${y} L${x} ${y + s.flagH} Z`} fill={`url(#${uid}-f${fi})`} />
-                        {(
+                    <div key={x} className="absolute" style={{
+                      left: x - left - w - 2, top: y - 2, width: bw, height: bh,
+                      transformOrigin: `${w + 2}px 2px`, transform: `rotate(${angle.toFixed(2)}deg)`,
+                    }}>
+                      <div className="bday-flag absolute inset-0" style={{ transformOrigin: `${w + 2.3}px 2px`, animationDelay: `${-(6 - ((((x / 700) % 6) + 6) % 6))}s` }}>
+                        <svg width={bw} height={bh} viewBox={`${x - w - 2} ${y - 2} ${bw} ${bh}`} className="block overflow-visible">
+                          {/* own soft shadow — a filter would cost a re-run on every frame */}
+                          <path d={`M${x - w + 0.6} ${y + 1.4} L${x + w + 0.6} ${y + 1.4} L${x + 0.6} ${y + s.flagH + 1.6} Z`} className="fill-[rgba(15,23,42,0.14)] dark:fill-[rgba(0,0,0,0.45)]" />
+                          <path d={`M${x - w} ${y} L${x + w} ${y} L${x} ${y + s.flagH} Z`} fill={`url(#${uid}-f${fi})`} />
                           <path d={`M${x - w + 3} ${y + 2.4} L${x + w - 3} ${y + 2.4}`} stroke="rgba(255,255,255,0.55)" strokeWidth={0.8} strokeDasharray="1.6 1.6" />
-                        )}
-                      </g>
-                    </g>
+                        </svg>
+                      </div>
+                    </div>
                   );
                 })}
-              </g>
+              </div>
             );
           })}
-        </svg>
+        </>
       )}
     </div>
   );
@@ -161,6 +173,11 @@ function lightsBulbs(): { loops: number[]; span: number; bulbs: Bulb[] } {
 }
 
 const LIGHTS = lightsBulbs();
+// One drawing per moving piece, all the strip's size and stacked (see StringLights).
+const LIGHT_LAYER = "absolute left-0 top-0 block overflow-visible";
+/** A layer box the strip's size, with the strip's coordinates (top-left 0,0). */
+const PIECE = "absolute left-0 top-0";
+const PIECE_SIZE = { width: LIGHTS_W, height: LIGHTS_H };
 
 type Tone = "warm" | "gold" | "red" | "green" | "blue";
 const XMAS_TONES: Tone[] = ["warm", "red", "green", "gold"];
@@ -195,9 +212,20 @@ export function StringLights({ variant = "birthday", intense = false }: { varian
   }, []);
 
   const { loops, span, bulbs } = LIGHTS;
+  // Each moving piece is its own layer: a <div> the strip's size holding its
+  // own small drawing, so every coordinate and pivot is the same as one picture.
+  // The divs carry the motion, with keyframes that use no CSS variables, so the
+  // browser's compositor runs them with no main-thread work per frame. Before,
+  // the bulbs swung *inside* one SVG with var()-based keyframes, so the strip
+  // was restyled and repainted on the main thread every frame, on every page,
+  // all December. The wind is the same: the tilt is a still rotate with the
+  // swing on top (turns about one point add up), and the lift box is the
+  // bulb's depth tall, so translateY(-28%) is the old -0.28 x depth.
+  const svgProps = { width: LIGHTS_W, height: LIGHTS_H, className: LIGHT_LAYER } as const;
   return (
     <div aria-hidden className={cn("pointer-events-none relative shrink-0 overflow-hidden", intense && "bday-lights-intense")} style={{ height: LIGHTS_H }}>
-      <svg width={LIGHTS_W} height={LIGHTS_H} className="block overflow-visible">
+      {/* The gradients every layer below uses (ids are page-wide). */}
+      <svg {...svgProps}>
         <defs>
           {(Object.keys(GLOW) as Tone[]).map((t) => (
             <radialGradient key={`g-${t}`} id={`${uid}-glow-${t}`}>
@@ -226,35 +254,47 @@ export function StringLights({ variant = "birthday", intense = false }: { varian
             <stop offset="1" stopColor="#ffcf6b" stopOpacity="0" />
           </radialGradient>
         </defs>
+      </svg>
 
-        {/* warm light pooling under each loop */}
-        {loops.map((a) => (
-          <ellipse key={`pool-${a}`} cx={a + span / 2} cy={LIGHTS_H - 8} rx={span * 0.42} ry={9}
-            fill={`url(#${uid}-pool)`} className="bday-pool opacity-[0.1] dark:opacity-[0.3]" />
-        ))}
+      {/* warm light pooling under each loop */}
+      {loops.map((a) => (
+        <div key={`pool-${a}`} className={cn(PIECE, "bday-pool opacity-[0.1] dark:opacity-[0.3]")}
+          style={{ ...PIECE_SIZE, transformOrigin: `${a + span / 2}px ${LIGHTS_H - 8}px` }}>
+          <svg {...svgProps}><ellipse cx={a + span / 2} cy={LIGHTS_H - 8} rx={span * 0.42} ry={9} fill={`url(#${uid}-pool)`} /></svg>
+        </div>
+      ))}
 
-        {/* wire — each loop lifts with the gust (scaled toward its pins) */}
-        {loops.map((a) => (
-          <path key={`wire-${a}`} d={`M${a} ${PIN_Y} Q${a + span / 2} ${PIN_Y + SAG * 2} ${a + span} ${PIN_Y}`} fill="none"
-            className="bday-wire stroke-[#6b5a3a] dark:stroke-[#9c8656]" strokeWidth={0.9}
-            style={{ transformOrigin: `${a}px ${PIN_Y}px`, animationDelay: gustDelay(a + span / 2) }} />
-        ))}
+      {/* wire — each loop lifts with the gust (scaled toward its pins) */}
+      {loops.map((a) => (
+        <div key={`wire-${a}`} className={cn(PIECE, "bday-wire")}
+          style={{ ...PIECE_SIZE, transformOrigin: `${a}px ${PIN_Y}px`, animationDelay: gustDelay(a + span / 2) }}>
+          <svg {...svgProps}>
+            <path d={`M${a} ${PIN_Y} Q${a + span / 2} ${PIN_Y + SAG * 2} ${a + span} ${PIN_Y}`} fill="none"
+              className="stroke-[#6b5a3a] dark:stroke-[#9c8656]" strokeWidth={0.9} />
+          </svg>
+        </div>
+      ))}
 
-        {bulbs.map((b, i) => {
-          const top = b.y + b.lead;                // socket top
-          const glassTop = top + 3;
-          const cy = b.globe ? glassTop + 4.4 : glassTop + 5.5;
-          const loopMid = b.x < span ? span / 2 : span * 1.5;
-          const tone: Tone = xmas ? XMAS_TONES[i % XMAS_TONES.length]
-            : variant === "brand" ? BRAND_TONES[i % BRAND_TONES.length]
-            : b.gold ? "gold" : "warm";
-          return (
-            // rides the wire's lift…
-            <g key={i} className="bday-bulb-lift" style={{ ["--lift" as string]: `${b.depth}px`, animationDelay: gustDelay(loopMid) }}>
-              {/* …and swings from where it hangs */}
-              <g className="bday-swing" style={{ transformOrigin: `${b.x}px ${b.y}px`, ["--tilt" as string]: `${b.tilt}deg`, animationDelay: gustDelay(b.x) }}>
-                <g className={flicker === i ? "bday-flicker" : undefined}>
-                  <circle cx={b.x} cy={cy} r={intense ? 13 : 10} fill={`url(#${uid}-glow-${tone})`} className="bday-glow" style={{ animationDelay: `${(i * 0.73) % 3.6}s` }} />
+      {bulbs.map((b, i) => {
+        const top = b.y + b.lead;                // socket top
+        const glassTop = top + 3;
+        const cy = b.globe ? glassTop + 4.4 : glassTop + 5.5;
+        const loopMid = b.x < span ? span / 2 : span * 1.5;
+        const tone: Tone = xmas ? XMAS_TONES[i % XMAS_TONES.length]
+          : variant === "brand" ? BRAND_TONES[i % BRAND_TONES.length]
+          : b.gold ? "gold" : "warm";
+        return (
+          // rides the wire's lift…
+          <div key={i} className={cn(PIECE, "bday-lift")} style={{ width: LIGHTS_W, height: b.depth, animationDelay: gustDelay(loopMid) }}>
+            {/* …and swings from where it hangs (resting tilt, the swing on top) */}
+            <div className={PIECE} style={{ ...PIECE_SIZE, transformOrigin: `${b.x}px ${b.y}px`, transform: `rotate(${b.tilt}deg)` }}>
+            <div className={cn(PIECE, "bday-sway")} style={{ ...PIECE_SIZE, transformOrigin: `${b.x}px ${b.y}px`, animationDelay: gustDelay(b.x) }}>
+              <div className={cn(PIECE, flicker === i && "bday-flicker")} style={PIECE_SIZE}>
+                {/* the glow twinkles on its own layer */}
+                <div className={cn(PIECE, "bday-glow")} style={{ ...PIECE_SIZE, animationDelay: `${(i * 0.73) % 3.6}s` }}>
+                  <svg {...svgProps}><circle cx={b.x} cy={cy} r={intense ? 13 : 10} fill={`url(#${uid}-glow-${tone})`} /></svg>
+                </div>
+                <svg {...svgProps}>
                   <line x1={b.x} y1={b.y} x2={b.x} y2={top} className="stroke-[#6b5a3a] dark:stroke-[#9c8656]" strokeWidth={0.8} />
                   <rect x={b.x - 1.7} y={top} width={3.4} height={3.2} rx={0.6} className="fill-[#4a3d26] dark:fill-[#7d6a44]" />
                   {b.globe ? (
@@ -267,30 +307,35 @@ export function StringLights({ variant = "birthday", intense = false }: { varian
                   <path d={`M${b.x - 1.3} ${cy + 0.6} L${b.x - 0.4} ${cy - 0.8} L${b.x + 0.4} ${cy + 0.6} L${b.x + 1.3} ${cy - 0.8}`}
                     fill="none" stroke="#ff9d2e" strokeWidth={0.6} strokeLinecap="round" strokeLinejoin="round" />
                   <ellipse cx={b.x - 1.6} cy={cy - 1.8} rx={0.8} ry={1.4} fill="#ffffff" opacity={0.75} />
-                </g>
-              </g>
-            </g>
-          );
-        })}
+                </svg>
+              </div>
+            </div>
+            </div>
+          </div>
+        );
+      })}
 
-        {xmas && loops.flatMap((a, li) => BAUBLES.map((bb, bi) => {
-          const t = li ? 1 - bb.t : bb.t;
-          const depth = SAG * 4 * t * (1 - t);
-          const x = a + span * t, y = PIN_Y + depth;
-          const red = li ? !bb.red : bb.red;
-          const cy = y + 9.5;
-          return (
-            <g key={`bauble-${li}-${bi}`} className="bday-bulb-lift" style={{ ["--lift" as string]: `${depth}px`, animationDelay: gustDelay(a + span / 2) }}>
-              <g className="bday-swing" style={{ transformOrigin: `${x}px ${y}px`, ["--tilt" as string]: `${li ? 2 : -2}deg`, animationDelay: gustDelay(x) }}>
-                <line x1={x} y1={y} x2={x} y2={cy - 6} stroke="#c9a227" strokeWidth={0.6} />
-                <rect x={x - 1.6} y={cy - 6.4} width={3.2} height={2} rx={0.5} fill="#d4a017" />
-                <circle cx={x} cy={cy} r={4.8} fill={`url(#${uid}-bauble-${red ? "red" : "gold"})`} />
-                <ellipse cx={x - 1.7} cy={cy - 1.8} rx={1} ry={1.6} fill="#ffffff" opacity={0.6} />
-              </g>
-            </g>
-          );
-        }))}
-      </svg>
+      {xmas && loops.flatMap((a, li) => BAUBLES.map((bb, bi) => {
+        const t = li ? 1 - bb.t : bb.t;
+        const depth = SAG * 4 * t * (1 - t);
+        const x = a + span * t, y = PIN_Y + depth;
+        const red = li ? !bb.red : bb.red;
+        const cy = y + 9.5;
+        return (
+          <div key={`bauble-${li}-${bi}`} className={cn(PIECE, "bday-lift")} style={{ width: LIGHTS_W, height: depth, animationDelay: gustDelay(a + span / 2) }}>
+            <div className={PIECE} style={{ ...PIECE_SIZE, transformOrigin: `${x}px ${y}px`, transform: `rotate(${li ? 2 : -2}deg)` }}>
+            <div className={cn(PIECE, "bday-sway")} style={{ ...PIECE_SIZE, transformOrigin: `${x}px ${y}px`, animationDelay: gustDelay(x) }}>
+            <svg {...svgProps}>
+              <line x1={x} y1={y} x2={x} y2={cy - 6} stroke="#c9a227" strokeWidth={0.6} />
+              <rect x={x - 1.6} y={cy - 6.4} width={3.2} height={2} rx={0.5} fill="#d4a017" />
+              <circle cx={x} cy={cy} r={4.8} fill={`url(#${uid}-bauble-${red ? "red" : "gold"})`} />
+              <ellipse cx={x - 1.7} cy={cy - 1.8} rx={1} ry={1.6} fill="#ffffff" opacity={0.6} />
+            </svg>
+            </div>
+            </div>
+          </div>
+        );
+      }))}
     </div>
   );
 }
@@ -309,105 +354,9 @@ export function BirthdayBadge({ className }: { className?: string }) {
 // up through the parent (sidebar / topbar), swaying on their strings. Canvas,
 // moved by elapsed time (no stutter on a dropped frame), off under reduced motion.
 
-const BALLOON_COLORS: [string, string, string][] = [
-  // highlight, body, shade
-  ["#fbe39a", "#e0a91b", "#a87a0c"],   // gold
-  ["#ffc28f", "#f08a24", "#b85d0c"],   // orange
-  ["#b3c2ff", "#4c6ef5", "#2c46b8"],   // blue
-];
-
-type Balloon = { x: number; y: number; r: number; vy: number; phase: number; sway: number; c: number };
-
 export function Balloons({ count = 8, className }: { count?: number; className?: string }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const canvas = ref.current;
-    if (!canvas) return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    let w = 0, h = 0;
-    let balloons: Balloon[] = [];
-    const resize = () => {
-      const oldW = w;
-      w = canvas.clientWidth; h = canvas.clientHeight;
-      canvas.width = w * dpr; canvas.height = h * dpr;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (oldW > 0 && w > 0 && oldW !== w) for (const b of balloons) b.x *= w / oldW;
-    };
-    resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(canvas);
-    const spawn = (anywhere: boolean): Balloon => {
-      const r = 4.5 + Math.random() * 3.5;
-      return {
-        x: 8 + Math.random() * Math.max(w - 16, 1),
-        y: anywhere ? Math.random() * h : h + r * 4 + Math.random() * 40,
-        r, vy: 0.18 + Math.random() * 0.22,
-        phase: Math.random() * Math.PI * 2, sway: 0.25 + Math.random() * 0.35,
-        c: Math.floor(Math.random() * BALLOON_COLORS.length),
-      };
-    };
-    balloons = Array.from({ length: count }, () => spawn(true));
-
-    const draw = (b: Balloon) => {
-      const [hi, body, shade] = BALLOON_COLORS[b.c];
-      const tilt = Math.sin(b.phase) * 0.12;
-      ctx.save();
-      ctx.translate(b.x, b.y);
-      ctx.rotate(tilt);
-      // string — a lazy S that trails below and swings opposite the tilt
-      ctx.strokeStyle = "rgba(140,140,160,0.55)";
-      ctx.lineWidth = 0.7;
-      ctx.beginPath();
-      ctx.moveTo(0, b.r * 1.2 + 1.5);
-      ctx.bezierCurveTo(-b.r * 0.6, b.r * 2.2, b.r * 0.6, b.r * 3, -tilt * 20, b.r * 4.2);
-      ctx.stroke();
-      // knot
-      ctx.fillStyle = shade;
-      ctx.beginPath();
-      ctx.moveTo(0, b.r * 1.15);
-      ctx.lineTo(-1.6, b.r * 1.2 + 2);
-      ctx.lineTo(1.6, b.r * 1.2 + 2);
-      ctx.closePath();
-      ctx.fill();
-      // body
-      const g = ctx.createRadialGradient(-b.r * 0.35, -b.r * 0.45, b.r * 0.15, 0, 0, b.r * 1.3);
-      g.addColorStop(0, hi);
-      g.addColorStop(0.55, body);
-      g.addColorStop(1, shade);
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, b.r, b.r * 1.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // shine
-      ctx.fillStyle = "rgba(255,255,255,0.55)";
-      ctx.beginPath();
-      ctx.ellipse(-b.r * 0.38, -b.r * 0.45, b.r * 0.18, b.r * 0.32, -0.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    };
-
-    let raf = 0;
-    let last = performance.now();
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
-      const k = Math.min(now - last, 100) / 16.667;
-      last = now;
-      if (document.hidden) return;
-      ctx.clearRect(0, 0, w, h);
-      for (let i = 0; i < balloons.length; i++) {
-        const b = balloons[i];
-        b.y -= b.vy * k;
-        b.phase += 0.02 * k;
-        b.x += Math.sin(b.phase) * b.sway * 0.4 * k;
-        if (b.y + b.r * 5 < 0) balloons[i] = spawn(false);
-        draw(balloons[i]);
-      }
-    };
-    raf = requestAnimationFrame(tick);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
-  }, [count]);
-  return <canvas ref={ref} aria-hidden className={cn("pointer-events-none absolute inset-0 h-full w-full [will-change:transform]", className)} />;
+  // Drawn off the main thread (see decorCanvas.ts).
+  const ref = useRef<HTMLDivElement>(null);
+  useDecorCanvas(ref, "balloons", count);
+  return <div ref={ref} aria-hidden className={cn("pointer-events-none absolute inset-0 h-full w-full", className)} />;
 }

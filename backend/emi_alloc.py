@@ -44,6 +44,7 @@ from sqlalchemy.orm import Session
 
 import models
 from cost_units import WORKING_DAYS_PER_MONTH
+from read_memo import per_pass
 
 Month = tuple[int, int]
 WINDOW_MONTHS = 6
@@ -236,6 +237,7 @@ def normal_km(month_km: dict[Month, float], month: Month, first_day: date | None
     return (sum(used) / len(used), len(used)) if used else (0.0, 0)
 
 
+@per_pass
 def normal_km_all(db: Session, month: Month | None = None) -> dict[str, tuple[float, int]]:
     """{truck business id: (normal km a month, months it's based on)} as of
     `month` (default: this month) — what Advanced divides monthly costs by

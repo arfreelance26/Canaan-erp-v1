@@ -735,6 +735,8 @@ TripEditEventType = Literal[
     "Booking Created", "Booking Edited", "Trip Sheet Saved", "Trip Updated",
     "Trip Closed", "Verification Confirmed", "Verification Rejected",
     "Trip Deleted", "Trip Restored",
+    "Sheet Delivered", "Sheet Delivery Undone", "Sheet Received", "Sheet Rejected", "Sheet Not Received",
+    "Sheet Reported Missing", "Advance Checked", "LR Saved", "Resubmitted for Verification",
 ]
 
 
@@ -1162,7 +1164,7 @@ class DriverAttendanceEditEventListOut(BaseModel):
     created_at: datetime
 
 
-StaffAttendanceEditEventType = Literal["Attendance Marked", "Attendance Updated"]
+StaffAttendanceEditEventType = Literal["Attendance Marked", "Attendance Updated", "Shift Closed", "Shift Resumed"]
 
 
 class StaffAttendanceEditEventListOut(BaseModel):

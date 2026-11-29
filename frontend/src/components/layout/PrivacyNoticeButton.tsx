@@ -54,7 +54,7 @@ export function PrivacyNoticeButton() {
         aria-label="Privacy & monitoring notice"
         title="Privacy & monitoring notice"
         onClick={() => setOpen(true)}
-        className="group relative flex h-10 w-10 items-center justify-center rounded-full border border-separator-border bg-background-primary-default text-text-secondary shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] transition duration-300 hover:border-purple-border hover:bg-purple-surface-strong hover:text-purple-text hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] focus:outline-none focus:ring-4 focus:ring-purple-solid/10"
+        className="group relative flex h-10 w-10 items-center justify-center rounded-full border border-separator-border bg-background-primary-default text-text-secondary shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] transition duration-300 hover:border-purple-border hover:bg-purple-surface-strong hover:text-purple-text hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] focus:outline-none focus-visible:ring-4 focus-visible:ring-purple-solid/10"
       >
         <Info className="h-5 w-5 transition-transform duration-300" />
       </button>

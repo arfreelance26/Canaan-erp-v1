@@ -21,7 +21,8 @@ When one trip of a journey has no loaded km at all, the journey's sheet km are
 split by planned share instead (journey.split), source "sheet".
 
 Safety rule (a typo, e.g. the hire typed into Approx KM): an Approx KM (or route
-km) over 3,000 km, or more than 3 x what its sheet ran, isn't trusted - the trip
+km) over 3,000 km, or more than 2 x (and 50 km over) what its sheet ran - one
+loaded leg can't run further than its whole sheet - isn't trusted - the trip
 falls back to the next source and is listed in Plan.ignored (the page warns).
 """
 from __future__ import annotations
@@ -49,7 +50,9 @@ class Plan:
 
 
 MAX_ONE_WAY = 3000      # no trip from here runs further one way
-SHEET_TIMES = 3         # an Approx KM over 3 x what its sheet ran is a typo
+SHEET_TIMES = 2         # one loaded leg can't run further than its whole sheet: over 2 x is a typo
+                        # (between 1 x and 2 x either may be wrong: kept, the sheet flagged "short")
+SHEET_SLACK = 50        # ... and at least this many km over (a rough estimate on a short sheet isn't)
 SHEET_MIN = 50          # ... checked only against a sheet of some length
 
 
@@ -57,8 +60,8 @@ def distrust(km: float, sheet_km: float) -> str | None:
     """Why an Approx KM / route km can't be right (None: it can)."""
     if km > MAX_ONE_WAY:
         return f"over {MAX_ONE_WAY:,} km"
-    if sheet_km > SHEET_MIN and km > sheet_km * SHEET_TIMES:
-        return f"over {SHEET_TIMES} x the {sheet_km:,.0f} km its sheet ran"
+    if sheet_km > SHEET_MIN and km > sheet_km * SHEET_TIMES and km - sheet_km >= SHEET_SLACK:
+        return f"over {SHEET_TIMES:g} x the {sheet_km:,.0f} km its sheet ran"
     return None
 
 
@@ -214,7 +217,10 @@ def build(db: Session, sheets: list, trips_meta: dict[int, models.Trip]) -> Plan
         g = groups[hid]
         h = g[0]
         sk = sheet_km(h)
-        loads = [_loaded(m, routes, sk, plan.ignored) for m in g]
+        # A blank sheet (no readings) ran nothing the odometer shows: no route /
+        # Approx KM is charged on it (TRP-2334: an empty Erode sheet between
+        # sheets whose readings run on without a gap) - it stays "no km".
+        loads = [_loaded(m, routes, sk, plan.ignored) if sk > 0 else None for m in g]
         out: dict[int, dict] = {}
         if any(x is None for x in loads):
             if len(g) == 1:
@@ -250,7 +256,7 @@ def build(db: Session, sheets: list, trips_meta: dict[int, models.Trip]) -> Plan
         elif t.id in on_head:
             plan.trips[t.id] = group_km(on_head[t.id])[t.id]
         else:
-            x = _loaded(t, routes, sk, plan.ignored)
+            x = _loaded(t, routes, sk, plan.ignored) if sk > 0 else None   # blank sheet: see group_km
             if x is None:
                 plan.trips[t.id] = {"km": sk, "source": "sheet", "sheet_km": sk}
                 continue

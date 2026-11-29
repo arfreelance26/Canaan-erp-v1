@@ -12,11 +12,15 @@ same database as the app):
 How each route is measured:
   ends      the route's own map pins; else its addresses / names. A route with
             no origin takes the one its trips start from most (their pins too).
-            A name found in the app's place list (places.py) is pinned from there
-            for free; otherwise Geoapify looks it up by name and state.
+            A name we pinned ourselves (Admin's places, our CFS / yards, pinned
+            routes) is pinned from there for free; otherwise Geoapify looks it up
+            by name and state (never the India Post list: district middles and
+            namesake villages put DINDIGUL and METTUR tens of km off).
   the map   geo_distance.road_distance (truck road km), the same as the Assign
             Trip form; every answer is cached, so a re-run costs nothing for
             routes already looked up.
+  namesakes a route no trip has used yet, whose To is a name found in several
+            districts, isn't saved (nothing to check the map's pick against).
   saved     only when the map is sure (both ends found exactly) with nothing to
             double-check (no warnings: wrong state, off-road pin...), AND the km
             fits what the route's trips really ran: between 0.3x and 1.15x the
@@ -55,6 +59,11 @@ sys.path.insert(0, os.path.dirname(HERE))
 SCRIPT_NAME = "Route distance script"      # how its Geoapify use shows on Admin's usage line
 PER_ROUTE = 5                              # the most one route can cost (2 lookups + route + a retry)
 SHEET_LOW, SHEET_HIGH = 0.3, 1.15          # the km must be this share of its trips' middle sheet km
+# A there-and-back sheet runs twice the route plus some yard / CFS moves (up to
+# YARD_KM), so one way can't be much under (sheet - YARD_KM) / 2. The map is
+# sure of itself even when it found a namesake village (SARAVANAMPATTI near
+# Karur: 241 km, trips ran 772; KUNNATHUR near Trichy: 250 km, trips ran 703).
+YARD_KM, HALF_LOW = 120, 0.9
 
 
 def _pin(lat, lon):
@@ -65,10 +74,19 @@ def _clean(s) -> str:
     return " ".join((s or "").replace("\n", " ").split())
 
 
+# Only pins someone placed on purpose are taken from the place list: Admin's
+# added places, our CFS / yard facilities, pinned customer routes. The India
+# Post part of the list is no good for this: a "district" pin is the middle of
+# the district (DINDIGUL 40 km off the town: 253 km instead of ~205), and a
+# lone post office can be a namesake village (METTUR near Tirunelveli: Chennai
+# -> Mettur 681 km instead of ~350). Those names go to the map instead, which
+# checks the state and how exactly the name matched.
+OWN_KINDS = ("added", "facility", "route")
+
+
 def place_pin(db, name: str, state: str | None):
-    """A free pin for a place name from the app's place list, or None when the
-    name isn't there or is ambiguous (the same name in several districts, none of
-    them the district itself)."""
+    """A free pin for a place name that we pinned ourselves (OWN_KINDS), or None:
+    the map service looks the name up instead."""
     import places
     if not name or not state:
         return None
@@ -77,17 +95,11 @@ def place_pin(db, name: str, state: str | None):
     except Exception:
         return None
     key = places.sound(name)
-    same = [h for h in hits if places.sound(h["name"]) == key and h.get("lat") is not None]
-    if not same:
-        return None
-    best = [h for h in same if h.get("kind") in ("district", "alias", "added", "facility", "route")]
-    if best:
-        h = best[0]
-    elif len({h.get("district") for h in same}) == 1:
-        h = same[0]
-    else:
-        return None
-    return (float(h["lat"]), float(h["lon"]))
+    same = [h for h in hits if places.sound(h["name"]) == key and h.get("lat") is not None
+            and h.get("kind") in OWN_KINDS]
+    if len({(round(float(h["lat"]), 3), round(float(h["lon"]), 3)) for h in same}) != 1:
+        return None                  # not ours, or ours in two different spots
+    return (float(same[0]["lat"]), float(same[0]["lon"]))
 
 
 def to_part(name: str) -> str:
@@ -116,9 +128,25 @@ def misfit(km: float, middle: float | None) -> str | None:
         return None
     if km > middle * SHEET_HIGH:
         return f"longer than its trips ran: their sheets' middle is {middle:,.0f} km"
+    if middle > 2 * YARD_KM and km < HALF_LOW * (middle - YARD_KM) / 2:
+        return f"too short for what its trips ran: their sheets' middle is {middle:,.0f} km (a namesake place?)"
     if km < middle * SHEET_LOW:
         return f"far shorter than its trips ran: their sheets' middle is {middle:,.0f} km"
     return None
+
+
+def namesakes(name: str, state: str | None) -> int:
+    """How many districts of the state have a place by this name (India Post
+    list) - 0 when the name is a district itself (TIRUPPUR: the town is meant)."""
+    import places
+    st = places.state_name(state)
+    if not st or not name:
+        return 0
+    key = places.sound(name)
+    hits = [e for e in places._load(st) if e["_s"] == key]
+    if any(e["kind"] in ("district", "alias") for e in hits):
+        return 0
+    return len({e["district"] for e in hits})
 
 
 def route_ends(db, r) -> dict:
@@ -233,6 +261,9 @@ def _measure_all(db, todo, used, customers, me, apply, max_credits, rows, counts
                 row["km"] = km
                 warnings = m.get("warnings") or []
                 odd = misfit(km, middle.get(r.id))
+                if not odd and not middle.get(r.id) and not e["d_list"] and namesakes(e["d_addr"], e["d_state"]) > 1:
+                    odd = (f"no trips to check it against, and {e['d_addr']} is the name of places in "
+                           f"{namesakes(e['d_addr'], e['d_state'])} districts: pin it on the map")
                 if not m.get("sure") or warnings or km < 1 or odd:
                     row.update(result="rough", note=" | ".join(warnings + ([odd] if odd else [])) or "a place wasn't found exactly")
                 else:

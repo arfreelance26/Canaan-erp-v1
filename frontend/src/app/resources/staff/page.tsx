@@ -1,5 +1,6 @@
 "use client";
 
+import { sameOr } from "@/lib/same";
 import { useEffect, useState } from "react";
 import { RiAddLine as Plus, RiGroupLine as Users, RiHistoryLine as History, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiArrowGoBackLine as Undo2, RiLockLine as Lock, RiLockUnlockLine as LockOpen } from "@remixicon/react";
 import { useAuth } from "@/context/AuthContext";
@@ -69,7 +70,7 @@ export default function StaffPage() {
     setFreezeHistoryOpen(true);
     setFreezeHistoryLoading(true);
     staffApi.listFreezeEvents()
-      .then(setFreezeEvents)
+      .then((v) => setFreezeEvents((p) => sameOr(p, v)))   // unchanged → no re-render
       .catch(() => {})
       .finally(() => setFreezeHistoryLoading(false));
   }

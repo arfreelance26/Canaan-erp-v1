@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from cost_units import DAYS_PER_MONTH, WORKING_DAYS_PER_MONTH, per_km_advanced
 import models, schemas
+from read_memo import per_pass, whole_call
 
 router = APIRouter(prefix="/running-cost", tags=["Running Cost Calculator"])
 
@@ -280,6 +281,7 @@ def _manual_cost_live(db: Session, include_removed: bool = True) -> dict[str, di
     return out
 
 
+@per_pass
 def manual_cost_parts(db: Session) -> tuple[dict[str, dict], bool]:
     """Manual Cost/KM per truck_business_id with its five parts, and whether it
     was worked out live on the server (True) or taken from the figures the
@@ -404,6 +406,7 @@ def _truck_run_monthly_avg_all(db: Session) -> dict[str, float]:
     return {vid: st["monthly_avg"] for vid, st in truck_run_stats_all(db).items()}
 
 
+@per_pass
 def _fuel_base_price(db: Session) -> float:
     """Diesel price per litre from Maintenance → Fuel History's base config."""
     fuel_cfg = db.query(models.FuelBaseConfig).first()
@@ -434,6 +437,7 @@ def adblue_price_by_truck(db: Session) -> dict[int, float]:
     }
 
 
+@per_pass
 def _auto_adblue_per_km_all(db: Session) -> dict[str, float]:
     """Basic/Advanced AdBlue cost per km, keyed by trucks.id (as string) —
     exactly like diesel: the truck's AdBlue price ÷ its lifetime-average AdBlue
@@ -447,6 +451,7 @@ def _auto_adblue_per_km_all(db: Session) -> dict[str, float]:
     }
 
 
+@per_pass
 def _auto_fuel_per_km_all(db: Session) -> dict[str, float]:
     """Basic/Advanced "Mileage" cost per km, keyed by trucks.id (as string):
     Fuel History diesel price ÷ the truck's lifetime-average mileage (km/L)."""
@@ -464,6 +469,26 @@ def _auto_fuel_per_km_all(db: Session) -> dict[str, float]:
 COST_PARTS = ("emi", "fuel", "adblue", "tyre", "maintenance", "compliance")
 
 
+@per_pass
+def _advanced_tyre_per_km(db: Session) -> dict[int, float]:
+    """Advanced tyre cost per truck = sum(currently-fitted tyre cost ÷ its type's range_km)."""
+    range_by_type = {r.tyre_type: r.range_km for r in db.query(models.TyreRangeConfig).all() if r.range_km}
+    advanced_tyre_by_truck: dict[int, float] = {}
+    fitted = (
+        db.query(models.TyreFitmentRecord, models.TyreInventory)
+        .join(models.TyreInventory, models.TyreInventory.id == models.TyreFitmentRecord.tyre_id)
+        .filter(models.TyreFitmentRecord.removed_date.is_(None))
+        .all()
+    )
+    for fr, tyre in fitted:
+        range_km = range_by_type.get(tyre.tyre_type)
+        cost = float(tyre.cost or 0)
+        if cost > 0 and range_km and range_km > 0:
+            advanced_tyre_by_truck[fr.truck_id] = advanced_tyre_by_truck.get(fr.truck_id, 0.0) + cost / range_km
+    return advanced_tyre_by_truck
+
+
+@per_pass
 def _compute_basic_advanced_cost_per_km(db: Session, mode: str, with_parts: bool = False, include_removed: bool = False) -> dict:
     """{truck_business_id: cost/km} for Basic or Advanced. with_parts=True
     returns {truck_business_id: {"total": .., "emi": .., "fuel": .., "tyre": ..,
@@ -533,20 +558,7 @@ def _compute_basic_advanced_cost_per_km(db: Session, mode: str, with_parts: bool
         if cpm:
             basic_tyre_by_layout[q.tyre_layout] = basic_tyre_by_layout.get(q.tyre_layout, 0.0) + q.quantity * cpm
 
-    # Advanced tyre cost per truck = sum(currently-fitted tyre cost ÷ its type's range_km)
-    range_by_type = {r.tyre_type: r.range_km for r in db.query(models.TyreRangeConfig).all() if r.range_km}
-    advanced_tyre_by_truck: dict[int, float] = {}
-    fitted = (
-        db.query(models.TyreFitmentRecord, models.TyreInventory)
-        .join(models.TyreInventory, models.TyreInventory.id == models.TyreFitmentRecord.tyre_id)
-        .filter(models.TyreFitmentRecord.removed_date.is_(None))
-        .all()
-    )
-    for fr, tyre in fitted:
-        range_km = range_by_type.get(tyre.tyre_type)
-        cost = float(tyre.cost or 0)
-        if cost > 0 and range_km and range_km > 0:
-            advanced_tyre_by_truck[fr.truck_id] = advanced_tyre_by_truck.get(fr.truck_id, 0.0) + cost / range_km
+    advanced_tyre_by_truck = _advanced_tyre_per_km(db)
 
     result: dict[str, float | None] = {}
     for truck in trucks:
@@ -626,6 +638,7 @@ def get_run_stats(truck_business_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/cost-per-km")
+@whole_call
 def get_cost_per_km(db: Session = Depends(get_db)):
     """Returns {mode: {truck_business_id: cost_per_km}} for every truck."""
     manual, _ = manual_cost_parts(db)
@@ -684,6 +697,7 @@ def truck_cost_detail(db: Session, truck: models.Truck) -> dict:
 
 
 @router.get("/cost-breakdown-all")
+@whole_call
 def get_cost_breakdown_all(db: Session = Depends(get_db)):
     """{"Basic"|"Advanced": {truck_business_id: {total, emi, fuel, tyre,
     maintenance, compliance}}} for active trucks — the Running Cost
@@ -696,6 +710,7 @@ def get_cost_breakdown_all(db: Session = Depends(get_db)):
 
 
 @router.get("/cost-parts-per-km")
+@whole_call
 def get_cost_parts_per_km(db: Session = Depends(get_db)):
     """{mode: {truck_business_id: {"fuel": ₹/km, "tyre": ₹/km}}} — the
     calculator's "Mileage" and "Tyre Charges" lines for every truck. Truck
@@ -716,6 +731,7 @@ def get_cost_parts_per_km(db: Session = Depends(get_db)):
 
 
 @router.get("/cost-parts-all")
+@whole_call
 def get_cost_parts_all(db: Session = Depends(get_db)):
     """{mode: {truck_business_id: {total, fuel, emi, tyre, maintenance,
     compliance, parts_known}}} for every truck incl. sold/deleted — the
@@ -747,6 +763,7 @@ def get_cost_parts_all(db: Session = Depends(get_db)):
 
 
 @router.get("/mileage-cost-per-km")
+@whole_call
 def get_mileage_cost_per_km(db: Session = Depends(get_db)):
     """Returns {mode: {truck_business_id: diesel cost per km}} — the "Mileage"
     line of each truck in the Running Cost Calculator (diesel price ÷ km/L).

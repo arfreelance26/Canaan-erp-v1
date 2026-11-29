@@ -1131,16 +1131,16 @@ class StaffAttendance(Base):
 
 
 class StaffAttendanceEditEvent(Base):
-    """Only the Admin-override path (mark_staff_attendance/update_staff_attendance
-    on the Staff Attendance page) is logged here — a self-mark/close-shift is
-    always the staff member acting on their own record, so there's no "who did
-    this to someone else" question to answer there."""
+    """Only Admin changes to someone else's attendance are logged here: marking or
+    updating it on the Staff Attendance page, and closing or resuming their shift.
+    A self-mark/close-shift is the staff member acting on their own record, so
+    there's no "who did this to someone else" question to answer there."""
     __tablename__ = "staff_attendance_edit_events"
     id = Column(Integer, primary_key=True, autoincrement=True)
     staff_id = Column(Integer, nullable=False)
     staff_name = Column(String(100), nullable=False)
     date = Column(Date, nullable=False)
-    event = Column(Enum("Attendance Marked", "Attendance Updated"), nullable=False)
+    event = Column(Enum("Attendance Marked", "Attendance Updated", "Shift Closed", "Shift Resumed"), nullable=False)
     actor_name = Column(String(100), nullable=False)
     actor_role = Column(String(50), nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
@@ -1569,7 +1569,8 @@ class ActivityEvent(Base):
 class ActivityMinute(Base):
     """Read counts: how many times a person loaded a route in a given minute."""
     __tablename__ = "activity_minutes"
-    __table_args__ = (Index("ix_activity_minute_time", "minute"),)
+    __table_args__ = (Index("ix_activity_minute_time", "minute"),
+                      Index("ix_activity_minute_user_last", "user_key", "last_at"))
 
     user_key = Column(String(64), primary_key=True)
     route = Column(String(200), primary_key=True)
@@ -2437,6 +2438,9 @@ class TripEditEvent(Base):
         "Booking Created", "Booking Edited", "Trip Sheet Saved", "Trip Updated",
         "Trip Closed", "Verification Confirmed", "Verification Rejected",
         "Trip Deleted", "Trip Restored",
+        # Sheet Collection / Reconciliation steps (see trips._log_sheet_event)
+        "Sheet Delivered", "Sheet Delivery Undone", "Sheet Received", "Sheet Rejected", "Sheet Not Received",
+        "Sheet Reported Missing", "Advance Checked", "LR Saved", "Resubmitted for Verification",
     ), nullable=False)
     actor_name = Column(String(100), nullable=False)
     actor_role = Column(String(50), nullable=True)

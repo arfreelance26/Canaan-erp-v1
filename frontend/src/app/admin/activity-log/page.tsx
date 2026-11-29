@@ -1,6 +1,8 @@
 "use client";
 
+import { setVisibleInterval } from "@/lib/visible-interval";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { sameOr } from "@/lib/same";
 import { useRouter } from "next/navigation";
 import { RiPulseLine as Activity, RiAlertLine as AlertTriangle, RiArrowUpLine as ArrowUp, RiFileList3Line as ClipboardList, RiEyeLine as Eye, RiLoader4Line as Loader2, RiComputerLine as Monitor, RiPauseLine as Pause, RiPlayLine as Play, RiShieldFlashLine as ShieldAlert, RiCloseLine as X } from "@remixicon/react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -257,8 +259,10 @@ export default function ActivityLogPage() {
         notesApi.adminUsage().catch(() => null),
       ]);
       if (n) setNotesUsage(n);
-      setSummary(s);
-      setOverview(o);
+      // sameOr: an unchanged refresh keeps the same data, so the tables and the
+      // chart aren't drawn again for nothing.
+      setSummary((p) => sameOr(p, s));
+      setOverview((p) => sameOr(p, o));
       setUpdatedAt(Date.now());
     } catch {
       /* keep showing the last good data */
@@ -415,8 +419,7 @@ export default function ActivityLogPage() {
 
   useEffect(() => {
     if (!liveActive) return;
-    const id = window.setInterval(() => liveRef.current.refreshLive(), FALLBACK_POLL_MS);
-    return () => window.clearInterval(id);
+    return setVisibleInterval(() => liveRef.current.refreshLive(), FALLBACK_POLL_MS);
   }, [liveActive]);
 
   useEffect(() => () => {
@@ -502,6 +505,24 @@ export default function ActivityLogPage() {
       setPreparingExport(false);
     }
   }
+
+  // The hourly chart depends only on the hourly figures. Typing in the search
+  // box, the filters and the "x min ago" clock re-draw this page; they no
+  // longer re-draw the chart (a Recharts chart is the costliest thing on it).
+  const hourly = overview?.hourly;
+  const hourChart = useMemo(() => (
+    <ResponsiveContainer width="100%" height="100%">
+      <BarChart data={hourly ?? []} margin={{ top: 4, right: 4, left: -16, bottom: 0 }}>
+        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(120,135,180,0.18)" />
+        <XAxis dataKey="hour" tickFormatter={(h: number) => String(h).padStart(2, "0")} tick={{ fontSize: 11, fill: CHART_TICK }} stroke={CHART_AXIS} interval={1} />
+        <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: CHART_TICK }} stroke={CHART_AXIS} />
+        <Tooltip cursor={{ fill: "rgba(120,135,180,0.14)" }} content={<HourTooltip />} />
+        {CHART_SERIES.map((s) => (
+          <Bar key={s.key} dataKey={s.key} name={s.label} stackId="a" fill={s.color} />
+        ))}
+      </BarChart>
+    </ResponsiveContainer>
+  ), [hourly]);
 
   if (!user || !isAdmin) return null;
   if (dashLoading && summary.length === 0 && !overview) {
@@ -659,17 +680,7 @@ export default function ActivityLogPage() {
           <h2 className="mb-1 text-body-semibold text-text-primary">Activity by hour</h2>
           <p className="mb-2 text-xs text-text-tertiary">Actions people took each hour (IST). Background screen refreshes aren&apos;t counted.</p>
           <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={overview?.hourly ?? []} margin={{ top: 4, right: 4, left: -16, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(120,135,180,0.18)" />
-                <XAxis dataKey="hour" tickFormatter={(h: number) => String(h).padStart(2, "0")} tick={{ fontSize: 11, fill: CHART_TICK }} stroke={CHART_AXIS} interval={1} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: CHART_TICK }} stroke={CHART_AXIS} />
-                <Tooltip cursor={{ fill: "rgba(120,135,180,0.14)" }} content={<HourTooltip />} />
-                {CHART_SERIES.map((s) => (
-                  <Bar key={s.key} dataKey={s.key} name={s.label} stackId="a" fill={s.color} />
-                ))}
-              </BarChart>
-            </ResponsiveContainer>
+            {hourChart}
           </div>
           <div className="mt-2 flex flex-wrap gap-3">
             {CHART_SERIES.map((s) => (

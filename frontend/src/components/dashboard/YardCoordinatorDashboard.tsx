@@ -26,6 +26,7 @@ import { plural } from "@/lib/plural";
 import type { Trip } from "@/types/trip";
 import type { Truck } from "@/types/truck";
 import type { MaintenanceRequest } from "@/types/maintenance-request";
+import { awaitingCollection } from "@/lib/trip-stage";
 
 const QUICK_LINKS = [
   { label: "Sheet Collection", href: "/trips/sheet-collection", icon: ClipboardList },
@@ -129,7 +130,7 @@ export function YardCoordinatorDashboard() {
   // Same rule as Sheet Collection: closed trips whose sheet isn't in yet, oldest first.
   const awaiting = useMemo(() =>
     trips
-      .filter((t) => (t as Trip & { hasClosure?: boolean }).hasClosure === true && t.tripSheetCollected === false)
+      .filter((t) => (t as Trip & { hasClosure?: boolean }).hasClosure === true && awaitingCollection(t))
       .sort((a, b) => (a.scheduledDate ?? "").localeCompare(b.scheduledDate ?? "")),
   [trips]);
   const rejected = useMemo(() => trips.filter((t) => t.tripSheetRejected), [trips]);

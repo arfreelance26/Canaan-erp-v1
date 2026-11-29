@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func
 from sqlalchemy.dialects.mysql import insert as mysql_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 import models
 import work_report
@@ -184,7 +184,8 @@ def _invoices(db: Session, day: date, today: date, previous: dict):
     made = db.query(I.invoice_no).join(T, T.id == I.trip_id).filter(I.invoice_date == day, T.deleted_at.is_(None)).all()
     trips = len(made)
     invoices = len({n for (n,) in made if n}) or trips
-    pending = pending_invoice_query(db).all()
+    # Their closures in one query (read below for the oldest waiting; one by one it was ~90 queries).
+    pending = pending_invoice_query(db).options(selectinload(models.Trip.closure)).all()
     lines = []
     if invoices:
         lines.append(_line(f"**Generated:** {_plural(invoices, 'invoice')}" + (f" ({trips} trips)" if trips != invoices else ""), "/trips/verification"))

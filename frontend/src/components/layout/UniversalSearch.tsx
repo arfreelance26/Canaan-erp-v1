@@ -19,6 +19,14 @@ export function UniversalSearch({ locked }: { locked?: boolean }) {
   const [used, setUsed] = useState(false);
   const [isMac, setIsMac] = useState(true);
 
+  // Fetch the window's code quietly once the app has settled, so even the
+  // first Ctrl+K opens at once instead of waiting for a download.
+  useEffect(() => {
+    const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number };
+    const t = window.setTimeout(() => (w.requestIdleCallback ? w.requestIdleCallback(preload, { timeout: 5000 }) : preload()), 4000);
+    return () => window.clearTimeout(t);
+  }, []);
+
   useEffect(() => {
     setIsMac(/mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent));
     const onKey = (e: KeyboardEvent) => {

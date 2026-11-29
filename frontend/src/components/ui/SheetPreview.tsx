@@ -21,6 +21,11 @@ import { cx } from "@/utils/cx";
 export type SheetView = "auto" | "table" | "cards";
 /** Tables wider than this become cards in "auto". */
 export const CARD_COLUMNS = 10;
+/** The narrowest a table column may get before its text is cut off: its 20px
+ *  padding plus one character (narrower, the cell's text is clipped). */
+export const MIN_COLUMN_PX = 30;
+/** How many columns fit a preview `width` px wide; past that even "table" shows cards (a phone). */
+export const columnsThatFit = (width: number) => Math.max(3, Math.floor(width / MIN_COLUMN_PX));
 
 type Cell = string;
 type Block =
@@ -113,9 +118,9 @@ export function readSheet(rows: Cell[][]): Block[] {
   return blocks;
 }
 
-/** Whether any table in these blocks is too wide for a table ("auto" would show cards). */
-export function hasWideTable(blocks: Block[]): boolean {
-  return blocks.some((b) => b.kind === "table" && b.cols.length > CARD_COLUMNS);
+/** Whether any table in these blocks has more than `limit` columns (so shows as cards). */
+export function hasWideTable(blocks: Block[], limit: number = CARD_COLUMNS): boolean {
+  return blocks.some((b) => b.kind === "table" && b.cols.length > limit);
 }
 
 // The font steps down as a table gets wider, so numbers stay on one line.
@@ -221,7 +226,9 @@ function PairsBlock({ rows }: { rows: Cell[][] }) {
   );
 }
 
-export function SheetPreview({ rows, view }: { rows: Cell[][]; view: SheetView }) {
+/** `fit`: how many columns fit the preview's width (columnsThatFit); a wider table
+ *  shows as cards even in "table", so nothing is cut off on a narrow window. */
+export function SheetPreview({ rows, view, fit }: { rows: Cell[][]; view: SheetView; fit?: number }) {
   const blocks = useMemo(() => readSheet(rows), [rows]);
   return (
     <div className="flex flex-col gap-3">
@@ -235,7 +242,7 @@ export function SheetPreview({ rows, view }: { rows: Cell[][]; view: SheetView }
           );
         }
         if (b.kind === "pairs") return <PairsBlock key={i} rows={b.rows} />;
-        const cards = view === "cards" || (view === "auto" && b.cols.length > CARD_COLUMNS);
+        const cards = view === "cards" || (view === "auto" && b.cols.length > CARD_COLUMNS) || (fit !== undefined && b.cols.length > fit);
         return (
           // overflow-clip (not hidden): rounds the corners without becoming a scroll box, so the heading still sticks.
           <div key={i} className={cx(!cards && "overflow-clip rounded-xl border border-separator-border bg-background-primary-default")}>

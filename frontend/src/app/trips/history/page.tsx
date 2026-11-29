@@ -61,6 +61,15 @@ const EDIT_EVENT_ICON: Record<TripEditEventRow["event"], typeof Plus> = {
   "Verification Rejected": XCircle,
   "Trip Deleted": Trash2,
   "Trip Restored": RotateCcw,
+  "Sheet Delivered": CheckCircle2,
+  "Sheet Delivery Undone": RotateCcw,
+  "Sheet Received": CheckCircle2,
+  "Sheet Rejected": XCircle,
+  "Sheet Not Received": XCircle,
+  "Sheet Reported Missing": XCircle,
+  "Advance Checked": CheckCircle2,
+  "LR Saved": ClipboardList,
+  "Resubmitted for Verification": RotateCcw,
 };
 
 const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
@@ -73,6 +82,15 @@ const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
   "Verification Rejected": "bg-danger-surface-strong text-danger-text",
   "Trip Deleted": "bg-danger-surface-strong text-danger-text",
   "Trip Restored": "bg-success-surface-strong text-success-text",
+  "Sheet Delivered": "bg-success-surface-strong text-success-text",
+  "Sheet Delivery Undone": "bg-warning-surface-strong text-warning-text",
+  "Sheet Received": "bg-success-surface-strong text-success-text",
+  "Sheet Rejected": "bg-danger-surface-strong text-danger-text",
+  "Sheet Not Received": "bg-danger-surface-strong text-danger-text",
+  "Sheet Reported Missing": "bg-danger-surface-strong text-danger-text",
+  "Advance Checked": "bg-accent-surface-strong text-accent-text",
+  "LR Saved": "bg-purple-surface-strong text-purple-text",
+  "Resubmitted for Verification": "bg-accent-surface-strong text-accent-text",
 };
 
 export default function TripHistoryPage() {

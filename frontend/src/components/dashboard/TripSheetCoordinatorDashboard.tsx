@@ -16,6 +16,7 @@ import type { Trip } from "@/types/trip";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { DashboardHero } from "@/components/dashboard/DashboardHero";
 import { plural } from "@/lib/plural";
+import { awaitingCollection } from "@/lib/trip-stage";
 const QUICK_LINKS = [
   { label: "Sheet Collection", href: "/trips/sheet-collection", icon: ClipboardList, color: "bg-accent-surface text-accent-text border-accent-border" },
 ];
@@ -69,7 +70,8 @@ export function TripSheetCoordinatorDashboard() {
   );
 
   const delivered  = useMemo(() => closedTrips.filter((t) => t.tripSheetCollected === true),  [closedTrips]);
-  const pending    = useMemo(() => closedTrips.filter((t) => t.tripSheetCollected === false), [closedTrips]);
+  // Sheets entered directly (no "Collected" tick) aren't waiting for the yard.
+  const pending    = useMemo(() => closedTrips.filter(awaitingCollection), [closedTrips]);
 
   // Delivered today (IST)
   const todayIST = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // "YYYY-MM-DD"

@@ -353,6 +353,32 @@ def online_now(db: Session) -> dict[str, dict]:
 LAST_SEEN_DAYS = 30
 
 
+def _first_minute_from(moment: datetime) -> datetime:
+    """The first whole minute at or after `moment`."""
+    floor = moment.replace(second=0, microsecond=0)
+    return floor if floor == moment else floor + timedelta(minutes=1)
+
+
+def _last_reads_since(db: Session, keys: list[str], since: datetime) -> list:
+    """Each person's latest read among the rows with minute >= since (what
+    presence always asked), answered from the (user_key, last_at) index with
+    one lookup per person instead of scanning every per-minute row.
+
+    last_at lies in [minute, minute + 60 s] (whole seconds, so a read late in
+    a minute rounds up to the next one). With C the first whole minute at or
+    after `since`, "minute >= C" is the same as "last_at > C", except for a
+    row of minute C whose reads all fell at exactly C, which the second, tiny
+    query (one minute, its own index) adds back."""
+    first = _first_minute_from(since)
+    rows = list(db.query(M.user_key, func.max(M.last_at))
+                .filter(M.user_key.in_(keys), M.last_at > first).group_by(M.user_key))
+    found = {k for k, _ in rows}
+    rows += [(k, last) for k, last in db.query(M.user_key, M.last_at)
+             .filter(M.minute == first, M.last_at == first, M.user_key.in_(keys)).distinct()
+             if k not in found]
+    return rows
+
+
 @router.get("/presence", dependencies=[Depends(require_roles())])
 def presence(db: Session = Depends(get_db)):
     """The Invite dialog: every staff member's status (active / idle / offline
@@ -366,8 +392,7 @@ def presence(db: Session = Depends(get_db)):
         list(db.query(E.user_key, func.max(E.created_at))
              .filter(E.user_key.in_(staff_keys), E.created_at >= since, E.kind != "login_failed")
              .group_by(E.user_key))
-        + list(db.query(M.user_key, func.max(M.last_at))
-               .filter(M.user_key.in_(staff_keys), M.minute >= since).group_by(M.user_key))
+        + _last_reads_since(db, staff_keys, since)
     ):
         if last and (key not in last_seen or last > last_seen[key]):
             last_seen[key] = last

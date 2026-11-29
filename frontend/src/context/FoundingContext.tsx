@@ -1,6 +1,8 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { setVisibleInterval } from "@/lib/visible-interval";
+import { sameOr } from "@/lib/same";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { foundingApi, type FoundingDay } from "@/lib/api";
 import { PREVIEW_EVENT } from "@/lib/celebration-preview";
@@ -48,7 +50,7 @@ export function FoundingProvider({ children }: { children: ReactNode }) {
     if (!uid) return Promise.resolve();
     return foundingApi.get()
       .then((r) => {
-        setInfo(r);
+        setInfo((p) => sameOr(p, r));
         try { setHidden(localStorage.getItem(dayKey(uid, r.date)) === "1"); } catch { setHidden(false); }
       })
       .catch(() => {});
@@ -58,10 +60,10 @@ export function FoundingProvider({ children }: { children: ReactNode }) {
     setHidden(false);
     if (!uid) { setInfo(null); return; }
     load();
-    const id = window.setInterval(load, REFRESH_MS);
+    const stop = setVisibleInterval(load, REFRESH_MS);
     window.addEventListener("focus", load);
     window.addEventListener(PREVIEW_EVENT, load);
-    return () => { window.clearInterval(id); window.removeEventListener("focus", load); window.removeEventListener(PREVIEW_EVENT, load); };
+    return () => { stop(); window.removeEventListener("focus", load); window.removeEventListener(PREVIEW_EVENT, load); };
   }, [uid, load]);
 
   const hideForToday = useCallback(() => {
@@ -71,8 +73,8 @@ export function FoundingProvider({ children }: { children: ReactNode }) {
   }, [info, uid]);
 
   const on = !!info?.active && !hidden;
-  return (
-    <FoundingContext.Provider value={{
+  // One object while nothing in it changes (each refetch re-rendered every reader).
+  const value = useMemo(() => ({
       festive: on,
       decorated: on && onDashboard,
       years: info?.years ?? 0,
@@ -83,7 +85,9 @@ export function FoundingProvider({ children }: { children: ReactNode }) {
       message: info?.message ?? "",
       signature: info?.signature ?? "",
       hideForToday,
-    }}>
+    }), [on, onDashboard, info, hideForToday]);
+  return (
+    <FoundingContext.Provider value={value}>
       {children}
     </FoundingContext.Provider>
   );

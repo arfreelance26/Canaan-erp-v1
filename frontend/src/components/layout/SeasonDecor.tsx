@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useDecorCanvas } from "./decorCanvas";
 
 // December festive decorations (see SeasonContext). Pointer-events-none
 // decoration; motion is CSS (bday-* keyframes in globals.css) or a small
@@ -112,9 +113,11 @@ export function PineGarland({ className }: { className?: string }) {
               </g>
             ))}
           </svg>
-          {/* Animated layer — just the swinging baubles, no filter (each draws
-              its own small shadow), so a frame of the swing is cheap. */}
-          <svg width={width} height={H} viewBox={`${left} 0 ${width} ${H}`} className="absolute inset-0 block">
+          {/* The swinging baubles — each its own small layer (no filter; each
+              draws its own small shadow), so the browser's compositor swings
+              them with no repaint. Same pivot as before: the top centre of the
+              bauble's drawing. */}
+          <svg width={0} height={0} className="absolute">
             <defs>
               <radialGradient id={`${uid}-red`} cx="35%" cy="30%">
                 <stop offset="0" stopColor="#ff8a80" /><stop offset="0.55" stopColor="#c62828" /><stop offset="1" stopColor="#7f1010" />
@@ -123,16 +126,21 @@ export function PineGarland({ className }: { className?: string }) {
                 <stop offset="0" stopColor="#fff1c4" /><stop offset="0.55" stopColor="#d4a017" /><stop offset="1" stopColor="#8a6610" />
               </radialGradient>
             </defs>
-            {parts.baubles.map((b) => (
-              <g key={`o${b.x}`} className="bday-flag" style={{ animationDelay: gustDelay(b.x) }}>
+          </svg>
+          {parts.baubles.map((b) => (
+            <div key={`o${b.x}`} className="bday-flag absolute" style={{
+              left: b.x - left - 8, top: b.y, width: 16, height: 26,
+              transformOrigin: "8.3px 2px", animationDelay: gustDelay(b.x),
+            }}>
+              <svg width={16} height={26} viewBox={`${b.x - 8} ${b.y} 16 26`} className="block overflow-visible">
                 <line x1={b.x} y1={b.y + 2} x2={b.x} y2={b.y + 9} stroke="#c9a227" strokeWidth={0.7} />
                 <circle cx={b.x + 0.6} cy={b.y + 17.4} r={5.4} className="fill-[rgba(15,23,42,0.18)] dark:fill-[rgba(0,0,0,0.45)]" />
                 <rect x={b.x - 1.8} y={b.y + 8.6} width={3.6} height={2.2} rx={0.6} fill="#d4a017" />
                 <circle cx={b.x} cy={b.y + 16} r={5.4} fill={`url(#${uid}-${b.red ? "red" : "gold"})`} />
                 <ellipse cx={b.x - 1.9} cy={b.y + 14} rx={1.1} ry={1.8} fill="#ffffff" opacity={0.6} />
-              </g>
-            ))}
-          </svg>
+              </svg>
+            </div>
+          ))}
         </>
       )}
     </div>
@@ -144,62 +152,10 @@ export function PineGarland({ className }: { className?: string }) {
 /** A few slow flakes drifting inside the parent (the topbar) only. */
 /** `glitter` swaps the snow for slow-falling gold specks (1–4 January). */
 export function Snowfall({ count = 24, className, glitter = false }: { count?: number; className?: string; glitter?: boolean }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const canvas = ref.current;
-    if (!canvas) return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    let w = 0, h = 0;
-    let flakes: { x: number; y: number; r: number; vy: number; phase: number; drift: number }[] = [];
-    const resize = () => {
-      const oldW = w;
-      w = canvas.clientWidth; h = canvas.clientHeight;
-      canvas.width = w * dpr; canvas.height = h * dpr;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      // The sidebar widens / narrows (collapse toggle): spread the flakes over
-      // the new width at once instead of leaving them bunched on one side.
-      if (oldW > 0 && w > 0 && oldW !== w) for (const f of flakes) f.x *= w / oldW;
-    };
-    resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(canvas);
-    flakes = Array.from({ length: count }, () => ({
-      x: Math.random() * w, y: Math.random() * h,
-      r: 0.9 + Math.random() * 1.6, vy: 0.12 + Math.random() * 0.22,
-      phase: Math.random() * Math.PI * 2, drift: 0.3 + Math.random() * 0.5,
-    }));
-    let raf = 0;
-    let last = performance.now();
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
-      // Move by real elapsed time (in 60fps-frame units), so a frame the
-      // browser drops doesn't freeze the snow for a beat. Capped so a long
-      // pause (tab in background) doesn't teleport everything.
-      const k = Math.min(now - last, 100) / 16.667;
-      last = now;
-      if (document.hidden) return;
-      const dark = document.documentElement.classList.contains("dark");
-      ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = glitter
-        ? (dark ? "rgba(243,217,139,0.9)" : "rgba(201,162,39,0.75)")
-        : (dark ? "rgba(255,255,255,0.85)" : "rgba(148,170,210,0.75)");
-      for (const f of flakes) {
-        f.y += f.vy * k;
-        f.phase += 0.012 * k;
-        f.x += Math.sin(f.phase) * f.drift * 0.35 * k;
-        if (f.y - f.r > h) { f.y = -f.r; f.x = Math.random() * w; }
-        ctx.beginPath();
-        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    };
-    raf = requestAnimationFrame(tick);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
-  }, [count, glitter]);
-  return <canvas ref={ref} aria-hidden className={cn("pointer-events-none absolute inset-0 h-full w-full [will-change:transform]", className)} />;
+  // Drawn off the main thread (see decorCanvas.ts).
+  const ref = useRef<HTMLDivElement>(null);
+  useDecorCanvas(ref, "snow", count, glitter);
+  return <div ref={ref} aria-hidden className={cn("pointer-events-none absolute inset-0 h-full w-full", className)} />;
 }
 
 // ── New Year's Day streamers ───────────────────────────────────────────────
@@ -246,15 +202,20 @@ export function Streamers({ className }: { className?: string }) {
             <path d={parts.silver} fill="none" stroke={`url(#${uid}-s)`} strokeWidth={2.6} strokeLinecap="round" />
             <path d={parts.gold} fill="none" stroke={`url(#${uid}-g)`} strokeWidth={3} strokeLinecap="round" />
           </svg>
-          <svg width={width} height={H} viewBox={`${left} 0 ${width} ${H}`} className="absolute inset-0 block">
-            {parts.curls.map((c) => (
-              <g key={c.x} className="bday-flag" style={{ animationDelay: gustDelay(c.x) }}>
+          {/* Each curl its own small layer, swung by the compositor from its
+              top (the curl is symmetric about its x, so that is the old pivot). */}
+          {parts.curls.map((c) => (
+            <div key={c.x} className="bday-flag absolute" style={{
+              left: c.x - left - 6, top: c.y, width: 12, height: c.len + 4,
+              transformOrigin: "6px 1px", animationDelay: gustDelay(c.x),
+            }}>
+              <svg width={12} height={c.len + 4} viewBox={`${c.x - 6} ${c.y} 12 ${c.len + 4}`} className="block overflow-visible">
                 <path
                   d={`M${c.x} ${c.y + 1} c 3 ${c.len * 0.2} -3 ${c.len * 0.4} 0 ${c.len * 0.6} s -3 ${c.len * 0.25} 0 ${c.len * 0.4}`}
                   fill="none" stroke={c.gold ? "#d4a017" : "#b8c0cc"} strokeWidth={1.6} strokeLinecap="round" />
-              </g>
-            ))}
-          </svg>
+              </svg>
+            </div>
+          ))}
         </>
       )}
     </div>
@@ -280,12 +241,17 @@ export function SantaSleigh({ onDone, className }: { onDone?: () => void; classN
   if (gone) return null;
   return (
     <div aria-hidden className={cn("pointer-events-none absolute inset-0 overflow-hidden", className)}>
-      <div className="santa-flight absolute top-[14px] text-[#1b2b5e] dark:text-[#f3d98b]">
-        <svg width="150" height="34" viewBox="0 0 150 34" fill="currentColor" className="santa-bob drop-shadow-[0_0_6px_rgba(243,217,139,0.55)]">
-          {/* sparkle trail */}
-          <g className="santa-trail" fill="#f3c94b">
+      {/* Flies on a full-width track moved by transform, and the sparkle
+          trail twinkles on its own layer — all run by the compositor. */}
+      <div className="santa-flight absolute inset-x-0 top-[14px] text-[#1b2b5e] dark:text-[#f3d98b]">
+        <div className="santa-bob relative h-[34px] w-[150px] drop-shadow-[0_0_6px_rgba(243,217,139,0.55)]">
+        {/* sparkle trail */}
+        <svg width="150" height="34" viewBox="0 0 150 34" className="santa-trail absolute inset-0 block">
+          <g fill="#f3c94b">
             <circle cx="4" cy="22" r="1.1" /><circle cx="12" cy="18" r="0.9" /><circle cx="20" cy="24" r="1.2" /><circle cx="27" cy="19" r="0.8" />
           </g>
+        </svg>
+        <svg width="150" height="34" viewBox="0 0 150 34" fill="currentColor" className="absolute inset-0 block">
           {/* sleigh */}
           <path d="M34 20 h26 c4 0 6 -3 6 -7 h4 c0 8 -4 13 -11 13 h-21 z" />
           <path d="M32 28 h32 c4 0 6 -1 7 -3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
@@ -308,6 +274,7 @@ export function SantaSleigh({ onDone, className }: { onDone?: () => void; classN
             </g>
           ))}
         </svg>
+        </div>
       </div>
     </div>
   );
