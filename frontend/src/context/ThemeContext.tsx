@@ -9,9 +9,10 @@ export type Theme = "light" | "dark";
 export const FONT_SCALE_STEPS = [0.9, 1, 1.1, 1.2, 1.3] as const;
 export type FontScale = (typeof FONT_SCALE_STEPS)[number];
 
-const THEME_KEY = "erp_theme";
+/** Where the chosen theme is saved (the login page reads it to pick its day or night scene). */
+export const THEME_KEY = "erp_theme";
 const FONT_KEY = "erp_font_scale";
-const DEFAULT_THEME: Theme = "dark";
+export const DEFAULT_THEME: Theme = "dark";
 const DEFAULT_SCALE: FontScale = 1;
 
 /** Pages that are always light, whatever the saved theme: the sign-in page

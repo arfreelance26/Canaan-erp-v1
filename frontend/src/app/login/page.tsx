@@ -18,6 +18,8 @@ import { LOGOUT_REASON_KEY } from "@/lib/api";
 import { Button } from "@/components/base/buttons/button";
 import { InputBase, TextField } from "@/components/base/input/input";
 import { useEnter } from "@/lib/motion";
+import { SCENE_FLOOR, SCENE_FLOOR_NIGHT, type LoginScene } from "@/lib/login-scene";
+import { DEFAULT_THEME, THEME_KEY } from "@/context/ThemeContext";
 import { cx } from "@/utils/cx";
 
 function useDeviceOS(): string {
@@ -48,6 +50,38 @@ const HIGHLIGHTS = [
   { Icon: RiTeamLine, lines: ["Stronger", "Together"] },
 ];
 
+/** Width (px) of the card's column on wide screens; the 3D scene frames the port in the rest. */
+const CARD_COLUMN = 500;
+
+/**
+ * The glass card's lens (Chromium): what's behind the card is softened, its
+ * colour lifted, and gently bent near the rim - pixels there are drawn from a little
+ * further in, like light through the thick edge of a glass slab. The bending
+ * comes from a displacement map: red ramps across each side edge, green across
+ * the top and bottom, neutral grey in the middle. Browsers that can't use an SVG
+ * filter behind an element get the plain frosted glass (styles/components.css).
+ */
+const GLASS_MAP =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" preserveAspectRatio="none">' +
+      '<defs><linearGradient id="x"><stop offset="0" stop-color="#ff0000"/><stop offset=".04" stop-color="#d00000"/><stop offset=".12" stop-color="#800000"/><stop offset=".88" stop-color="#800000"/><stop offset=".96" stop-color="#300000"/><stop offset="1" stop-color="#000000"/></linearGradient>' +
+      '<linearGradient id="y" x2="0" y2="1"><stop offset="0" stop-color="#00ff00"/><stop offset=".05" stop-color="#00d000"/><stop offset=".14" stop-color="#008000"/><stop offset=".86" stop-color="#008000"/><stop offset=".95" stop-color="#003000"/><stop offset="1" stop-color="#000000"/></linearGradient></defs>' +
+      '<rect width="100" height="100" fill="url(#x)"/><rect width="100" height="100" fill="url(#y)" style="mix-blend-mode:screen"/></svg>',
+  );
+function LiquidGlassFilter() {
+  return (
+    <svg aria-hidden="true" className="absolute size-0">
+      <filter id="login-glass-refract" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox" colorInterpolationFilters="sRGB">
+        <feImage href={GLASS_MAP} x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="map" />
+        <feGaussianBlur in="SourceGraphic" stdDeviation="0.018 0.022" result="blur" />
+        <feDisplacementMap in="blur" in2="map" scale="0.1" xChannelSelector="R" yChannelSelector="G" result="bent" />
+        <feColorMatrix in="bent" type="saturate" values="1.45" />
+      </filter>
+    </svg>
+  );
+}
+
 export default function LoginPage() {
   const { login, completeLogin } = useAuth();
   const deviceOS = useDeviceOS(); // "Windows" | "macOS" | "iOS" | "Android" | "Linux" | ...
@@ -58,6 +92,57 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   useEnter(pageRef);
+
+  // Wide screens get the 3D Port scene (lib/login-scene-3d.ts: three.js and the
+  // truck model, loaded after the card has drawn). Where it can't run (no WebGL,
+  // or the download fails) the page falls back to its classic navy brand panel.
+  // Phones get the sign-in card alone, as before.
+  const sceneHostRef = useRef<HTMLElement>(null);
+  const sceneRef = useRef<LoginScene | null>(null);
+  const [classic, setClassic] = useState(false);
+  /** The scene is up: the card turns to liquid glass over it. */
+  const [glass, setGlass] = useState(false);
+  /**
+   * The page itself stays light, but its scene follows the theme chosen in the app:
+   * dark mode (the app's default) gets the night scene, with its small warm lights.
+   */
+  const [night, setNight] = useState(false);
+  useEffect(() => {
+    const wide = window.matchMedia("(min-width: 1024px)");
+    let dark = DEFAULT_THEME === "dark";
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (saved === "light" || saved === "dark") dark = saved === "dark";
+    } catch {}
+    setNight(dark);
+    let loading = false, alive = true, failed = false;
+    const sync = () => {
+      const host = sceneHostRef.current;
+      if (wide.matches && host && !sceneRef.current && !loading && !failed) {
+        loading = true;
+        import("@/lib/login-scene-3d")
+          .then((m) => m.mountLoginScene3D(host, { reserveRight: CARD_COLUMN, night: dark }))
+          .catch(() => null)
+          .then((scene) => {
+            loading = false;
+            if (!alive) { scene?.destroy(); return; }
+            if (!scene) { failed = true; setClassic(true); return; }
+            if (!wide.matches) { scene.destroy(); return; }
+            sceneRef.current = scene;
+            setGlass(true);
+          });
+      }
+      if (!wide.matches && sceneRef.current) { sceneRef.current.destroy(); sceneRef.current = null; setGlass(false); }
+    };
+    sync();
+    wide.addEventListener("change", sync);
+    return () => {
+      alive = false;
+      wide.removeEventListener("change", sync);
+      sceneRef.current?.destroy();
+      sceneRef.current = null;
+    };
+  }, []);
 
   // Why the last session ended (e.g. the account was frozen) — shown once.
   useEffect(() => {
@@ -80,6 +165,7 @@ export default function LoginPage() {
       if (!authUser) throw new Error("Failed to get user context");
 
       setLoginState("success");
+      sceneRef.current?.depart();   // the loaded truck leaves as you go in
       setTimeout(() => {
         completeLogin(authUser);
       }, 1500);
@@ -95,58 +181,83 @@ export default function LoginPage() {
   const busy = loginState === "loading" || loginState === "success";
 
   return (
+    // Phones and the classic panel sit on the soft grey that warms toward the bottom (the original
+    // login page); with the 3D scene the page takes the scene's floor colour, so the scene and the
+    // card's side are one surface.
     <div ref={pageRef} className="relative flex min-h-screen w-full overflow-hidden bg-linear-to-b from-background-tertiary-default via-background-secondary-default to-warning-surface">
-      {/* The S-curve clip shared by the brand panel and its gold edge. */}
-      <svg aria-hidden="true" className="absolute size-0">
-        <defs>
-          <clipPath id="canaanHeroCurve" clipPathUnits="objectBoundingBox">
-            <path d={`M0,0 L${CURVE.slice(1)} L0,1 Z`} />
-          </clipPath>
-        </defs>
-      </svg>
+      {classic ? (
+        <>
+          {/* The S-curve clip shared by the brand panel and its gold edge. */}
+          <svg aria-hidden="true" className="absolute size-0">
+            <defs>
+              <clipPath id="canaanHeroCurve" clipPathUnits="objectBoundingBox">
+                <path d={`M0,0 L${CURVE.slice(1)} L0,1 Z`} />
+              </clipPath>
+            </defs>
+          </svg>
 
-      {/* Brand panel — fixed navy in both themes, bounded by the S curve */}
-      <aside className="relative hidden w-[52%] shrink-0 lg:block">
-        <div
-          // eslint-disable-next-line no-restricted-syntax -- the brand S-curve panel: navy is the brand, the same in both themes
-          className="absolute inset-0 bg-linear-to-b from-brand-navy to-brand-navy-deep"
-          style={{ clipPath: "url(#canaanHeroCurve)" }}
-        />
-        <svg aria-hidden="true" className="absolute inset-0 size-full overflow-visible" viewBox="0 0 1 1" preserveAspectRatio="none">
-          <path d={CURVE} fill="none" className="stroke-gold-strong" strokeWidth={4} vectorEffect="non-scaling-stroke" />
-        </svg>
+          {/* Brand panel — fixed navy in both themes, bounded by the S curve */}
+          <aside className="relative hidden w-[52%] shrink-0 lg:block">
+            <div
+              // eslint-disable-next-line no-restricted-syntax -- the brand S-curve panel: navy is the brand, the same in both themes
+              className="absolute inset-0 bg-linear-to-b from-brand-navy to-brand-navy-deep"
+              style={{ clipPath: "url(#canaanHeroCurve)" }}
+            />
+            <svg aria-hidden="true" className="absolute inset-0 size-full overflow-visible" viewBox="0 0 1 1" preserveAspectRatio="none">
+              <path d={CURVE} fill="none" className="stroke-gold-strong" strokeWidth={4} vectorEffect="non-scaling-stroke" />
+            </svg>
 
-        <div className="relative flex h-full w-[86%] flex-col justify-between py-10 pl-12 xl:pl-16">
-          <img data-enter src="/companylogo-dark.png" alt="Canaan Global" className="h-16 w-auto self-start object-contain xl:h-20" />
+            <div className="relative flex h-full w-[86%] flex-col justify-between py-10 pl-12 xl:pl-16">
+              <img data-enter src="/companylogo-dark.png" alt="Canaan Global" className="h-16 w-auto self-start object-contain xl:h-20" />
 
-          <h1 data-enter className="text-center text-display-3-semibold text-on-solid xl:text-display-2-semibold">
-            Moving Together.
-            <br />
-            <span className="text-gold-strong">Growing Together.</span>
-          </h1>
+              <h1 data-enter className="text-center text-display-3-semibold text-on-solid xl:text-display-2-semibold">
+                Moving Together.
+                <br />
+                <span className="text-gold-strong">Growing Together.</span>
+              </h1>
 
-          <div data-enter className="flex items-stretch">
-            {HIGHLIGHTS.map(({ Icon, lines }, i) => (
-              <div
-                key={lines.join(" ")}
-                className={`flex max-w-[150px] flex-1 flex-col items-center gap-2.5 px-4 text-center ${i > 0 ? "border-l border-on-solid/15" : ""}`}
-              >
-                <Icon className="size-7 text-gold-strong" aria-hidden />
-                <p className="text-body-2-medium text-on-solid">
-                  {lines[0]}
-                  <br />
-                  {lines[1]}
-                </p>
+              <div data-enter className="flex items-stretch">
+                {HIGHLIGHTS.map(({ Icon, lines }, i) => (
+                  <div
+                    key={lines.join(" ")}
+                    className={`flex max-w-[150px] flex-1 flex-col items-center gap-2.5 px-4 text-center ${i > 0 ? "border-l border-on-solid/15" : ""}`}
+                  >
+                    <Icon className="size-7 text-gold-strong" aria-hidden />
+                    <p className="text-body-2-medium text-on-solid">
+                      {lines[0]}
+                      <br />
+                      {lines[1]}
+                    </p>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </div>
-      </aside>
+            </div>
+          </aside>
+        </>
+      ) : (
+        <>
+          <div aria-hidden="true" className="absolute inset-0 hidden lg:block" style={{ background: night ? SCENE_FLOOR_NIGHT : SCENE_FLOOR }} />
+          {/* Port scene across the whole page: the port is framed left of the card, the sea and the
+              pavement run on behind it (lib/login-scene-3d.ts keeps CARD_COLUMN clear for the card) */}
+          <aside ref={sceneHostRef} aria-hidden="true" className="absolute inset-0 hidden lg:block" />
+          <LiquidGlassFilter />
+        </>
+      )}
 
-      {/* Sign-in — on the page's soft grey, which warms toward the bottom */}
-      <main className="flex flex-1 flex-col items-center justify-center px-6 py-10">
+      {/* Sign-in, beside the scene */}
+      <main
+        className={cx(
+          "relative flex flex-col items-center justify-center px-6 py-10",
+          classic ? "flex-1" : "w-full lg:ml-auto lg:w-[500px] lg:shrink-0 lg:pr-12",
+        )}
+      >
         <div data-enter className="flex w-full max-w-[440px] flex-col items-center gap-6">
-          <div className="w-full rounded-3xl border border-separator-border bg-background-primary-default px-8 py-9 shadow-2xl">
+          <div
+            className={cx(
+              "w-full rounded-3xl px-8 py-9",
+              glass ? "login-glass" : "border border-separator-border bg-background-primary-default shadow-2xl",
+            )}
+          >
             {/* The login page is always light (ThemeContext), so one logo. */}
             <div className="mb-6 flex flex-col items-center gap-4 text-center">
               <img src="/companylogo.png" alt="Canaan Global" className="h-24 w-auto object-contain" />
@@ -230,9 +341,11 @@ export default function LoginPage() {
                 )}
               </Button>
             </form>
-          </div>
 
-          <p className="text-caption-1-regular text-text-secondary">© {new Date().getFullYear()} Canaan Global. All rights reserved.</p>
+            <p className="mt-6 text-center text-caption-1-regular text-text-secondary">
+              © {new Date().getFullYear()} Canaan Global. All rights reserved.
+            </p>
+          </div>
         </div>
       </main>
     </div>
