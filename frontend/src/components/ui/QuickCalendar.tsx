@@ -120,7 +120,8 @@ export function QuickCalendar({ triggerRef, isOpen, onOpenChange, value, onChang
           minValue={minValue ?? undefined}
           maxValue={maxValue ?? undefined}
         >
-          <div className="flex w-[318px] flex-col gap-3 p-3">
+          {/* As wide as the day grid needs, at any text size (Display settings). */}
+          <div className="flex w-max flex-col gap-3 p-3">
             {/* ‹ Month Year › */}
             <div className="flex items-center gap-1.5">
               <button type="button" aria-label="Previous month" className={navButton} onClick={() => setFocused((f) => f.subtract({ months: 1 }))}>
