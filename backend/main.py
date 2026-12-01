@@ -61,6 +61,18 @@ from websocket_manager import manager as ws_manager, set_event_loop, ensure_even
 
 from routers import trucks, drivers, staff, customers, vendors, vendor_categories, trips, attendance, maintenance, finance, dashboard, files, auth, branches, repair_types, sac_codes, pl_summary, exports, edit_approvals, notifications, trip_expense_rates, backup, settings, running_cost, tyre_range_config, deletion_approvals, tyre_layout_type_config, chat, payment_requests, default_batta, maintenance_categories, usage_analytics
 
+# Everything from here to the end of this file that changes the schema or data
+# runs while this process holds a MySQL named lock. When several app processes
+# start at the same moment (Passenger spawning workers right after a deploy,
+# or `uvicorn --workers N`), they would otherwise race on the same ALTERs: one
+# crashes with "table already exists", others deadlock. With the lock they take
+# turns; whoever comes second finds every step already done. The lock belongs
+# to this connection, so it's freed even if this process dies mid-way.
+# GET_LOCK returns 0 after the timeout; startup then goes ahead as before.
+_MIGRATION_LOCK = "canaan_startup_migrations"
+_migration_lock_conn = engine.connect()
+_migration_lock_conn.execute(text("SELECT GET_LOCK(:n, 600)"), {"n": _MIGRATION_LOCK})
+
 Base.metadata.create_all(bind=engine)
 
 # Every startup replays each ENUM's whole history of MODIFY statements, oldest
@@ -228,10 +240,6 @@ def _run_schema_migrations():
         "CREATE INDEX idx_trips_driver_id ON trips (driver_id)",
         "CREATE INDEX idx_trips_vehicle_id ON trips (vehicle_id)",
         "CREATE INDEX idx_trips_assigned_date ON trips (assigned_date)",
-        # Declared on the model (index=True) but the column was added by an
-        # ALTER without it: every "the Return Trip after this one" lookup read
-        # the whole trips table (9 ms each, 580 of them on Journey Profitability).
-        "CREATE INDEX ix_trips_return_of_trip_id ON trips (return_of_trip_id)",
         # The next six (MariaDB syntax) also never ran on MySQL; left as they
         # are because each column already has its foreign-key index.
         "CREATE INDEX IF NOT EXISTS idx_maintenance_truck_type ON maintenance_records (truck_id, maintenance_type)",
@@ -661,6 +669,12 @@ def _run_schema_migrations():
         "ALTER TABLE trips ADD COLUMN approx_km_source VARCHAR(20) NULL",
         "ALTER TABLE trips ADD COLUMN approx_km_by VARCHAR(120) NULL",
         "ALTER TABLE trips ADD COLUMN return_of_trip_id INT NULL",
+        # Declared on the model (index=True) but the column was added by an
+        # ALTER without it: every "the Return Trip after this one" lookup read
+        # the whole trips table (9 ms each, 580 of them on Journey Profitability).
+        # Must come after the ADD COLUMN above, or a DB from 1.76 or older only
+        # gets the index on its second start.
+        "CREATE INDEX ix_trips_return_of_trip_id ON trips (return_of_trip_id)",
         "ALTER TABLE trips ADD COLUMN no_return_confirmed_by VARCHAR(120) NULL",
         "ALTER TABLE trips ADD COLUMN journey_home_from VARCHAR(200) NULL",
         "ALTER TABLE trips ADD COLUMN journey_home_to VARCHAR(200) NULL",
@@ -2680,3 +2694,8 @@ def _clear_typed_route_km():
 
 
 _clear_typed_route_km()
+
+# Last startup step: let the next process in (see _MIGRATION_LOCK above).
+# Keep new startup migrations ABOVE this line.
+_migration_lock_conn.execute(text("SELECT RELEASE_LOCK(:n)"), {"n": _MIGRATION_LOCK})
+_migration_lock_conn.close()

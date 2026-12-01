@@ -93,3 +93,11 @@ def test_pack_order_compares_ids_as_numbers():
     """Same type and day: upload order, so "mp-99" comes before "mp-100" (not text order)."""
     items = [{"category": "maintenance", "date": "2031-05-10", "key": k} for k in ("mp-100", "mp-99", "mp-1000")]
     assert [d["key"] for d in proof_pack.order(items, ["maintenance"])] == ["mp-99", "mp-100", "mp-1000"]
+
+
+def test_pack_with_no_matching_documents_is_just_a_cover():
+    """No documents for these filters: a cover saying so, not a 500 (PyMuPDF
+    refuses to insert an empty PDF — "malformed page tree")."""
+    pdf = pymupdf.open(stream=proof_pack.build([], lambda key: (b"", ""), labels={}, filters=["Nothing"],
+                                               generated_by="Pytest"), filetype="pdf")
+    assert pdf.page_count == 1 and "0 documents" in pdf[0].get_text()

@@ -169,7 +169,8 @@ def build(
                 </table>
             """)
 
-    out.insert_pdf(body)
+    if body.page_count:                 # PyMuPDF refuses an empty source ("malformed page tree")
+        out.insert_pdf(body)
 
     # ── Missing proof list ──
     missing_start = out.page_count
