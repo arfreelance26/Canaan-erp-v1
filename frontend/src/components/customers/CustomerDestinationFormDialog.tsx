@@ -386,7 +386,7 @@ export function CustomerDestinationFormDialog({
               onPick={(h) => pickAddress("origin", h)}
               onType={(t) => typeAddress("origin", t)}
               canAdd={isAdmin}
-              placeholder={form.originState ? "Type to search places" : "Pick the Origin State first, or type"}
+              placeholder={form.originState ? "Type a place or a 6-digit PIN code" : "Pick the Origin State first, or type a PIN code"}
             />
           </Field>
 
@@ -409,7 +409,7 @@ export function CustomerDestinationFormDialog({
               onType={(t) => typeAddress("destination", t)}
               required
               canAdd={isAdmin}
-              placeholder={form.destinationState ? "Type to search places" : "Pick the Destination State first, or type"}
+              placeholder={form.destinationState ? "Type a place or a 6-digit PIN code" : "Pick the Destination State first, or type a PIN code"}
             />
           </Field>
 

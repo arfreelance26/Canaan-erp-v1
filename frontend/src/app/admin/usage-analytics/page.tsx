@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { ResourceReportButton } from "@/components/reports/ResourceReportButton";
 function formatDuration(totalSeconds: number): string {
   const h = Math.floor(totalSeconds / 3600);
   const m = Math.floor((totalSeconds % 3600) / 60);
@@ -123,8 +124,10 @@ export default function UsageAnalyticsPage() {
 
       <div className="flex flex-wrap items-center gap-3">
         <PillSearch placeholder="Search by name or role…" value={search} onChange={setSearch} />
-        <div className="ml-auto">
+        <div className="ml-auto flex flex-wrap items-center gap-3">
           <DateRangePill from={dateFrom} to={dateTo} onFromChange={setDateFrom} onToChange={setDateTo} />
+          <ResourceReportButton kind="usage" title="SW Usage Analytics Report" filename="SW_Usage_Analytics.xlsx"
+            from={dateFrom} to={dateTo} search={search} />
         </div>
       </div>
 

@@ -24,7 +24,7 @@ PAGES = {
     "tyre_mgmt":   ("Tyre Records → Tyre Management", "/maintenance/tyre-management"),
     "tyre_range":  ("Administration → Tyre Range Configuration", "/admin/tyre-range-config"),
     "tyre_cost":   ("Administration → Tyre Cost Configuration", "/admin/tyre-cost-config"),
-    "maintenance": ("Maintenance → Truck Maintenance", "/maintenance/trucks"),
+    "maintenance": ("Maintenance → Maintenance History", "/maintenance/history"),
     "compliance":  ("Finance Hub → Compliance & Renewals", "/maintenance/compliance"),
     "run_record":  ("Maintenance → Truck Run Record", "/maintenance/truck-run-record"),
     "run_config":  ("Administration → Truck Run Configuration", "/admin/truck-run-config"),

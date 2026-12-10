@@ -147,3 +147,34 @@ def test_place_name_for_a_pin(api, monkeypatch):
     monkeypatch.setattr(geo_distance, "place_name", lambda lat, lon: {"name": "Harbour Estate, Thoothukudi", "state": "TAMIL NADU"})
     assert api.get("/cfs-yard/place-name?lat=8.76&lon=78.13")["name"] == "Harbour Estate, Thoothukudi"
     api.get("/cfs-yard/place-name?lat=51.5&lon=-0.1", expect=400)          # not India
+
+
+def test_a_pin_code_makes_a_facility_findable_by_pin(api):
+    """2026-12-08 (the Canaan Yard, 628101): a facility's PIN code finds it in the place boxes."""
+    name = f"PYTEST PIN YARD {tag()}"
+    e = api.post("/cfs-yard", json={"kind": "YARD", "name": name, "pincode": "628101", "lat": 8.774154, "lon": 78.086434})
+    assert e["pincode"] == "628101"
+    hits = api.get("/places/search?q=628101")
+    assert hits[0]["name"] == name and hits[0]["kind"] == "facility"          # ours first
+    api.post("/cfs-yard", json={"kind": "YARD", "name": name + "X", "pincode": "62810"}, expect=400)
+    e = api.put(f"/cfs-yard/{e['id']}", json={"name": name, "pincode": ""})
+    assert e["pincode"] is None
+    assert not any(h["name"] == name for h in api.get("/places/search?q=628101"))
+
+
+def test_admin_adds_a_place_with_its_pin_code_and_spot(api, api_as, db):
+    import models
+    p = api.post("/places", json={"name": f"Pytest Place {tag()}", "state": "TAMIL NADU", "pincode": "628101",
+                                  "lat": 8.77, "lon": 78.08}, expect=201)
+    try:
+        assert any(h["name"] == p["name"] and h["kind"] == "added" for h in api.get("/places/search?q=628101"))
+    finally:
+        db.query(models.Place).filter(models.Place.id == p["id"]).delete()
+        db.commit()
+    # A Google Maps link -> its spot (a full link: nothing opened).
+    at = api.get("/places/map-link?url=" + "https://www.google.co.in/maps/search/8.774154,+78.086434?entry=tts")
+    assert at == {"lat": 8.774154, "lon": 78.086434}
+    at = api.get("/places/map-link?url=" + "https://www.google.com/maps/place/X/@8.7641,78.1348,17z")
+    assert at == {"lat": 8.7641, "lon": 78.1348}
+    api.get("/places/map-link?url=https://example.com/8.1,78.1", expect=422)
+    api_as("Commercial Manager").get("/places/map-link?url=https://www.google.com/maps/@8.1,78.1,1z", expect=403)

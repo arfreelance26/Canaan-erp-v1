@@ -94,6 +94,8 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
       { target: "reports-center-header", title: "Reports Center", text: "Every report in the app, gathered in one place. Only Admin sees it.", expression: "happy", side: "bottom", align: "start" },
       { target: "reports-center-monitoring", title: "Monitoring", text: "Reports on how the team uses the app.", expression: "curious", side: "bottom", align: "start" },
       { target: "reports-center-work-report", title: "Staff Work Report", text: "One person's work, or everyone's, for a single day or a date range. Press Open report, pick who and when, preview it, then save it as a PDF or Excel file.", expression: "determined", side: "bottom", align: "start" },
+      { target: "reports-center-rec-usage", title: "SW Usage Analytics Report", text: "Each person's days used, active and idle hours and actions, and time in each module.", expression: "focused", side: "top", align: "start" },
+      { target: "reports-center-rec-security_log", title: "Security Log Report", text: "Logins, failed logins and privileged actions: failed ones first, then by event and by person.", expression: "determined", side: "top", align: "start" },
       { target: "reports-center-trips", title: "Trips", text: "Reports on the trips themselves.", expression: "calm", side: "top", align: "start" },
       { target: "reports-center-trip-history", title: "Trip History Report", text: "The same report as View on Trip History. Pick a period, a stage and a trip category, preview it, then save it as PDF or Excel.", expression: "focused", side: "top", align: "start" },
       { target: "reports-center-trip-overview", title: "Trip Overview Report", text: "Pick one trip and get everything about it in one PDF: who booked, entered and changed each field, the map km, repairs, verification, invoice, profit, and its documents.", expression: "focused", side: "top", align: "start" },
@@ -108,6 +110,8 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
       { target: "reports-center-attendance", title: "Attendance", text: "Attendance reports, drivers and staff separately.", expression: "calm", side: "top", align: "start" },
       { target: "reports-center-driver-attendance", title: "Driver Attendance Report", text: "The same report as View on the Attendance Report page, for drivers: pick a period, preview it, then save it as PDF or Excel.", expression: "focused", side: "top", align: "start" },
       { target: "reports-center-staff-attendance", title: "Staff Attendance Report", text: "The same, for staff: present, absent and leave days, with holidays on the register.", expression: "focused", side: "top", align: "start" },
+      { target: "reports-center-rec-leave_requests", title: "Leave Requests Report", text: "Every leave request with its days and decision, and totals by person.", expression: "focused", side: "top", align: "start" },
+      { target: "reports-center-rec-holidays", title: "Staff Holidays Report", text: "Pick a year: its holidays, working days month by month, and who worked on each holiday.", expression: "calm", side: "top", align: "start" },
       { target: "reports-center-audit", title: "Audit", text: "The Auditor's trips, as three separate reports: pending, verified and flagged.", expression: "calm", side: "top", align: "start" },
       { target: "reports-center-audit-pending", title: "Pending Audit Report", text: "The same report as View on Pending Audit: trips still waiting for the Auditor, and how long they've waited.", expression: "focused", side: "top", align: "start" },
       { target: "reports-center-audit-verified", title: "Audit Verified Trips Report", text: "The same report as View on Audit Verified Trips, picked by the day each trip was verified.", expression: "happy", side: "top", align: "start" },
@@ -119,11 +123,16 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
       { target: "reports-center-maintenance-report", title: "Truck Maintenance Report", text: "The same report as View on the Truck Maintenance page. Pick a period and every truck or just one, preview it, then save it as PDF or Excel.", expression: "focused", side: "top", align: "start" },
       { target: "reports-center-fuel-report", title: "Fuel Report", text: "The same report as View on Truck's Fuel History. Pick a period and every truck or just one, preview it, then save it as PDF or Excel.", expression: "focused", side: "top", align: "start" },
       { target: "reports-center-rec-adblue", title: "AdBlue History Report", text: "Every AdBlue fill by truck: litres, cost, km per litre, and totals by filling location.", expression: "focused", side: "top", align: "start" },
+      { target: "reports-center-maintenance-hub", title: "Maintenance Hub", text: "One report per Maintenance Hub page: assigned, active, resolved and in-trip maintenance.", expression: "curious", side: "top", align: "start" },
       { target: "reports-center-approvals", title: "Approvals", text: "One report per Approvals page: payment requests, edits, deletions and maintenance. Pick a period and a status, then View.", expression: "focused", side: "top", align: "start" },
       { target: "reports-center-tyres", title: "Tyres", text: "One report per Tyre Records page: inventory, management, the retread queue, discarded tyres and the archive. Tyre Inventory also takes a status and a brand.", expression: "curious", side: "top", align: "start" },
       { target: "reports-center-resources", title: "Resource Hub", text: "One report per Resource Hub page: staff, drivers, fleet, customers, vendors and the archive. Each covers the last 12 months; type a name to narrow it to just those.", expression: "curious", side: "top", align: "start" },
+      { target: "reports-center-rec-facilities", title: "Our Facilities Report", text: "Every CFS and yard with its map pin, and the changes made to them.", expression: "calm", side: "top", align: "start" },
+      { target: "reports-center-connect", title: "Connect", text: "Documents handed between people.", expression: "calm", side: "top", align: "start" },
+      { target: "reports-center-rec-docmove", title: "Document Movement Report", text: "Every document handed from one person to another: who has it now, what's late, and a sheet per person.", expression: "focused", side: "top", align: "start" },
       { target: "reports-center-records", title: "Records", text: "Proofs and documents kept in the app.", expression: "calm", side: "top", align: "start" },
       { target: "reports-center-proof-pack", title: "Proof Pack", text: "Every bill and document for a period as one PDF, with an index, ready for the auditor. Pick the period, a type or a truck; the count shows before you build it.", expression: "determined", side: "top", align: "start" },
+      { target: "reports-center-rec-proof_documents", title: "Proof and Documents Report", text: "Every proof and document by type, and the costs still without a proof.", expression: "focused", side: "top", align: "start" },
       { target: "reports-center-rec-runrecord", title: "Truck Run Record Report", text: "Each truck's km month by month and trip by trip, its normal run a month, and trips still without a sheet.", expression: "focused", side: "top", align: "start" },
     ],
   },
@@ -206,6 +215,13 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
   },
 
   // ── Connect ───────────────────────────────────────────────────────────────
+  "/connect/document-movement": {
+    title: "Document Movement",
+    about: "",
+    tour: [
+      { selector: "h1", orCentered: true, title: "Document Movement", text: "Track documents as they move between people and offices.", expression: "happy", side: "bottom", align: "start" },
+    ],
+  },
   "/connect/chat": {
     title: "Canaan Chat",
     about: "",
@@ -239,7 +255,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     search: "Find a trip by truck number, driver or trip ID.",
     actions: [{ label: "Assign Trip", text: "Opens the booking form: customer, route, cargo, rates and the driver. A truck or container already on another trip is caught before you save." }],
     steps: [
-      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Trip trips; each option shows how many there are. The Excel download follows it. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
+      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Load trips; each option shows how many there are. The Excel download follows it. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
       { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every change made to any trip (created, edited, closed, verified, deleted, restored) and who made it.", expression: "curious", side: "bottom", align: "end" },
     ],
     table: "One booked trip per row. The pencil edits it, Mark as Started moves it to Current Trips, and the LR icon downloads the lorry receipt.",
@@ -248,7 +264,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     title: "Available Trips",
     about: "Every trip, by the four stages it goes through: Booked → Current → Completed → Closed.",
     steps: [
-      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Trip trips; each option shows how many there are. The Excel download follows it. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },{ target: "trip-stages", title: "Four stages", text: "Pick a stage to see only those trips. The Excel download follows the stage you pick.", expression: "curious", side: "bottom", align: "start" }],
+      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Load trips; each option shows how many there are. The Excel download follows it. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },{ target: "trip-stages", title: "Four stages", text: "Pick a stage to see only those trips. The Excel download follows the stage you pick.", expression: "curious", side: "bottom", align: "start" }],
     search: "Find a trip by ID, truck, driver or customer.",
     table: "The line under each status shows where the trip is in its four stages.",
   },
@@ -256,7 +272,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     title: "Current Trips",
     about: "Trips on the road now, as the drivers update them.",
     search: "Find a trip by truck number, driver or trip ID.",
-    steps: [{ target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Trip trips; each option shows how many there are. The Excel download follows it. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" }],
+    steps: [{ target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Load trips; each option shows how many there are. The Excel download follows it. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" }],
     table: "One trip per row. Mark as Completed when the driver finishes; it then moves to Completed Trips.",
   },
   "/trips/completed": {
@@ -264,7 +280,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     about: "Trips the drivers have finished, waiting to be closed with the booking sheet.",
     search: "Find a trip by truck number, driver or trip ID.",
     steps: [
-      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Trip trips; each option shows how many there are. The Excel download follows it. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
+      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Load trips; each option shows how many there are. The Excel download follows it. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
       { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every change made to any trip and who made it.", expression: "curious", side: "bottom", align: "end" },
     ],
     table: "One finished trip per row. CLOSE TRIP opens the booking sheet: fill in the final figures to close it. Closed trips leave this list and go on to the trip sheet desk.",
@@ -273,7 +289,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     title: "Trip Sheet Collection",
     about: "Collect each closed trip's sheet from the driver, check the advance, and hand the sheet to the trip sheet desk.",
     steps: [
-      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Trip trips; each option shows how many there are. It stays set when you change the sheet status. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
+      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Load trips; each option shows how many there are. It stays set when you change the sheet status. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
       { target: "sheet-stats", title: "Where sheets stand", text: "All, Pending, Delivered, Entry Overdue and Rejected. Click a card to show only those trips. Pending means the sheet isn't delivered yet and isn't entered in Reconciliation either. Entry Overdue means the trip sheet desk received it over a day ago but hasn't entered it yet. Rejected means they turned the paper sheet back in Reconciliation: the reason shows in the purple box above. Fix the sheet and mark it delivered again.", expression: "curious", side: "bottom" },
       { target: "sheet-workflow", title: "The workflow", text: "Trip closed → you mark the sheet delivered → the trip sheet desk receives it → it's entered in Trip Reconciliation.", expression: "focused", side: "bottom" },
       { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every delivery and change on this page, and who made it.", expression: "curious", side: "bottom", align: "end" },
@@ -288,7 +304,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     title: "Trip Reconciliation",
     about: "Receive the trip sheets the yard delivers, and enter each one: expenses, km and fuel.",
     steps: [
-      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Trip trips; each option shows how many there are. The View report follows it too, and it stays set when you switch status cards. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
+      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Load trips; each option shows how many there are. The View report follows it too, and it stays set when you switch status cards. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
       { target: "recon-stats", title: "Where sheets stand", text: "Pending Receive, Pending Sheet Entry, Sheet Entered, Rejected, and your edit requests. Click a card to show only those trips.", expression: "curious", side: "bottom" },
       { target: "recon-workflow", title: "The workflow", text: "Delivered by the yard → you receive it → you enter the sheet → it moves to Verification & Invoicing. When you mark it received, check the paper first: Accept Sheet, or Reject Sheet with a reason, which sends it back to the yard's Sheet Collection as Rejected.", expression: "focused", side: "bottom" },
       { button: "View Current Trips", title: "Current trips", text: "A quick look at trips still on the road, so you know which sheets are coming.", expression: "calm", side: "bottom" },
@@ -303,7 +319,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     title: "Verification & Invoicing",
     about: "Check each entered trip sheet, then invoice it, or waive the invoice when the trip isn't billed.",
     steps: [
-      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Trip trips; each option shows how many there are. The status cards and the View report follow it, and it stays set when you switch cards. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
+      { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Load trips; each option shows how many there are. The status cards and the View report follow it, and it stays set when you switch cards. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
       { target: "verify-stats", title: "Where trips stand", text: "Pending, Rejected, Verified, Invoiced and Waived Invoice. Click a card to show only those trips.", expression: "curious", side: "bottom" },
       { target: "verify-workflow", title: "The workflow", text: "Pending → verify the trip data → generate the invoice. Under Invoiced you can also filter by invoice type.", expression: "focused", side: "bottom" },
       { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every verification, invoice and change, and who made it.", expression: "curious", side: "bottom", align: "end" },
@@ -345,7 +361,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     about: "Every trip ever booked, at any stage, with its booking sheet, trip sheet and invoice.",
     steps: [
       { target: "history-stats", title: "By stage", text: "Assigned, Current, Completed, Invoiced, Waived Invoice and Cancelled. Click a card to show only those trips.", expression: "curious", side: "bottom" },
-      { target: "history-category", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Trip trips. The stage cards and the View export follow it, and each trip's category shows under its route.", expression: "curious", side: "bottom", align: "start" },
+      { target: "history-category", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Load trips. The stage cards and the View export follow it, and each trip's category shows under its route.", expression: "curious", side: "bottom", align: "start" },
       { button: "Edit History", roles: ["Admin", "Commercial Manager", "Assistant Commercial Manager"], title: "Edit History", text: "Every change made to any trip, and who made it.", expression: "curious", side: "bottom", align: "end" },
       { selector: '[title="Select all trips"]', roles: ["Admin"], title: "Delete several", text: "Tick trips to delete them together. Deleted trips go to Deleted Trips and can be restored.", expression: "determined", side: "right" },
       { button: "View Invoice", title: "Invoices", text: "Open an invoiced trip's invoice, or the combined invoice it belongs to.", expression: "curious", side: "left" },
@@ -497,18 +513,6 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
   },
 
   // ── Maintenance ───────────────────────────────────────────────────────────
-  "/maintenance/trucks": {
-    title: "Truck Maintenance",
-    about: "Every truck's repairs and services, and how reliable it is.",
-    search: "Find a truck by registration.",
-    steps: [
-      { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every maintenance record added, edited or deleted, and by whom.", expression: "curious", side: "bottom", align: "end" },
-      { button: "Update In-Trip Repair Record", title: "Repairs on a trip", text: "Repairs done while the truck was on a trip. Pick the trip and add each repair: it's on the truck's record straight away, no approval. When they're all in, Add & Mark as Complete (or No In-Trip Repair if there were none). Accounts then verifies them with the trip in Trip Verification.", expression: "focused", side: "left" },
-      { button: "Update In-Trip Repair Record", title: "Sent back", text: "A red number on this button: Accounts sent that many trips' repairs back with a reason. Open it, fix them (they save straight away) and they go back to Trip Verification.", expression: "surprised", side: "left" },
-      { button: "Scheduled", title: "Waiting for a cost", text: "Jobs saved before their bill came in. Add the costs there and they go for approval.", expression: "calm", side: "left" },
-    ],
-    table: "One truck per card (or row: switch with Cards / List), with its photo, record count and last service. Update Maintenance Record adds a repair or service; it goes to Maintenance Approvals and joins the truck's record once Admin or Accounts approves it. Update In-Trip Repair Record is for a repair during a trip: pick the trip, and it joins the record straight away (Admin or Accounts can still reject it); Add & Mark as Complete also closes the trip's repairs for verification. A red number on it counts trips whose repairs were sent back: fix them (the pencil in View Record saves straight away) and mark them complete again. Scheduled holds jobs saved before their cost was known (the number shows how many wait), View Record its history, and Full Status its overall condition.",
-  },
   "/maintenance/compliance": {
     title: "Compliance & Renewals",
     about: "RC, FC, road tax, permits, pollution certificate and insurance for every truck, and when each runs out.",
@@ -577,6 +581,39 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     about: "Tyres taken out of service and written off, including tyres sold along with a truck.",
     search: "Find a tyre by number or brand.",
     table: "View Tyre Data shows its whole history. Move to Inventory brings a tyre back into use if it was discarded by mistake.",
+  },
+  "/maintenance/assign": {
+    title: "Assign Maintenance",
+    about: "Assign maintenance work to a truck.",
+    actions: [{ label: "Create Maintenance Record", text: "Start a new maintenance record for a truck." }],
+  },
+  "/maintenance/active": {
+    title: "Active Maintenance",
+    about: "Maintenance work in progress right now.",
+    table: "Log Note: one note for every day the work goes on (a 6 PM reminder names the ones missing). View Log shows them. Close Maintenance says which repairs were done, any extra ones found, and the end date and odometer; it stays locked while a day has no note. The bill comes later, on Resolved Maintenance.",
+  },
+  "/maintenance/resolved": {
+    title: "Resolved Maintenance",
+    about: "Finished maintenance work. On Resolved Work, enter the actual costs when the bill comes (Enter Bill Details); records waiting for their bill are listed first. A repair on the bill that was missed out at close can be added there too (Missed out a repair?). Then check the record and send it for approval.",
+    tabs: "Resolved Work: to bill or send. Waiting For Approval: with Accounts. Approved: on the truck's record (Maintenance History). Rejected: sent back; Edit Bill to fix the costs, or Reopen to fix the work part, then send again.",
+  },
+  "/maintenance/in-trip": {
+    title: "In Trip Maintenance",
+    about: "Every trip on the road, from Assigned until its trip sheet is received, so repairs done during the trip can be entered. A trip with nothing entered by then goes for verification as \"no expenses\" by itself.",
+    search: "Find a trip by truck, driver or trip ID.",
+    tabs: "Pending: trips with nothing sent yet. Sent for Verification: waiting for Accounts. Approved: verified. Rejected: sent back; fix them and send again.",
+    table: "Enter In-Trip Expenses on a trip's row to type in the repairs done on that trip, or No In-Trip Expenses if nothing was repaired. A sent-back trip gets Fix In-Trip Expenses, which replaces what was sent before. A trip cancelled after its expenses were entered stays here, tagged Cancelled trip, until they're verified.",
+  },
+  "/maintenance/history": {
+    title: "Maintenance History",
+    about: "Every truck's saved repairs and services, and how reliable it is. New work is entered on Assign, Active and Resolved Maintenance, and In Trip Maintenance.",
+    search: "Find a truck by registration.",
+    steps: [
+      { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every maintenance record added, edited or deleted, and by whom.", expression: "curious", side: "bottom", align: "end" },
+      { button: "View Record", title: "A truck's records", text: "Every saved repair and service for the truck, with costs and proofs. A record from the Maintenance Hub opens its full Maintenance Record. Only Admin can edit or delete one.", expression: "curious", side: "left" },
+      { button: "Full Status", title: "Overall condition", text: "The truck's condition at a glance, built from its records.", expression: "calm", side: "left" },
+    ],
+    table: "One truck per card (or row: switch with Cards / List), with its record count and last service. In-trip sent back links to In Trip Maintenance, where they're fixed. These records feed Profitability and the Running Cost Calculator.",
   },
   "/maintenance/tyre-archive": {
     title: "Tyre Archive",
@@ -705,9 +742,6 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     title: "Maintenance Approvals",
     about: "New maintenance records join a truck's record only after they're approved here.",
     tabs: "Pending, Approved, Rejected or Withdrawn records.",
-    steps: [
-      { field: "In-Trip Repairs waiting in Trip Verification", title: "In-trip repairs", text: "Trips whose in-trip repairs are marked complete. They're already on the truck's record and are verified, or sent back, with the trip in Trip Verification: Open in Trip Verification takes you there. Reject one repair here only to take it off the record.", expression: "focused", side: "top" },
-    ],
     search: "Find a record by truck, vendor or person.",
     table: "Open a record to check the work, cost and proofs, then Approve or Reject it with a reason.",
     actions: [{ label: "View", text: "A report of the requests on this tab and search: a summary (what's waiting, for how long, which trucks) and a sheet per status, as Excel or PDF." }],
@@ -801,8 +835,8 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
       { selector: '[aria-label="Cost mode"]', title: "Cost mode", text: "Where the costs per km come from. Advanced (the default): each truck's own records — the one to trust. Basic: the km/day and tyre settings. Manual: figures typed into the Running Cost Calculator. Your choice is remembered.", expression: "focused", side: "bottom", align: "end" },
       { target: "pl-why-differ", title: "Why the two tabs differ", text: "Trip Profitability judges each trip at steady costs per km, so a good trip looks good whether the truck was busy or quiet that month. Truck Profitability uses the real bills. Click this line to see the difference split up: EMI for idle days, repairs above normal, and trips with no km on their sheet.", expression: "focused", side: "bottom" },
       { target: "pl-trip-cards", title: "The totals", text: "Trips, hire and profit for the period. Profitable and Non-Profitable also filter the list: click one, click it again to show all.", expression: "focused", side: "bottom" },
-      { target: "pl-trip-table", title: "Reading a trip", text: "Left to right: Hire − Trip Expenses = Trip Profit; − Diesel = Gross Profit; − Truck Expenses = Final Profit. Click a column title to sort; hover the ⓘ for what a column means. Click a trip to see its numbers worked out.", expression: "focused", side: "top" },
-      { target: "pl-empty-running", title: "Empty running", text: "Each trip is counted on its Approx KM: the km its route should take. What the trip sheets ran beyond that (to the next pickup, or back to base) is empty running, shown here with its share of all km and its cost. Tick Include empty runs to list those runs in the table too.", expression: "curious", side: "bottom" },
+      { target: "pl-trip-table", title: "Reading a trip", text: "Left to right: Hire − Trip Expenses = Trip Profit; − Diesel = Gross Profit; − Truck Expenses = Final Profit. Click a column title to sort; hover the ⓘ for what a column means. Click a trip to see its numbers worked out. An Import trip is one Journey row: the trip, its Return Loads and every km of its trip sheet, way home included. Click it to see its trips.", expression: "focused", side: "top" },
+      { target: "pl-empty-running", title: "Empty running", text: "Each trip is counted on its Approx KM: the km its route should take. What the trip sheets ran beyond that (to the next pickup, or back to base) is empty running. An Import trip's way home sits inside its Journey row; the rest is shown here with its share of all km and its cost. Tick Include empty runs to list those runs in the table too.", expression: "curious", side: "bottom" },
       { target: "pending-cost-notice", title: "Bills still to come", text: "Maintenance done in this period whose bill isn't in yet (Scheduled Records). The figures will change once its cost is added.", expression: "surprised", side: "bottom" },
       { selector: '[title^="Flagged for recheck"]', title: "Under Review", text: "A trip the Auditor flagged. It's listed, but left out of every total until it's cleared.", expression: "surprised", side: "right" },
       { click: "Truck Profitability", target: "pl-truck-cards", title: "Truck by truck", text: "I've switched to the truck view. These are the totals per truck, ending in Net Profit after every cost.", expression: "curious", side: "bottom" },
@@ -847,22 +881,6 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
       { button: "Reset to auto-fetched", title: "Undo your changes", text: "Puts a field you changed back to the figure fetched from the app.", expression: "calm", side: "left" },
     ],
     search: "Find a truck by registration.",
-  },
-  "/insights/journey-profitability": {
-    title: "Journey Profitability",
-    about: "Profit and loss for each journey: an Outstation trip and the Return Trips attached to it, together.",
-    tour: [
-      { selector: "h1", title: "Journey Profitability", text: "One row per journey: an Outstation trip and the Return Trips attached to it, counted together. A trip with no Return Trip is a journey of one.", expression: "sparkle", side: "bottom", align: "start" },
-      { title: "Same money as Profitability", text: "Each trip's hire, expenses and costs per km are Profitability's own, added up per journey. A journey counts in the period its Outstation trip was completed; its Return Trips come with it, even if they finished later.", expression: "focused" },
-      { selector: '[aria-label="Period"]', title: "Period", text: "Quick periods, or pick your own dates on the right.", expression: "curious", side: "bottom", align: "start" },
-      { selector: '[data-tour="page-search"]', title: "Search", text: "Find a journey by trip, truck, customer or route.", expression: "sparkle", side: "bottom" },
-      { selector: '[aria-label="Show"]', title: "All or just journeys", text: "All trips, or only the ones with Return Trips attached.", expression: "curious", side: "bottom" },
-      { selector: '[aria-label="Cost mode"]', title: "Cost mode", text: "Where the truck's costs per km come from: Manual, Basic or Advanced, as on the Running Cost Calculator.", expression: "focused", side: "bottom" },
-      { button: "View", title: "The report", text: "The journeys as a report: Excel, or a designed PDF with each journey part by part.", expression: "wink", side: "bottom", align: "end" },
-      { target: "journey-cards", title: "The totals", text: "Journeys, how many made a profit after all costs, hire, final profit, km, and Empty Running: the share of km the trucks ran with no load.", expression: "focused", side: "bottom" },
-      { target: "journey-ties", title: "Ties to Profitability", text: "Why this page's total can differ from Profitability's: empty km between trip sheets, or Return Trips counted in another period. Each difference is named with its amount.", expression: "curious", side: "bottom" },
-      { target: "journey-table", title: "Open a journey", text: "Click a row for the journey: the route as it was run, loaded and empty, and the money part by part. Click a trip card there for how its numbers are worked out. Admin can also get the Journey Overview Report from it.", expression: "happy", side: "top" },
-    ],
   },
   "/insights/trip-planner": {
     title: "Trip Planner",

@@ -10,6 +10,7 @@ import {
 import { Dialog } from "@/components/ui/Dialog";
 import { customersApi, type MapPin, type PlaceHit, type RouteDistance } from "@/lib/api";
 import { cx } from "@/utils/cx";
+import { keepMapSized } from "@/components/facilities/facility-map";
 
 type End = "origin" | "destination";
 
@@ -115,6 +116,7 @@ export function RouteMapPicker({
   useEffect(() => {
     if (!open || !box) return;
     let cancelled = false;
+    let stopSizing: (() => void) | undefined;
     void import("leaflet").then((mod) => {
       const Lf = (mod as unknown as { default?: typeof import("leaflet") }).default ?? mod;
       if (cancelled || map.current) return;
@@ -124,14 +126,14 @@ export function RouteMapPicker({
       m.on("click", (e) => place(activeRef.current, { lat: +e.latlng.lat.toFixed(6), lon: +e.latlng.lng.toFixed(6) }));
       map.current = m;
       setReady(true);
-      // The window animates in: measure again once it has its size.
-      window.setTimeout(() => m.invalidateSize(), 250);
+      stopSizing = keepMapSized(m, box);
       const start = [initialOrigin, initialDestination].filter(Boolean) as MapPin[];
       if (start.length === 2) m.fitBounds(start.map((p) => [p.lat, p.lon] as [number, number]), { padding: [40, 40] });
       else if (start.length === 1) m.setView([start[0].lat, start[0].lon], 13);
     });
     return () => {
       cancelled = true;
+      stopSizing?.();
       map.current?.remove();
       map.current = null;
       setReady(false);

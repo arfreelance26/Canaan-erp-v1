@@ -12,15 +12,17 @@ import type { Truck } from "@/types/truck";
 import { fuelLogsApi, tripsApi, tripExpenseRatesApi, maintenanceRequestsApi, type InTripRepairStatus, type InTripRepairSoFar, type TripExpenseRate, type SheetKmCheck, type SheetKmMissing, type SheetKmExpected } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import type { FuelLog } from "@/types/fuel-log";
+import { askMileageReason, FillMileageNote, calcFillMileage, mileageCheck, FUEL_KML_MIN, FUEL_KML_MAX, type FillPoint, type MileageCheck } from "@/components/fleet/FillMileageNote";
 import { showError, confirmAction, prompt } from "@/lib/feedback";
 import { todayIst, formatDate } from "@/lib/format-date";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
-import { RiDeleteBinLine as Trash2, RiAddCircleLine as PlusCircle, RiErrorWarningLine as WarnIcon, RiMagicLine as AutoIcon, RiLinksLine as LinkIcon, RiTruckLine as TruckIcon, RiMapPin2Line as MapPin, RiToolsLine as RepairIcon } from "@remixicon/react";
+import { RiDeleteBinLine as Trash2, RiAddCircleLine as PlusCircle, RiErrorWarningLine as WarnIcon, RiMagicLine as AutoIcon, RiLinksLine as LinkIcon, RiTruckLine as TruckIcon, RiMapPin2Line as MapPin, RiToolsLine as RepairIcon, RiInformationLine as Info } from "@remixicon/react";
 import { emptyKmNote } from "@/lib/approx-km";
 import { cn } from "@/lib/utils";
 import { haltPayFromClosure } from "@/lib/halt-pay";
 import { GlassSelect } from "@/components/ui/GlassSelect";
+import { approxKmText, isOutstation, isRoundTrip, takesReturn } from "@/lib/trip-data";
 
 const sh = "text-caption-1-semibold text-accent-text-strong bg-accent-surface px-3 py-2 rounded-lg";
 const subsh = "text-caption-1-medium text-text-tertiary mt-3 mb-1";
@@ -50,7 +52,7 @@ function recalcDerived(s: TripSheetData, haltPay: number): TripSheetData {
 const noRepairsYet = (tripId: string): InTripRepairStatus => ({
   tripId, repairCount: 0, status: "unchecked", markedBy: null, markedAt: null,
   completedBy: null, completedAt: null, decidedBy: null, decidedAt: null, returnReason: null, scheduledCount: 0,
-  resent: false, lastReturnReason: null, lastReturnedBy: null, lastReturnedAt: null,
+  resent: false, noExpenses: false, tripCancelled: false, lastReturnReason: null, lastReturnedBy: null, lastReturnedAt: null,
 });
 
 function tripMirroredFields(trip: Trip): Partial<TripSheetData> {
@@ -180,7 +182,7 @@ function missingMessage(missing: SheetKmMissing[]): string {
   const names = missing.slice(0, 3).map((m) => `${m.tripCode} (${formatDate(m.date)})`).join(", ");
   const more = missing.length > 3 ? ` and ${missing.length - 3} more` : "";
   const one = missing.length === 1;
-  return `Enter the trip sheet for ${names}${more} first. ${one ? "It is" : "They are"} this truck's earlier closed trip${one ? "" : "s"} `
+  return `Enter the trip sheet for ${names}${more} first. ${one ? "It is" : "They are"} this truck's earlier trip${one ? "" : "s"} `
     + `with no trip sheet, so this trip's km would include ${one ? "its" : "their"} distance.`;
 }
 
@@ -211,12 +213,18 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
   const [fuelStations, setFuelStations] = useState<string[]>([]);
   const [costPerKm, setCostPerKm] = useState<string>("");
   const [lastFuelLog, setLastFuelLog] = useState<FuelLog | null>(null);
+  // The truck's other fills (not this sheet's own) and its average mileage (Fuel Log,
+  // typos and odd gaps left out): the mileage line under each fill.
+  const [otherFills, setOtherFills] = useState<FillPoint[]>([]);
+  const [avgKmpl, setAvgKmpl] = useState(0);
   const [kmCheck, setKmCheck] = useState<SheetKmCheck | null>(null);
   // What Auto Calculate used, for the notes under Start / End KM (this session only).
   const [autoFrom, setAutoFrom] = useState<{
     /** Where Start KM came from: a trip's End KM, or (the truck's first sheet) the Our Fleet odometer. */
     tripCode: string; fromOdometer?: boolean;
     approxKm: number; emptyKm: number; emptyNote?: string; journey?: string;
+    /** The trip before is the Import trip this one is linked after: its sheet already runs to this pickup. */
+    coveredNote?: string;
     /** Where the run km came from when it wasn't the trip's own Approx KM. */
     runNote?: string;
     /** End KM was held at the next sheet's Start KM (an earlier trip entered late). */
@@ -245,20 +253,35 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
     () => trucks.find((t) => t.truckId === form.vehicleId)?.id ?? "",
     [trucks, form.vehicleId],
   );
+  const sheetTripId = trip?.id ?? "";
 
   useEffect(() => {
-    if (!truckDbId) { setCostPerKm(""); setLastFuelLog(null); return; }
+    if (!truckDbId) { setCostPerKm(""); setLastFuelLog(null); setOtherFills([]); setAvgKmpl(0); return; }
     fuelLogsApi.getFuelStats(truckDbId)
-      .then((stats) => setCostPerKm(stats.costPerKm ?? ""))
-      .catch(() => setCostPerKm(""));
+      .then((stats) => { setCostPerKm(stats.costPerKm ?? ""); setAvgKmpl(Number(stats.averageMileage) || 0); })
+      .catch(() => { setCostPerKm(""); setAvgKmpl(0); });
+    // This sheet's own fills are already in the Fuel Log once saved: leave them out,
+    // so a fill is never compared with itself.
+    const own = sheetTripId ? `trip:${sheetTripId}:` : null;
     fuelLogsApi.listFuelLogs(truckDbId)
       .then((logs) => {
-        if (!logs.length) { setLastFuelLog(null); return; }
-        const sorted = [...logs].sort((a, b) => Number(b.odometer) - Number(a.odometer));
+        const others = logs.filter((l) => !(own && l.loggedBy?.startsWith(own)));
+        setOtherFills(others.map((l) => ({ odo: Number(l.odometer), litres: Number(l.litres) })).filter((f) => f.odo > 0));
+        if (!others.length) { setLastFuelLog(null); return; }
+        const sorted = [...others].sort((a, b) => Number(b.odometer) - Number(a.odometer));
         setLastFuelLog(sorted[0]);
       })
-      .catch(() => setLastFuelLog(null));
-  }, [truckDbId]);
+      .catch(() => { setLastFuelLog(null); setOtherFills([]); });
+  }, [truckDbId, sheetTripId]);
+
+  /** The fills a sheet fill is compared with: the truck's other fills and this
+   *  sheet's other fills (skip: the one being looked at). */
+  function fillPoints(skip: number | null): FillPoint[] {
+    return [
+      ...otherFills,
+      ...form.dieselEntries.filter((_, i) => i !== skip).map((e) => ({ odo: n(e.odometer), litres: n(e.litres) })).filter((f) => f.odo > 0),
+    ];
+  }
 
   // Start/End KM against the truck's trips before/after this one — checked a
   // moment after typing stops, for new sheets and edits alike.
@@ -291,11 +314,26 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
 
   useEffect(() => { if (!open) setAutoFrom(null); }, [open]);
 
+  // A new sheet over an earlier trip with no sheet (trip_km.missing_sheets): checked
+  // as it opens, shown at the top with the form blurred - its km can't be right
+  // until that sheet is in. Admin may go on (saving still asks for a reason).
+  const [missingFirst, setMissingFirst] = useState<SheetKmMissing[] | null>(null);
+  const [missingOverride, setMissingOverride] = useState(false);
+  useEffect(() => {
+    setMissingOverride(false);
+    if (!open || !trip || readOnly || existingSheet || !/^\d+$/.test(trip.id)) { setMissingFirst(null); return; }
+    let stale = false;
+    tripsApi.checkSheetKm(trip.id, { vehicleId: trip.vehicleId ?? "", scheduledDate: trip.scheduledDate ?? "", startKm: "", endKm: "" })
+      .then((r) => { if (!stale) setMissingFirst(r.missing?.length ? r.missing : null); })
+      .catch(() => { if (!stale) setMissingFirst(null); });       // the save still checks
+    return () => { stale = true; };
+  }, [open, trip?.id, readOnly, existingSheet]);
+
   // An Outstation trip: what was linked after it on the Assign Trip form — its
   // Return Trip(s), or the next Outstation trip (booked as "no Return Trip").
   const [linkedAfter, setLinkedAfter] = useState<Awaited<ReturnType<typeof tripsApi.linked>> | null>(null);
   useEffect(() => {
-    if (!open || !trip || (trip.tripCategory !== "OUTSTATION" && trip.tripCategory !== "RETURN TRIP") || !/^\d+$/.test(trip.id)) { setLinkedAfter(null); return; }
+    if (!open || !trip || (!takesReturn(trip.tripCategory) && trip.tripCategory !== "RETURN TRIP") || !/^\d+$/.test(trip.id)) { setLinkedAfter(null); return; }
     let stale = false;
     tripsApi.linked(trip.id).then((r) => { if (!stale) setLinkedAfter(r); }).catch(() => { if (!stale) setLinkedAfter(null); });
     return () => { stale = true; };
@@ -562,8 +600,25 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
     // ±5% diesel variance check — disabled for now
     const dieselRemark = form.dieselRemarks;
 
+    // Diesel fills worse than the truck's normal (backend fuel_check.py): say why,
+    // or go back and fix the odometer / litres. Asked once for all of them; a
+    // fill that already has its reason isn't asked again.
+    let dieselEntries = form.dieselEntries;
+    if (!ro) {
+      const odd = form.dieselEntries
+        .map((e, i) => ({ i, check: fillRecorded(e) && !e.mileageReason ? mileageCheck(fillPoints(i), n(e.odometer), n(e.litres), avgKmpl) : null }))
+        .filter((x): x is { i: number; check: MileageCheck } => x.check !== null);
+      if (odd.length > 0) {
+        const why = await askMileageReason(odd.map((x) => ({ label: `Fill #${x.i + 1}`, check: x.check })));
+        if (why === null) { setSaving(false); return; }
+        const asked = new Set(odd.map((x) => x.i));
+        dieselEntries = form.dieselEntries.map((e, i) => (asked.has(i) ? { ...e, mileageReason: why } : e));
+      }
+    }
+
     onSubmit({
       ...form,
+      dieselEntries,
       kmVarianceRemark: kmRemark,
       dieselRemarks: dieselRemark,
       ...(skipReason ? { skipReason } : {}),
@@ -579,6 +634,8 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
       const entries = prev.dieselEntries.map((e, i) => {
         if (i !== index) return e;
         const updated = { ...e, [field]: value };
+        // New readings: the mileage is judged again on Save, with a new reason.
+        if (field === "odometer" || field === "litres") delete updated.mileageReason;
         const litres = n(field === "litres" ? value : updated.litres);
         const rate = n(field === "costPerLitre" ? value : updated.costPerLitre);
         if (litres > 0 && rate > 0) updated.totalCost = (litres * rate).toFixed(2);
@@ -664,9 +721,11 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
     }
     // What this trip runs: an Outstation sheet covers the whole journey (its Return
     // Trips and empty runs, or there and back to base); else its Approx KM, else the route's.
-    const plan = trip.tripCategory === "OUTSTATION" ? linkedAfter?.planned ?? null : null;
-    const routeKm = r.expected && !r.expected.pending && r.expected.legs === 1 && r.expected.source !== "map" ? r.expected.oneWayKm : 0;
-    const runKm = plan?.km || tripApproxKm || routeKm;
+    const plan = takesReturn(trip.tripCategory) ? linkedAfter?.planned ?? null : null;
+    // An Export trip runs its (one-way) route there and back: x 2.
+    const legs = isRoundTrip(trip.tripCategory) ? 2 : 1;
+    const routeKm = r.expected && !r.expected.pending && r.expected.legs === legs && r.expected.source !== "map" ? r.expected.oneWayKm * legs : 0;
+    const runKm = plan?.km || tripApproxKm * legs || routeKm;
     if (!(runKm > 0)) {
       showError("This trip has no Approx KM and its route has no distance. Add Approx KM on the Booking Sheet, or type Start KM and End KM from the odometer.", "Can't auto calculate");
       return;
@@ -679,25 +738,38 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
     let fromOdometer = false;
     let emptyKm = 0;
     let emptyNote: string | undefined;
+    let coveredNote: string | undefined;
     if (prev && prev.endKm) {
       base = prev.endKm;
       const linkedReturn = trip.tripCategory === "RETURN TRIP" && !!trip.returnOfTripCode && trip.returnOfTripCode === prev.tripCode;
+      // An Outstation trip linked after an Import trip ("Comes after"): that Import
+      // sheet holds its whole journey, ending at THIS pickup (its empty run back is
+      // in it), so its End KM is the reading here - no question, nothing added
+      // (adding the empty run again would count it twice).
+      // Also a trip closing a journey: linked after its last Return Load, whose km
+      // are on the journey's Import sheet (prev here) - that sheet runs to this pickup.
+      const linkedAfterImport = trip.tripCategory !== "RETURN TRIP" && !!trip.returnOfTripCode
+        && (trip.returnOfTripCode === prev.tripCode || (!!r.linkedAfter?.headCode && r.linkedAfter.headCode === prev.tripCode));
       const here = form.from || trip.origin || "";
-      if (linkedReturn) {
+      if (linkedAfterImport) {
+        const run = n(trip.emptyKmBefore ?? "");
+        const dropAt = trip.returnOfTripCode === prev.tripCode ? prev.destination : trip.returnOfDestination || prev.destination;
+        coveredNote = `its sheet covers the whole journey, ending at this pickup (${dropAt || "its drop"} → ${here || "here"}${run ? ` ${fmtKm(run)} empty` : ""} included)`;
+      } else if (linkedReturn) {
         // The empty run to this pickup, from the Assign Trip link.
         emptyKm = n(trip.emptyKmBefore ?? "");
         if (emptyKm) emptyNote = `${fmtKm(emptyKm)} empty run to this pickup (Assign Trip)`;
-      } else if (prev.destination && here && !samePlace(prev.destination, here)) {
+      } else if (prev.endsAt && here && !samePlace(prev.endsAt, here)) {
         // The last trip ended somewhere else: the truck ran empty to this pickup.
         // Those km belong on the odometer (P&L charges them to the trip before).
         const backHome = !!prev.origin && samePlace(prev.origin, here) && prev.approxKm > 0;
         const answer = await prompt({
           title: "Empty run to this pickup?",
-          description: `${prev.tripCode} ended at ${prev.destination} (${fmtKm(prev.endKm)}), but this trip starts at ${here}. `
+          description: `${prev.tripCode} ended ${prev.roundTrip ? "back " : ""}at ${prev.endsAt} (${fmtKm(prev.endKm)}${prev.roundTrip ? ", a round trip" : ""}), but this trip starts at ${here}. `
             + `How many km did the truck run empty to get here? `
             + (backHome ? `It went back to where ${prev.tripCode} started, so about ${fmtKm(prev.approxKm)} (that trip's Approx KM) is filled in. ` : "")
-            + `Type 0 if it really started at ${prev.destination}, or Cancel and type the Start KM off the odometer.`,
-          inputLabel: `Empty km from ${prev.destination} to ${here}`,
+            + `Type 0 if it really started at ${prev.endsAt}, or Cancel and type the Start KM off the odometer.`,
+          inputLabel: `Empty km from ${prev.endsAt} to ${here}`,
           placeholder: "e.g. 55",
           defaultValue: backHome ? String(prev.approxKm) : "",
           confirmLabel: "Fill KM",
@@ -710,7 +782,10 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
           return;
         }
         emptyKm = v;
-        if (v > 0) emptyNote = `${fmtKm(v)} empty run from ${prev.destination}`;
+        if (v > 0) emptyNote = `${fmtKm(v)} empty run from ${prev.endsAt}`;
+      } else if (prev.roundTrip && prev.endsAt) {
+        // An Export sheet holds the way back: its End KM is the reading back here.
+        coveredNote = `a round trip, back at ${prev.endsAt}`;
       }
     } else if (!existingSheet && !r.next && currentTruck && Number(currentTruck.odometer) > 0) {
       // The truck's first trip sheet: start at its odometer in Our Fleet.
@@ -739,9 +814,13 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
       if (!res.isConfirmed) return;
     }
     setForm((p) => recalcDerived({ ...p, startKm: String(start), endKm: String(end), kmAuto: "both" }, haltPay));
-    setAutoFrom({ tripCode: fromOdometer ? "" : prev!.tripCode, fromOdometer, approxKm: runKm, emptyKm, emptyNote,
+    setAutoFrom({ tripCode: fromOdometer ? "" : prev!.tripCode, fromOdometer, approxKm: runKm, emptyKm, emptyNote, coveredNote,
       journey: plan ? plan.text : undefined, runNote, cappedBy });
   }
+  // An Import sheet whose journey isn't closed yet: its plan ends on an assumed way
+  // back to base (no next trip linked) - it can still change.
+  const wayBackAssumed = !!trip && takesReturn(trip.tripCategory) && !!linkedAfter
+    && (linkedAfter.after.length === 0 || (linkedAfter.after[0].category === "RETURN TRIP" && linkedAfter.planned?.home?.why === "home"));
   // A Return Trip in a journey: its km are on the Outstation trip's sheet.
   const kmOnHead = trip?.tripCategory === "RETURN TRIP" && !!linkedAfter?.km_on_head;
   const autoStart = form.kmAuto === "start" || form.kmAuto === "both";
@@ -754,6 +833,38 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
   return (
     <Dialog open={open} onClose={onClose} title={ro ? `View Trip Sheet — ${trip.tripId}` : `Trip Sheet — ${trip.tripId}`} className="max-w-4xl" tour={ro ? undefined : "trip-sheet"}>
       <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+        {/* An earlier trip of this truck has no sheet: say so on top, blur the form. */}
+        {missingFirst && !missingOverride && (
+          <div role="alert" className="sticky top-0 z-10 flex flex-col gap-3 rounded-xl border border-warning-border bg-warning-surface px-4 py-3.5 shadow-sm">
+            <div className="flex items-start gap-3">
+              <WarnIcon className="mt-0.5 h-5 w-5 shrink-0 text-warning-text" />
+              <div className="min-w-0">
+                <p className="text-body-semibold text-text-primary">
+                  Enter the trip sheet for {missingFirst.map((m) => m.tripCode).slice(0, 3).join(", ")}
+                  {missingFirst.length > 3 ? ` and ${missingFirst.length - 3} more` : ""} first
+                </p>
+                <p className="mt-0.5 text-xs text-text-secondary">{missingMessage(missingFirst)}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              {isAdmin && (
+                <button type="button" onClick={() => setMissingOverride(true)}
+                  className="rounded-lg border border-warning-border bg-background-primary-default px-3 py-1.5 text-caption-1-semibold text-warning-text hover:bg-warning-surface-strong">
+                  Continue anyway (Admin)
+                </button>
+              )}
+              <button type="button" onClick={onClose}
+                className="rounded-lg bg-accent-solid px-4 py-1.5 text-caption-1-semibold text-on-solid hover:bg-accent-solid-hover">
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+        <div
+          inert={!!missingFirst && !missingOverride}
+          aria-hidden={!!missingFirst && !missingOverride}
+          className={cn("flex flex-col gap-5 transition-[filter]", missingFirst && !missingOverride && "pointer-events-none select-none blur-sm")}
+        >
         {/* ── 1. Trip Information ── */}
         <p className={sh}>Trip Information</p>
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
@@ -861,7 +972,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
           <Field label="Approx Distance for this Trip">
             <input
               className={roClass}
-              value={trip.approxKm ? `${trip.approxKm} KM` : trip.approxTripDistance ? `${trip.approxTripDistance} KM` : "—"}
+              value={approxKmText(trip.approxKm, trip.approxTripDistance, trip.tripCategory)}
               readOnly
               disabled
             />
@@ -871,9 +982,9 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
           </Field>
         </div>
         {/* An Outstation trip with something linked after it: the whole journey as
-            cards — this trip, the empty run, its Return Trip (and the chain) — or, when
-            it was booked as "no Return Trip", this trip and the empty run back. */}
-        {trip.tripCategory === "OUTSTATION" && linkedAfter && linkedAfter.after.length > 0 && (() => {
+            cards — this trip, the empty run, its Return Load (and the chain) — or, when
+            it was booked as "no Return Load", this trip and the empty run back. */}
+        {takesReturn(trip.tripCategory) && linkedAfter && linkedAfter.after.length > 0 && (() => {
           const first = linkedAfter.after[0];
           const hasReturn = first.category === "RETURN TRIP";
           const chain = hasReturn ? linkedAfter.after : [first];
@@ -887,7 +998,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
             legs.push({ kind: "empty", label: "Empty run", from: at || "?", to: emptyTo, km: r.empty_km_before,
               note: r.empty_km_source === "same" || r.empty_km_before === 0 ? "Same place" : emptyKmNote(r.empty_km_source, null) ?? undefined });
             if (hasReturn) {
-              legs.push({ kind: "trip", code: r.trip_code, label: "Return Trip", from: r.origin || "?", to: r.destination || "?", km: r.approx_km,
+              legs.push({ kind: "trip", code: r.trip_code, label: "Return Load", from: r.origin || "?", to: r.destination || "?", km: r.approx_km,
                 note: r.has_sheet ? "Sheet entered" : "Sheet not entered yet" });
               at = r.destination || "";
             }
@@ -895,8 +1006,9 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
           // The empty run that closes the journey (back to base, or to the next Outstation pickup).
           const home = hasReturn ? linkedAfter.planned?.home ?? null : null;
           if (home && home.km !== 0) {
-            legs.push({ kind: "empty", label: home.why === "home" ? "Empty run back to base" : `Empty run to ${home.code}’s pickup`,
-              from: home.from, to: home.to, km: home.km, note: home.km == null ? "Not measured yet" : "Measured on the map" });
+            legs.push({ kind: "empty", label: home.why === "home" ? "Way back to base · assumed" : `Empty run to ${home.code}’s pickup`,
+              from: home.from, to: home.to, km: home.km,
+              note: home.km == null ? "Not measured yet" : home.why === "home" ? "No next trip linked yet · measured on the map" : "Measured on the map" });
           }
           const loaded = legs.filter((l) => l.kind === "trip").reduce((a, l) => a + (l.km ?? 0), 0);
           const empty = legs.filter((l) => l.kind === "empty").reduce((a, l) => a + (l.km ?? 0), 0);
@@ -911,7 +1023,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className={cn("flex items-center gap-2 text-caption-1-semibold uppercase tracking-wide", hasReturn ? "text-success-text" : "text-warning-text")}>
                   <LinkIcon className="h-4 w-4" />
-                  {hasReturn ? `Has a Return Trip \u00b7 ${first.trip_code}` : "No Return Trip \u00b7 came back empty"}
+                  {hasReturn ? `Has a Return Load \u00b7 ${first.trip_code}` : "No Return Load \u00b7 came back empty"}
                 </span>
                 {!hasReturn && (
                   <span className="text-xs text-text-secondary">
@@ -974,50 +1086,124 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
             </div>
           );
         })()}
+        {/* An Import trip with nothing linked after it yet: the sheet counts a way back
+            to base (that's where the km come from). Shown as an assumption - staff
+            don't record where the truck went after the drop. */}
+        {takesReturn(trip.tripCategory) && linkedAfter && linkedAfter.after.length === 0 && (() => {
+          const fmt = (v: number) => `${v.toLocaleString("en-IN")} km`;
+          const ownKm = n(trip.approxKm ?? "") || n(trip.approxTripDistance ?? "");
+          const total = linkedAfter.planned?.km ?? 0;
+          const there = ownKm || (total ? total / 2 : 0);
+          const back = total ? total - there : there;
+          const from = form.from || trip.origin || "?";
+          const drop = form.to || trip.destination || "?";
+          const line = (dashed: boolean) => (
+            <span className="flex min-w-4 flex-1 items-center">
+              <span className={cn("h-0 flex-1 border-t-2", dashed ? "border-dashed border-separator-border" : "border-dotted border-accent-border-strong")} />
+              <TruckIcon className={cn("mx-0.5 h-3.5 w-3.5 shrink-0", dashed ? "text-text-tertiary" : "text-accent-text")} />
+              <span className={cn("h-0 flex-1 border-t-2", dashed ? "border-dashed border-separator-border" : "border-dotted border-accent-border-strong")} />
+            </span>
+          );
+          return (
+            <div className="flex flex-col gap-3 rounded-xl border border-accent-border bg-accent-surface px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-2 text-caption-1-semibold uppercase tracking-wide text-accent-text">
+                  <LinkIcon className="h-4 w-4" />
+                  Journey · {trip.tripId}
+                </span>
+                <span className="rounded-full border border-separator-border bg-background-primary-default px-2 py-0.5 text-xs text-text-secondary">
+                  No Return Load booked
+                </span>
+              </div>
+              <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-2">
+                <span className="text-caption-1-semibold uppercase tracking-wide text-text-secondary">This trip</span>
+                <div className="flex min-w-0 items-center gap-1.5 text-caption-1-semibold text-text-primary">
+                  <span className="min-w-0 truncate" title={from}>{from}</span>{line(false)}<span className="min-w-0 truncate" title={drop}>{drop}</span>
+                </div>
+                <span className="text-right text-body-semibold tabular-nums text-text-primary">{there ? fmt(there) : "—"}</span>
+
+                <span className="text-caption-1-semibold uppercase tracking-wide text-text-tertiary">Way back</span>
+                <div className="flex min-w-0 items-center gap-1.5 text-caption-1-semibold text-text-secondary opacity-80">
+                  <span className="min-w-0 truncate" title={drop}>{drop}</span>{line(true)}<span className="min-w-0 truncate" title={from}>{from}</span>
+                </div>
+                <span className="flex items-center justify-end gap-1.5 text-body-semibold tabular-nums text-text-secondary">
+                  <span className="rounded border border-dashed border-separator-border px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-text-tertiary">Assumed</span>
+                  {back ? fmt(back) : "—"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                <p className="max-w-xl text-xs text-text-secondary">
+                  The way back is counted because no Return Load is booked {"—"} it{"’"}s how this sheet{"’"}s km are worked out,
+                  not a record of where the truck went. If it brought a load back, book a Return Load (After Import) for {trip.tripId}.
+                </p>
+                <p className="shrink-0 text-xs text-text-secondary">
+                  Whole journey: <b className="tabular-nums text-text-primary">{total || there ? fmt(total || there * 2) : "—"}</b>
+                </p>
+              </div>
+            </div>
+          );
+        })()}
         {/* Linked on the Assign Trip form: a Return Trip attached to the trip it comes
-            back after, or an Outstation trip after one with no Return Trip. */}
-        {trip.returnOfTripId && (trip.tripCategory === "RETURN TRIP" || trip.tripCategory === "OUTSTATION") && (() => {
+            back after, or an Outstation trip after one with no Return Load. */}
+        {trip.returnOfTripId && (() => {
           const isReturn = trip.tripCategory === "RETURN TRIP";
+          // After a Return Load that left its journey open: this trip closed it.
+          const closes = !isReturn && trip.returnOfCategory === "RETURN TRIP";
           const km = trip.emptyKmBefore !== "" && trip.emptyKmBefore != null ? Number(trip.emptyKmBefore) : null;
           const note = emptyKmNote(trip.emptyKmSource, trip.emptyKmBy);
           return (
-            <div className="flex flex-wrap items-center gap-4 rounded-xl border border-accent-border bg-accent-surface px-4 py-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-accent-border bg-background-primary-default">
+            <div className="flex items-start gap-4 rounded-xl border border-accent-border bg-accent-surface px-4 py-3">
+              <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-accent-border bg-background-primary-default">
                 <LinkIcon className="h-5 w-5 text-accent-text" />
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-caption-1-semibold uppercase tracking-wide text-accent-text">
-                    {isReturn ? "Return Trip attached to" : "Comes after"}
+                    {isReturn ? "Return Load attached to" : closes ? "Closes the journey after" : "Comes after"}
                   </span>
                   <span className="rounded-md border border-accent-border bg-background-primary-default px-2 py-0.5 text-caption-1-semibold tabular-nums text-text-primary">
                     {trip.returnOfTripCode || "the last trip"}
                   </span>
                   <span className="rounded-full bg-background-primary-default px-2 py-0.5 text-caption-1-medium text-text-secondary">
-                    {trip.returnOfCategory === "RETURN TRIP" ? "Return Trip" : "Outstation trip"}
-                    {!isReturn ? " · no Return Trip, came back empty" : ""}
+                    {trip.returnOfCategory === "RETURN TRIP" ? "Return Load" : "Import trip"}
+                    {!isReturn && !closes ? " · no Return Load" : ""}
                   </span>
                 </div>
-                <div className="mt-2 flex items-center gap-2 text-body-semibold text-text-primary">
-                  {trip.returnOfOrigin && <span className="min-w-0 max-w-[40%] truncate" title={trip.returnOfOrigin}>{trip.returnOfOrigin}</span>}
-                  {trip.returnOfOrigin && (
-                    <span className="flex min-w-6 flex-1 items-center">
-                      <span className="h-0 flex-1 border-t-2 border-dotted border-accent-border-strong" />
-                      <TruckIcon className="mx-1 h-4 w-4 shrink-0 text-accent-text" />
-                      <span className="h-0 flex-1 border-t-2 border-dotted border-accent-border-strong" />
-                    </span>
-                  )}
-                  <span className="flex min-w-0 items-center gap-1" title={trip.returnOfDestination || undefined}>
-                    {!trip.returnOfOrigin && <span className="text-caption-1-medium text-text-tertiary">Ended at</span>}
-                    <MapPin className="h-4 w-4 shrink-0 text-accent-text" />
-                    <span className="truncate">{trip.returnOfDestination || "?"}</span>
-                  </span>
+                {/* That trip's own run: done, on its own sheet - small and faded. */}
+                {(trip.returnOfOrigin || trip.returnOfDestination) && (
+                  <div className="mt-2 flex items-center gap-2 text-xs text-text-tertiary">
+                    <span className="w-24 shrink-0">Its trip (done)</span>
+                    <span className="min-w-0 max-w-[35%] truncate" title={trip.returnOfOrigin || undefined}>{trip.returnOfOrigin || "?"}</span>
+                    <span className="h-0 min-w-6 flex-1 border-t border-separator-border" />
+                    <span className="min-w-0 max-w-[35%] truncate" title={trip.returnOfDestination || undefined}>{trip.returnOfDestination || "?"}</span>
+                  </div>
+                )}
+                {/* The empty run this link adds: that trip's drop (-> base) -> this pickup. */}
+                <div className="mt-2 flex items-center gap-2">
+                  <span className="w-24 shrink-0 text-caption-1-semibold uppercase tracking-wide text-accent-text">Empty run</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full border-2 border-accent-text bg-background-primary-default" />
+                      <span className="mx-1 h-0 flex-1 border-t-2 border-dashed border-accent-border-strong" />
+                      <span className="shrink-0 rounded-full border border-accent-border bg-background-primary-default px-2.5 py-0.5 text-caption-1-semibold tabular-nums text-accent-text shadow-sm">
+                        {km != null && Number.isFinite(km) ? (Math.round(km) === 0 ? "0 km · same place" : `${Math.round(km).toLocaleString("en-IN")} km`) : "No km saved"}
+                      </span>
+                      <span className="mx-1 h-0 flex-1 border-t-2 border-dashed border-accent-border-strong" />
+                      <MapPin className="h-4 w-4 shrink-0 text-accent-text" />
+                    </div>
+                    <div className="mt-1 flex items-baseline justify-between gap-4 text-body-semibold text-text-primary">
+                      <span className="min-w-0 truncate" title={trip.returnOfDestination || undefined}>{trip.returnOfDestination || "?"}</span>
+                      {trip.emptyKmSource === "via_base" && (closes || trip.returnOfOrigin) && (
+                        <span className="min-w-0 truncate text-caption-1-medium text-text-secondary" title={closes ? undefined : trip.returnOfOrigin || undefined}>via {closes ? "base" : trip.returnOfOrigin}</span>
+                      )}
+                      <span className="min-w-0 truncate text-right" title={trip.origin || undefined}>{trip.origin || "this pickup"}</span>
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="shrink-0 text-right">
-                <p className="text-caption-1-medium text-text-tertiary">Empty run before this trip</p>
-                <p className="text-title-3-semibold tabular-nums text-text-primary">{km != null ? `${km.toLocaleString("en-IN")} km` : "—"}</p>
-                {note && <p className="text-xs text-text-tertiary">{note}</p>}
+                <p className="mt-1.5 text-xs text-text-tertiary">
+                  Empty running (no load, no customer) from where {trip.returnOfTripCode || "that trip"} dropped to this trip&apos;s pickup.{note ? ` ${note}.` : ""}
+                  {closes && " It closed that Return Load's journey: these km are on its Import trip's sheet, not this one's."}
+                </p>
               </div>
             </div>
           );
@@ -1067,20 +1253,36 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
             </button>
           )}
         </div>
-        {trip.tripCategory === "OUTSTATION" && linkedAfter?.journey_changed && (
+        {takesReturn(trip.tripCategory) && linkedAfter?.journey_changed && (
           <p className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-surface px-3 py-2 text-xs text-warning-text">
             <WarnIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>
-              The journey changed after this sheet was saved (a linked trip was detached, cancelled or deleted). This sheet has{" "}
+              The journey changed after this sheet was saved (a Return Load was attached, or a linked trip was detached, cancelled or deleted). This sheet has{" "}
               <b>{linkedAfter.journey_changed.saved_km.toLocaleString("en-IN")} km</b>; the journey now plans{" "}
               <b>{linkedAfter.journey_changed.planned_km.toLocaleString("en-IN")} km</b>. Check End KM.
             </span>
+            {!ro && n(form.startKm) > 0 && (() => {
+              const planned = linkedAfter.journey_changed.planned_km;
+              const end = Math.round((n(form.startKm) + planned) * 100) / 100;
+              if (n(form.endKm) === end) return null;
+              return (
+                <button type="button"
+                  onClick={() => {
+                    setForm((p) => recalcDerived({ ...p, endKm: String(end), kmAuto: p.kmAuto === "start" || p.kmAuto === "both" ? "both" : "end" }, haltPay));
+                    setAutoFrom((a) => ({ ...(a ?? { tripCode: "", fromOdometer: false, emptyKm: 0 }), approxKm: planned,
+                      journey: linkedAfter.planned?.text ?? undefined, runNote: undefined, cappedBy: undefined }));
+                  }}
+                  className="ml-auto shrink-0 self-center rounded-lg border border-warning-border bg-background-primary-default px-3 py-1 text-caption-1-semibold text-warning-text hover:bg-warning-surface-strong">
+                  Update End KM to {end.toLocaleString("en-IN")}
+                </button>
+              );
+            })()}
           </p>
         )}
         {trip.tripCategory === "RETURN TRIP" && !kmOnHead && !!existingSheet && !(n(form.startKm) > 0) && !(n(form.endKm) > 0) && !ro && (
           <p className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-surface px-3 py-2 text-xs text-warning-text">
             <WarnIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>This Return Trip&apos;s sheet has no km. If its km are on its Outstation trip&apos;s sheet, attach it to that trip on the Assign Trip form; otherwise enter its Start KM and End KM.</span>
+            <span>This Return Load&apos;s sheet has no km. If its km are on its Outstation trip&apos;s sheet, attach it to that trip on the Assign Trip form; otherwise enter its Start KM and End KM.</span>
           </p>
         )}
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
@@ -1097,7 +1299,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                   <div className="min-w-0 text-xs text-text-secondary">
                     <p className="text-body-semibold text-text-primary">The km are on {code}&apos;s sheet</p>
                     <p className="mt-0.5">
-                      This Return Trip is part of {code}&apos;s journey. That sheet&apos;s End KM is the odometer at the end of the whole journey
+                      This Return Load is part of {code}&apos;s journey. That sheet&apos;s End KM is the odometer at the end of the whole journey
                       {head?.planned ? ` (${head.planned.text} = ${fmt(head.planned.km)})` : ""}, so no Start / End KM here.
                     </p>
                   </div>
@@ -1147,7 +1349,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                   <AutoIcon className="h-3.5 w-3.5 shrink-0" />
                   {autoFrom?.fromOdometer
                     ? "Auto calculated: the truck\u2019s odometer in Our Fleet (its first trip sheet), not read off the meter."
-                    : <>Auto calculated: the End KM of {autoFrom ? autoFrom.tripCode : "the truck\u2019s last trip"}{autoFrom?.emptyNote ? ` + ${autoFrom.emptyNote}` : ""}, not read off the odometer.</>}
+                    : <>Auto calculated: the End KM of {autoFrom ? autoFrom.tripCode : "the truck\u2019s last trip"}{autoFrom?.coveredNote ? `, ${autoFrom.coveredNote}` : ""}{autoFrom?.emptyNote ? ` + ${autoFrom.emptyNote}` : ""}, not read off the odometer.</>}
                 </p>
               )}
               {odometerAhead > 0 && (
@@ -1171,8 +1373,19 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                     ? `Auto calculated: Start KM + the whole journey (${autoFrom.journey} = ${autoFrom.approxKm.toLocaleString("en-IN")} km), not read off the odometer.`
                     : autoFrom?.runNote
                       ? `Auto calculated: Start KM + ${autoFrom.approxKm.toLocaleString("en-IN")} km (${autoFrom.runNote}: the trip has no Approx KM), not read off the odometer.`
-                      : <>Auto calculated: Start KM + the trip&apos;s Approx KM{autoFrom ? ` (${autoFrom.approxKm.toLocaleString("en-IN")} km)` : ""}, not read off the odometer.</>}
+                      : isRoundTrip(trip.tripCategory)
+                        ? <>Auto calculated: Start KM + the trip&apos;s Approx KM, the round trip there and back{autoFrom ? ` (${autoFrom.approxKm.toLocaleString("en-IN")} km)` : ""}, not read off the odometer.</>
+                        : <>Auto calculated: Start KM + the trip&apos;s Approx KM{autoFrom ? ` (${autoFrom.approxKm.toLocaleString("en-IN")} km)` : ""}, not read off the odometer.</>}
                   {autoFrom?.cappedBy && ` Held at ${autoFrom.cappedBy}\u2019s Start KM: that trip came next.`}
+                </p>
+              )}
+              {autoEnd && !ro && (
+                <p className="mt-1 flex items-start gap-1 text-xs text-text-secondary">
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    This is an estimate. If you have the real odometer reading at the end (driver or fuel log), type it instead: it&apos;s always right, detours included.
+                    {wayBackAssumed && " The way back is assumed until this truck\u2019s next trip is booked."}
+                  </span>
                 </p>
               )}
               {n(form.endKm) > 0 && n(form.startKm) > 0 && n(form.endKm) <= n(form.startKm) && (
@@ -1267,6 +1480,11 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
               {gap !== null && (
                 <p className={`mt-2 text-caption-1-medium ${hugeGap ? "text-warning-text-strong" : "text-purple-text"}`}>
                   Distance since last fill: <span className="font-semibold">{gap.toLocaleString("en-IN")} km</span>
+                  {(() => {
+                    const m = calcFillMileage(fillPoints(-1), lastOdo, Number(lastFuelLog.litres));
+                    return m?.kmpl && m.kmpl >= FUEL_KML_MIN && m.kmpl <= FUEL_KML_MAX
+                      ? <> · Mileage at that fill: <span className="font-semibold">{m.kmpl.toFixed(2)} km/L</span></> : null;
+                  })()}
                   {hugeGap && (
                     <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-warning-surface-strong px-2 py-0.5 text-caption-2-semibold text-warning-text-strong">
                       <WarnIcon className="size-3.5" />Unusually large gap — please verify the Start KM
@@ -1384,6 +1602,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                   )}
                 </Field>
               </div>
+              <FillMileageNote odo={n(entry.odometer)} litres={n(entry.litres)} avg={avgKmpl} points={fillPoints(idx)} />
             </div>
           ))}
           {form.dieselEntries.length > 1 && (
@@ -1727,12 +1946,14 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
             placeholder="Any additional notes…" />
         </Field>
 
+        </div>
+
         <div className="flex justify-end gap-3 border-t border-separator-border pt-4">
           <button type="button" onClick={onClose}
             className="rounded-lg border border-separator-border px-4 py-2 text-body-medium text-text-secondary hover:bg-fill-2">
             {ro ? "Close" : "Cancel"}
           </button>
-          {!ro && (
+          {!ro && !(missingFirst && !missingOverride) && (
             <button type="submit" disabled={saving}
               className="rounded-lg bg-accent-solid px-5 py-2 text-body-semibold text-on-solid hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
               {saving ? "Saving…" : "Save Trip Sheet"}
@@ -1743,3 +1964,4 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
     </Dialog>
   );
 }
+

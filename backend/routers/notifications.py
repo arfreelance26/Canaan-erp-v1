@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from database import get_db
 from sqlalchemy import or_
-from security import get_current_user, roles_of, TokenUser
+from security import get_current_user, has_role, roles_of, TokenUser
 
 
 def _for_my_roles(user: TokenUser):
@@ -144,21 +144,33 @@ def mark_all_read(
 
 from datetime import date
 
-DOC_WINDOW_DAYS = 30    # documents: alert 30 days before expiry
+DOC_WINDOW_DAYS = 30    # documents: alert 30 days before expiry (unless DOC_WINDOWS says otherwise)
 PAY_WINDOW_DAYS = 7     # payments: alert 7 days before due
+# The client's own windows (2026-12-09): how many days before expiry each
+# document starts showing, in the bell and the daily Documents Expiring pop-up.
+# RC, Road Tax and Driving Licence weren't given: they keep DOC_WINDOW_DAYS.
+DOC_WINDOWS = {"local_permit": 60, "fc": 10, "insurance": 10, "national_permit": 10, "pollution": 7}
+# Who handles renewals: the bell's renewals and the daily pop-up.
+RENEWAL_ROLES = ("Commercial Manager", "Assistant Commercial Manager")
+EXPIRY_POPUP_ROLES = ("Commercial Manager", "Assistant Commercial Manager", "Maintenance")
 
 
 def _days_left(d: date) -> int:
-    return (d - date.today()).days
+    # India's date, not the server's: the live server may run on another time zone.
+    from activity_tracker import today_ist
+    return (d - today_ist()).days
 
 
 def _doc_reminder(kind: str, label: str, entity: str, expiry: date | None, href: str):
     if expiry is None:
         return None
     days = _days_left(expiry)
-    if days > DOC_WINDOW_DAYS:
+    window = DOC_WINDOWS.get(kind, DOC_WINDOW_DAYS)
+    if days > window:
         return None
     return {
+        "label": label,
+        "window_days": window,
         "kind": kind,
         "severity": "overdue" if days < 0 else "due_soon",
         "title": f"{label} {'expired' if days < 0 else 'expiring'}",
@@ -180,7 +192,7 @@ def list_reminders(
     - Payments (EMI & recurring): Admin + Accounts
     Admin sees both."""
     role = current_user.role
-    show_renewals = role in ("Admin", "Commercial Manager", "Assistant Commercial Manager")
+    show_renewals = role == "Admin" or has_role(current_user, RENEWAL_ROLES)
     show_payments = role in ("Admin", "Accounts")
     if not show_renewals and not show_payments:
         return []
@@ -189,31 +201,7 @@ def list_reminders(
 
     # -- Renewals (Admin + Fleet Manager) ---------------------------------
     if show_renewals:
-        # Truck document renewals
-        trucks = db.query(models.Truck).all()
-        for t in trucks:
-            entity = t.registration_number
-            for kind, label, expiry in (
-                ("insurance", "Insurance", t.insurance_expiry_date),
-                ("fc", "Fitness Certificate (FC)", t.fc_expiry_date),
-                ("rc", "RC Validity", t.rc_validity_date),
-                ("road_tax", "Road Tax", t.road_tax_date),
-                ("national_permit", "National Permit", t.national_permit_date),
-                ("local_permit", "Local Permit", t.local_permit_date),
-                ("pollution", "Pollution Certificate", t.pollution_certificate_date),
-            ):
-                if t.doc_not_applicable("pollution_cert" if kind == "pollution" else kind):
-                    continue   # Admin marked it Not Applicable for this truck
-                r = _doc_reminder(kind, label, entity, expiry, "/maintenance/compliance")
-                if r:
-                    reminders.append(r)
-
-        # Driver license expiry
-        drivers = db.query(models.Driver).filter(models.Driver.deleted_at.is_(None)).all()
-        for d in drivers:
-            r = _doc_reminder("license", "Driving License", d.name, d.license_expiry_date, "/resources/drivers")
-            if r:
-                reminders.append(r)
+        reminders.extend(document_reminders(db))
 
     # -- Payments (Admin + Finance Manager) -------------------------------
     # NOTE: EMI due/overdue reminders were removed along with emi_payment_date —
@@ -239,3 +227,70 @@ def list_reminders(
 
     reminders.sort(key=lambda r: r["days_left"])
     return reminders
+
+
+def document_reminders(db: Session) -> list[dict]:
+    """Truck documents and driving licences inside their window (DOC_WINDOWS)
+    or already expired. Sold / deleted trucks and drivers are left out, and so
+    is a document marked Not Applicable for its truck."""
+    from sqlalchemy.orm import load_only
+    T, D = models.Truck, models.Driver
+    out = []
+    # Only the columns needed: a truck row otherwise carries its photo and 7
+    # document files (up to 25 MB each), read on every call (2026-12-09).
+    trucks = db.query(T).options(load_only(
+        T.id, T.truck_id, T.registration_number, T.docs_not_applicable, T.insurance_expiry_date, T.fc_expiry_date,
+        T.rc_validity_date, T.road_tax_date, T.national_permit_date, T.local_permit_date, T.pollution_certificate_date,
+    )).filter(T.deleted_at.is_(None))
+    for t in trucks:
+        entity = t.registration_number
+        for kind, label, expiry in (
+            ("insurance", "Insurance", t.insurance_expiry_date),
+            ("fc", "Fitness Certificate (FC)", t.fc_expiry_date),
+            ("rc", "RC Validity", t.rc_validity_date),
+            ("road_tax", "Road Tax", t.road_tax_date),
+            ("national_permit", "National Permit", t.national_permit_date),
+            ("local_permit", "Local Permit", t.local_permit_date),
+            ("pollution", "Pollution Certificate", t.pollution_certificate_date),
+        ):
+            if t.doc_not_applicable("pollution_cert" if kind == "pollution" else kind):
+                continue   # Admin marked it Not Applicable for this truck
+            r = _doc_reminder(kind, label, entity, expiry, f"/maintenance/compliance?search={entity or ''}")
+            if r:
+                out.append({**r, "group": "truck", "truck_code": t.truck_id})
+    for d in db.query(D).options(load_only(D.id, D.name, D.license_expiry_date)).filter(D.deleted_at.is_(None)):
+        r = _doc_reminder("license", "Driving License", d.name, d.license_expiry_date, "/resources/drivers")
+        if r:
+            out.append({**r, "group": "driver", "truck_code": None})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Daily "Documents Expiring" pop-up (2026-12-09): once a day, after attendance,
+# for the people who handle renewals. Closing it is remembered per person per
+# day in bell_hidden (key "doc-expiry:<date>"), so a refresh or a second device
+# doesn't show it again.
+# ---------------------------------------------------------------------------
+
+def _expiry_key() -> str:
+    from activity_tracker import today_ist
+    return f"doc-expiry:{today_ist().isoformat()}"
+
+
+@router.get("/document-expiry")
+def document_expiry(db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
+    """Today's pop-up: show = for this person, not closed yet today, and
+    something to show. Items soonest (most overdue) first."""
+    if not (current_user.role == "Admin" or has_role(current_user, EXPIRY_POPUP_ROLES)):
+        return {"show": False, "items": []}
+    seen = db.query(models.BellHidden.key).filter(
+        models.BellHidden.reader_key == _reader_key(current_user), models.BellHidden.key == _expiry_key()).first()
+    items = sorted(document_reminders(db), key=lambda r: (r["days_left"], r["entity"] or ""))
+    return {"show": bool(items) and not seen, "items": items}
+
+
+@router.post("/document-expiry/seen")
+def document_expiry_seen(db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
+    """Closed for today."""
+    hide_from_bell(BellHideBody(keys=[_expiry_key()]), db, current_user)
+    return {"ok": True}

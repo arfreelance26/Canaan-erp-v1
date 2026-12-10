@@ -121,16 +121,19 @@ def test_read_only_sheets_never_spend_credits(api, world, fake_geoapify):
 
 def test_one_way_or_both_ways(api, world):
     """An Outstation sheet covers the whole journey: with nothing linked after it,
-    there and back to base. Local / Local CFS / Shifting: one way to the drop (an
-    old "both ways" answer still counts 2). A Return Trip on its own: one way."""
+    there and back to base. Local / Local CFS: there and back (2026-12-08: their
+    sheets end back in Tuticorin). Shifting: one way to the drop (an old "both
+    ways" answer still counts 2). A Return Trip on its own: one way."""
     out = fresh_trip(api, world, trip_category="OUTSTATION", approx_km=300)
     unanswered = _expected(api, out, basis=None)
     assert unanswered["pending"] is False and unanswered["km"] == 600 and unanswered["one_way_km"] == 300
     assert "300 there + 300 back to base" in unanswered["detail"]
-    for category in ("LOCAL", "LOCAL CFS", "SHIFTING"):
+    for category in ("LOCAL", "LOCAL CFS"):
         short = fresh_trip(api, world, trip_category=category, approx_km=40)
-        assert _expected(api, short, basis=None)["km"] == 40
-        assert _expected(api, short, basis="two_way")["km"] == 80 and _expected(api, short, basis="one_way")["km"] == 40
+        assert _expected(api, short, basis=None)["km"] == 80
+    short = fresh_trip(api, world, trip_category="SHIFTING", approx_km=40)
+    assert _expected(api, short, basis=None)["km"] == 40
+    assert _expected(api, short, basis="two_way")["km"] == 80 and _expected(api, short, basis="one_way")["km"] == 40
     back = fresh_trip(api, world, trip_category="RETURN TRIP", approx_km=300)
     assert _expected(api, back, basis=None)["km"] == 300
 

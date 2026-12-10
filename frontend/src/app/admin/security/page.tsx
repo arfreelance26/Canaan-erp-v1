@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import { PagedTbody } from "@/components/ui/PagedTbody";
 import { DateRangePill } from "@/components/ui/DateRangePill";
+import { ResourceReportButton } from "@/components/reports/ResourceReportButton";
 const EVENT_LABELS: Record<string, string> = {
   "login.success": "Login — Success",
   "login.failure": "Login — Failed",
@@ -355,16 +356,21 @@ export default function SecurityLogPage() {
   return (
     <div className="space-y-8 p-2">
       {/* Header */}
-      <div className="flex items-center gap-3.5">
-        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-danger-border bg-danger-surface text-danger-text shadow-sm">
-          <Lock className="h-5 w-5" />
-        </span>
-        <div>
-          <h1 className="text-title-2-semibold tracking-tight text-text-primary">Security Log</h1>
-          <p className="text-sm text-text-secondary">
-            Monitor logins, document access, and active lockouts — visible to Admin only
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-danger-border bg-danger-surface text-danger-text shadow-sm">
+            <Lock className="h-5 w-5" />
+          </span>
+          <div>
+            <h1 className="text-title-2-semibold tracking-tight text-text-primary">Security Log</h1>
+            <p className="text-sm text-text-secondary">
+              Monitor logins, document access, and active lockouts — visible to Admin only
+            </p>
+          </div>
         </div>
+        {/* The Audit Trail's dates and person go with it. */}
+        <ResourceReportButton kind="security_log" title="Security Log Report" filename="Security_Log.xlsx"
+          from={dateFrom} to={dateTo} search={userFilter} />
       </div>
 
       {/* ── Section 0: Device Lock Settings ── */}

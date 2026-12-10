@@ -24,6 +24,9 @@ interface GlassComboboxProps {
   className?: string;
   /** When true, typing filters the list but only selecting an option commits the value. */
   strictSelect?: boolean;
+  /** Typed text that matches no option is a value of its own: the list shows
+   *  'Use "…"' on top and only the matching options (needs strictSelect off). */
+  allowCustom?: boolean;
 }
 
 export function GlassCombobox({
@@ -35,6 +38,7 @@ export function GlassCombobox({
   required = false,
   className,
   strictSelect = false,
+  allowCustom = false,
 }: GlassComboboxProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [inputValue, setInputValue] = useState("");
@@ -120,7 +124,10 @@ export function GlassCombobox({
           String(o.value).toLowerCase().includes(inputValue.toLowerCase()),
       )
     : options;
-  const displayOptions = filteredOptions.length > 0 ? filteredOptions : options;
+  const displayOptions = allowCustom ? filteredOptions : filteredOptions.length > 0 ? filteredOptions : options;
+  const typed = inputValue.trim();
+  const showCustom = allowCustom && !strictSelect && isSearching && typed !== ""
+    && !options.some((o) => o.label.toLowerCase() === typed.toLowerCase());
 
   const handleOptionClick = (optVal: string, optLabel: string) => {
     setInputValue(optLabel);
@@ -161,7 +168,7 @@ export function GlassCombobox({
           onKeyDown={(e) => {
             if (e.key === "Tab" && isOpen) {
               const first = filteredOptions.find((o) => !o.disabled);
-              if (first) { e.preventDefault(); handleOptionClick(first.value, first.label); }
+              if (first && !showCustom) { e.preventDefault(); handleOptionClick(first.value, first.label); }
             }
           }}
           disabled={disabled}
@@ -187,12 +194,26 @@ export function GlassCombobox({
         </button>
       </div>
 
-      {isOpen && displayOptions.length > 0 && mounted &&
+      {isOpen && (displayOptions.length > 0 || showCustom) && mounted &&
         createPortal(
           <div
             style={dropdownStyle}
             className="overflow-y-auto rounded-xl border border-separator-border bg-background-primary-default p-1 shadow-[0_10px_40px_rgba(0,0,0,0.12)] animate-dropdown duration-200 custom-scrollbar"
           >
+            {showCustom && (
+              <button
+                type="button"
+                className="flex w-full items-center gap-1.5 rounded-lg px-3 py-2 text-left text-accent-text transition duration-200 hover:bg-accent-surface"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+                  handleOptionClick(typed, typed);
+                }}
+              >
+                <span className="shrink-0">Use</span>
+                <span className="truncate font-semibold uppercase">&ldquo;{typed}&rdquo;</span>
+              </button>
+            )}
             {displayOptions.map((option, i) => {
               const isSelected = String(option.value) === String(value);
               const isOptDisabled = !!option.disabled;

@@ -37,8 +37,8 @@ const TRIP_TYPE_RULES: {
   battaPaid: boolean;
 }[] = [
   { type: "Local / Local CFS / Outstation / Shifting", battaPaid: true },
-  { type: "Return Trip", note: "Is Batta Applicable = Yes", battaPaid: true },
-  { type: "Return Trip", note: "Is Batta Applicable = No", battaPaid: false },
+  { type: "Return Load", note: "Is Batta Applicable = Yes", battaPaid: true },
+  { type: "Return Load", note: "Is Batta Applicable = No", battaPaid: false },
 ];
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -187,7 +187,7 @@ export function CompensationGuideDialog({ open, onClose, initialTab = "overview"
                 {[
                   { t: "Normal", d: "A percentage of the hire amount (the route's Accounts Hire Amount, if one is set) — the percentage is set per branch." },
                   { t: "Default", d: "A fixed amount from Default Batta Management, by trip type and container." },
-                  { t: "Custom", d: "Typed in on the trip. Return Trips always use Custom." },
+                  { t: "Custom", d: "Typed in on the trip. Return Loads always use Custom." },
                 ].map((c) => (
                   <div key={c.t} className="rounded-xl border border-separator-border bg-background-primary-default p-3.5">
                     <p className="text-body-semibold text-text-primary">{c.t}</p>
@@ -238,14 +238,14 @@ export function CompensationGuideDialog({ open, onClose, initialTab = "overview"
               </div>
             </Section>
 
-            <Section title="Return Trips, in simple words">
+            <Section title="Return Loads, in simple words">
               <div className="flex flex-col gap-2 rounded-xl border border-purple-border bg-purple-surface/50 p-4 text-sm leading-relaxed text-text-secondary">
                 <p>
                   A return trip&apos;s batta is normally <span className="font-semibold text-text-primary">already paid with the outbound trip</span>,
                   so it isn&apos;t paid again — unless <span className="font-semibold text-text-primary">Is Batta Applicable</span> is set to Yes on that trip.
                 </p>
                 <p>
-                  But a return trip can still have a <span className="font-semibold text-text-primary">Driver Advance</span>. Any of it left with the
+                  But a return load can still have a <span className="font-semibold text-text-primary">Driver Advance</span>. Any of it left with the
                   driver is <span className="font-semibold text-text-primary">always deducted</span> from their pay, so it&apos;s never forgotten.
                   In the example, the driver gets no batta and the {inr(EX_OUTSTANDING)} left over is taken off — a Net Payable of{" "}
                   <span className="font-semibold text-danger-text">{inr(-EX_OUTSTANDING)}</span>.
@@ -255,15 +255,15 @@ export function CompensationGuideDialog({ open, onClose, initialTab = "overview"
 
             <Section title="Tags you'll see in the table">
               <div className="flex flex-col gap-2 text-sm text-text-secondary">
-                <p><Tag tone="purple">Batta Excluded</Tag> <span className="ml-1">Return Trip with Is Batta Applicable = No — batta not paid, leftover advance still deducted.</span></p>
-                <p><Tag tone="emerald">Batta Applicable</Tag> <span className="ml-1">Return Trip whose batta is still owed — paid like any other trip.</span></p>
+                <p><Tag tone="purple">Batta Excluded</Tag> <span className="ml-1">Return Load with Is Batta Applicable = No — batta already paid beforehand, so not paid again; leftover advance still deducted.</span></p>
+                <p><Tag tone="emerald">Batta Applicable</Tag> <span className="ml-1">Return Load whose batta is still owed — paid like any other trip.</span></p>
                 <p><Tag tone="slate">*</Tag> <span className="ml-1">On Net Payable: that amount is only the leftover advance being deducted.</span></p>
               </div>
             </Section>
 
             <Section title="Total Net Payable">
               <p className="text-sm leading-relaxed text-text-secondary">
-                The sum of Net Payable for every trip in the selected period — every trip counts, including Return Trips. This is the amount
+                The sum of Net Payable for every trip in the selected period — every trip counts, including Return Loads. This is the amount
                 <span className="font-semibold text-text-primary"> Record Salary Payment</span> pays out. It can come out lower than the batta total
                 when advance money is still with the driver.
               </p>
@@ -385,7 +385,7 @@ export function CompensationGuideDialog({ open, onClose, initialTab = "overview"
             <Section title="Good to know">
               <ul className="flex flex-col gap-2 text-sm text-text-secondary">
                 <li className="flex gap-2"><span className="text-text-tertiary">•</span>Trips without a closure yet show &ldquo;—&rdquo; and don&apos;t add to the total.</li>
-                <li className="flex gap-2"><span className="text-text-tertiary">•</span>All trip types are included the same way — Return Trips too.</li>
+                <li className="flex gap-2"><span className="text-text-tertiary">•</span>All trip types are included the same way — Return Loads too.</li>
                 <li className="flex gap-2"><span className="text-text-tertiary">•</span>
                   What the driver doesn&apos;t spend from these advances is the <span className="font-semibold text-text-primary">Outstanding Advance</span>{" "}
                   that the Trip Salary Record later deducts from their pay.

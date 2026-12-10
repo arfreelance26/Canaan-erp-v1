@@ -22,6 +22,11 @@ insights_router = APIRouter(
 # EMI Records
 # ---------------------------------------------------------------------------
 
+
+# Shown when an EMI entry was deleted while this page was open (EMI Tracking
+# reloads its list when it sees it - keep the wording in step with GONE there).
+EMI_GONE = "This EMI entry was deleted by someone else, so it can't be opened or changed. The list has been refreshed."
+
 @router.get("/emi", response_model=list[schemas.EmiRecordOut])
 def list_emi(db: Session = Depends(get_db)):
     return db.query(models.EmiRecord).order_by(models.EmiRecord.emi_name).all()
@@ -64,7 +69,7 @@ def create_emi(
 def get_emi(emi_id: int, db: Session = Depends(get_db)):
     record = db.get(models.EmiRecord, emi_id)
     if not record:
-        raise HTTPException(404, "EMI record not found")
+        raise HTTPException(404, EMI_GONE)
     return record
 
 
@@ -77,7 +82,7 @@ def update_emi(
 ):
     record = db.query(models.EmiRecord).with_for_update().filter(models.EmiRecord.id == emi_id).first()
     if not record:
-        raise HTTPException(404, "EMI record not found")
+        raise HTTPException(404, EMI_GONE)
     if payload.client_version is not None and record.version != payload.client_version:
         raise HTTPException(
             409,
@@ -105,7 +110,7 @@ def delete_emi(
 ):
     record = db.get(models.EmiRecord, emi_id)
     if not record:
-        raise HTTPException(404, "EMI record not found")
+        raise HTTPException(404, EMI_GONE)
     db.add(models.EmiRecordEditEvent(
         emi_id=record.id, emi_name=record.emi_name, truck_registration=record.truck_registration,
         event="EMI Deleted", actor_name=current_user.name, actor_role=current_user.role,
@@ -199,7 +204,7 @@ def driver_monthly_net_payable(
     the Driver Compensation page's Salary Record, computed server-side so the
     Customer Insights panel doesn't have to fetch every trip sheet. Keyed by
     the trip's completion date; each trip's net is Regular Pay − (advance −
-    driver expenses), where a return trip whose batta isn't applicable has a
+    driver expenses), where a return load whose batta isn't applicable has a
     Regular Pay of 0 (only its leftover advance is deducted)."""
     from datetime import date as _date
     year, mon = (int(p) for p in month.split("-"))

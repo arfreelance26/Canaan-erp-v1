@@ -1,15 +1,15 @@
-"""A journey: an Outstation trip and the Return Trips attached after it on the
+"""A journey: an Outstation trip and the Return Loads attached after it on the
 Assign Trip form (trips.return_of_trip_id, chains allowed).
 
 The rule (decided 2026-11-23, the way staff already work): the Outstation trip's
 sheet holds the km of the WHOLE journey - Start KM where it starts, End KM where
-the truck is when the last Return Trip ends - and its Return Trips' sheets carry
-no km. An Outstation trip with no Return Trip ends back at base (or wherever the
+the truck is when the last Return Load ends - and its Return Loads' sheets carry
+no km. An Outstation trip with no Return Load ends back at base (or wherever the
 next Outstation trip's empty run took it), so the next trip adds nothing.
 
 planned()  - the km the journey should run, leg by leg (Auto Calculate / the
              expected-km check): this trip's Approx KM, then for each Return
-             Trip its empty run + its Approx KM; with no Return Trip, the empty
+             Trip its empty run + its Approx KM; with no Return Load, the empty
              run after it (the next Outstation trip's, else back to base).
 P&L charges each trip its own Approx KM and puts the rest of the sheet's km
 on an Empty running line (pl_km.py). split() is only its fallback for a
@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
+from categories import is_outstation, takes_return
 import models
 
 _LINKS = "journey_links"     # db.info key: {trip id: the live trip linked after it}, inside links_known()
@@ -39,7 +40,7 @@ def _live(db: Session):
 
 
 def after(db: Session, trip: models.Trip) -> models.Trip | None:
-    """The trip linked right after this one (its Return Trip, or the next Outstation trip)."""
+    """The trip linked right after this one (its Return Load, or the next Outstation trip)."""
     known = db.info.get(_LINKS)
     if known is not None:
         return known.get(trip.id)
@@ -80,7 +81,7 @@ def preload_sheets(db: Session, trips) -> None:
 
 
 def root(db: Session, trip: models.Trip) -> models.Trip | None:
-    """A Return Trip's journey: the Outstation trip at the head of its chain (else None)."""
+    """A Return Load's journey: the Outstation trip at the head of its chain (else None)."""
     cur, seen = trip, {trip.id}
     while cur is not None and cur.trip_category == "RETURN TRIP" and cur.return_of_trip_id:
         prev = _live(db).filter(models.Trip.id == cur.return_of_trip_id).first()
@@ -88,11 +89,11 @@ def root(db: Session, trip: models.Trip) -> models.Trip | None:
             return None
         seen.add(prev.id)
         cur = prev
-    return cur if cur is not None and cur is not trip and cur.trip_category == "OUTSTATION" else None
+    return cur if cur is not None and cur is not trip and takes_return(cur.trip_category) else None
 
 
 def members(db: Session, head: models.Trip) -> list[models.Trip]:
-    """The Outstation trip and its Return Trips, in order."""
+    """The Outstation trip and its Return Loads, in order."""
     out, cur, seen = [head], head, {head.id}
     while len(out) < 12:
         nxt = after(db, cur)
@@ -105,7 +106,7 @@ def members(db: Session, head: models.Trip) -> list[models.Trip]:
 
 
 def in_journey(db: Session, trip: models.Trip) -> bool:
-    """A Return Trip whose km are on its Outstation trip's sheet."""
+    """A Return Load whose km are on its Outstation trip's sheet."""
     return trip.trip_category == "RETURN TRIP" and root(db, trip) is not None
 
 
@@ -119,15 +120,21 @@ def _pin(lat, lon):
 
 
 def home_leg(db: Session, head: models.Trip, last: models.Trip, allow_geo: bool = False) -> dict | None:
-    """The empty run that closes a journey: from the last Return Trip's drop to
+    """The empty run that closes a journey: from the last Return Load's drop to
     the next Outstation trip's pickup (when one is booked next), else back to
     base (where the journey started). 0 when it's the same place. Measured once
     on the map and kept on the Outstation trip; without allow_geo an unmeasured
     leg has km None."""
     import trip_km
     frm = (last.destination or "").strip()
-    nxt_row = trip_km.next_trip(db, last)
-    nxt = db.get(models.Trip, nxt_row["trip_db_id"]) if nxt_row and nxt_row["category"] == "OUTSTATION" else None
+    # The trip that closed the journey (linked after this Return Load on Assign
+    # Trip, any category), else the truck's next Outstation trip.
+    linked = after(db, last)
+    if linked is not None and linked.trip_category != "RETURN TRIP":
+        nxt = linked
+    else:
+        nxt_row = trip_km.next_trip(db, last)
+        nxt = db.get(models.Trip, nxt_row["trip_db_id"]) if nxt_row and is_outstation(nxt_row["category"]) else None
     to = ((nxt.origin if nxt is not None else head.origin) or "").strip()
     why = "next" if nxt is not None else "home"
     base = {"kind": "empty", "why": why, "from": frm, "to": to, "code": nxt.trip_id if nxt is not None else None}
@@ -135,6 +142,8 @@ def home_leg(db: Session, head: models.Trip, last: models.Trip, allow_geo: bool 
         return None
     if _same(frm, to):
         return {**base, "km": 0.0}
+    if nxt is not None and nxt is linked and nxt.empty_km_before is not None:
+        return {**base, "km": _f(nxt.empty_km_before)}       # confirmed when it was booked
     if head.journey_home_from == frm and head.journey_home_to == to and head.journey_home_km is not None:
         return {**base, "km": _f(head.journey_home_km)}
     if not allow_geo:
@@ -164,9 +173,14 @@ def home_leg(db: Session, head: models.Trip, last: models.Trip, allow_geo: bool 
 def planned(db: Session, head: models.Trip, own: float | None = None, allow_geo: bool = False) -> dict | None:
     """The km this Outstation trip's sheet should cover, leg by leg - or None
     when its own km isn't known (own: given by the caller, else its Approx KM).
-    With Return Trips, the journey closes with home_leg (allow_geo: it may be
+    With Return Loads, the journey closes with home_leg (allow_geo: it may be
     measured now; else an unmeasured one is left out, flagged home_unknown)."""
     own = own or _f(head.approx_km) or _f(head.approx_trip_distance)
+    if own <= 0 and head.customer_destination_id:
+        # No Approx KM of its own (most trips): the route's km, as trip_km.expected_km
+        # uses - else Auto Calculate fell back to one way and dropped the journey.
+        route = db.get(models.CustomerDestination, head.customer_destination_id)
+        own = _f(route.approx_distance_km) if route is not None else 0.0
     if own <= 0:
         return None
     legs = [{"kind": "trip", "code": head.trip_id, "km": own}]
@@ -180,7 +194,7 @@ def planned(db: Session, head: models.Trip, own: float | None = None, allow_geo:
                      "from": home["from"], "to": home["to"]})
     if not chain:
         nxt = after(db, head)
-        if nxt is not None and nxt.trip_category == "OUTSTATION" and nxt.empty_km_before is not None:
+        if nxt is not None and nxt.trip_category != "RETURN TRIP" and nxt.empty_km_before is not None:
             legs.append({"kind": "empty", "code": nxt.trip_id, "km": _f(nxt.empty_km_before), "why": "next"})
         else:
             legs.append({"kind": "empty", "code": None, "km": own, "why": "back"})   # back to base
@@ -225,9 +239,9 @@ def impact(db: Session, trip: models.Trip) -> dict | None:
         head = root(db, trip)
         if head is not None and km_on_head(db, trip) and covers(head):
             return {"head": head, "message": (
-                f"{head.trip_id}'s sheet holds this Return Trip's km (its End KM covers the whole journey). "
+                f"{head.trip_id}'s sheet holds this Return Load's km (its End KM covers the whole journey). "
                 f"After this, fix {head.trip_id}'s End KM so it ends where the truck really stopped.")}
-    elif trip.trip_category == "OUTSTATION":
+    elif takes_return(trip.trip_category):
         rest = members(db, trip)[1:]
         if rest and covers(trip):
             codes = ", ".join(r.trip_id for r in rest)
@@ -261,9 +275,9 @@ def changed_after_sheet(db: Session, head: models.Trip) -> bool:
 
 
 def km_on_head(db: Session, trip: models.Trip) -> bool:
-    """A Return Trip whose km are on its Outstation trip's sheet (the journey):
+    """A Return Load whose km are on its Outstation trip's sheet (the journey):
     not when it already has km of its own (an older sheet), nor when the
-    Outstation sheet was saved ending at the drop (before this Return Trip was
+    Outstation sheet was saved ending at the drop (before this Return Load was
     attached) - then this sheet carries its own leg as before."""
     if trip.trip_category != "RETURN TRIP":
         return False
@@ -311,7 +325,7 @@ def split(db: Session, h: models.Trip) -> dict[int, float]:
 
 
 def own_km(db: Session, trip: models.Trip) -> dict | None:
-    """A Return Trip in a journey: its own planned km, and - once the
+    """A Return Load in a journey: its own planned km, and - once the
     Outstation sheet is in - the km P&L charges it (pl_km.py: its Approx KM;
     the journey's empty running is a line of its own)."""
     head = root(db, trip)

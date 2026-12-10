@@ -5,6 +5,7 @@ from datetime import date
 
 import pytest
 
+import models
 from world import build_world, create_trip
 
 TODAY = date.today().isoformat()
@@ -76,21 +77,21 @@ def test_trip_must_fit(api, api_as, w):
     _submit(mech, w, expect=400)                                                                   # not started / cancelled
 
 
-def test_not_yet_started_trip_refused(api, api_as):
+def test_assigned_trip_accepted(api, api_as):
+    """In Trip Maintenance (2026-12-09) lists a trip from Assigned: its repairs can go in then."""
     w = build_world(api)
     api.post(f"/trucks/{w.truck['id']}/odometer-correction", json={"odometer": 50_000, "reason": "pytest start"})
-    _submit(api_as("Maintenance"), w, expect=400)                                                  # still Assigned
+    assert _submit(api_as("Maintenance"), w)["status"] == "Approved"                                # still Assigned
 
 
-def test_reject_removes_the_record_and_resubmit_records_again(api, api_as, w):
+def test_reject_removes_the_record_and_it_is_not_resent_from_my_requests(api, api_as, w):
     mech = api_as("Maintenance")
     req = _submit(mech, w)
     out = api_as("Accounts").put(f"/maintenance-requests/{req['id']}/reject", json={"reason": "Wrong truck"})
     assert out["status"] == "Rejected" and out["record_id"] is None
     assert not any(str(r["id"]) == str(req["record_id"]) for r in _records(api, w))
-    again = mech.put(f"/maintenance-requests/{req['id']}/resubmit", json=_body(w, cost=4500))
-    assert again["status"] == "Approved" and again["record_id"] and again["seen_at"] is None
-    assert again["previous_reject_reason"] == "Wrong truck"
+    # Not resent from My Requests any more (2026-12-09): In Trip Maintenance → Fix In-Trip Expenses.
+    mech.put(f"/maintenance-requests/{req['id']}/resubmit", json=_body(w, cost=4500), expect=409)
 
 
 def test_mark_seen_clears_the_notice(api, api_as, w):
@@ -330,7 +331,7 @@ def test_the_form_lists_the_trips_repairs_so_far(api, api_as, w):
 
 # ── Sent back: a reminder, and Maintenance fixes the repairs straight away ──
 
-def test_sent_back_sets_are_listed_and_fixed_without_an_edit_request(api, api_as, w):
+def test_sent_back_sets_are_listed_and_fixed_on_in_trip_maintenance(api, api_as, w):
     mech = api_as("Maintenance")
     req = _submit(mech, w)
     rec_url = f"/maintenance/records/{req['record_id']}"
@@ -341,11 +342,10 @@ def test_sent_back_sets_are_listed_and_fixed_without_an_edit_request(api, api_as
     rows = [s for s in mech.get("/maintenance-requests/in-trip-returned") if s["trip_id"] == w.trip["id"]]
     assert rows and rows[0]["reason"] == "Bill amount wrong" and rows[0]["repair_count"] == 1
     assert rows[0]["truck_db_id"] == w.truck["id"] and rows[0]["trip_code"] == w.trip["trip_id"]
-    out = mech.put(rec_url, json={"description": "Fixed the bill"})
-    assert out["description"] == "Fixed the bill"
-    api_as("Accounts").put(rec_url, json={"description": "Not mine"}, expect=403)   # Maintenance / Admin only
-    _complete(mech, w)                                                          # sent again: closed for direct edits
-    mech.put(rec_url, json={"description": "Again"}, expect=403)
+    # No direct edit any more (2026-12-09): Fix In-Trip Expenses replaces the set instead.
+    mech.put(rec_url, json={"description": "Fixed the bill"}, expect=403)
+    api_as("Accounts").put(rec_url, json={"description": "Not mine"}, expect=403)
+    mech.post(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-fix", json=_body(w, cost=3500))
     assert not any(s["trip_id"] == w.trip["id"] for s in mech.get("/maintenance-requests/in-trip-returned"))
 
 
@@ -403,3 +403,83 @@ def test_saving_the_trip_sheet_keeps_the_in_trip_repairs(api, api_as, w):
     assert any(str(r["id"]) == str(req["record_id"]) for r in _records(api, w))
     repairs = api.get(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-repairs")
     assert [r["status"] for r in repairs] == ["Approved"]
+
+
+def test_approvals_in_trip_filter_shows_the_trip_state(api, api_as, w):
+    """Approvals → In-Trip Expenses: ?kind lists only in-trip repairs, each with its trip's set state."""
+    mech, accounts = api_as("Maintenance"), api_as("Accounts")
+    req = _submit(mech, w, complete="true")
+    rows = accounts.get("/maintenance-requests", params={"kind": "IN-TRIP REPAIR"})
+    assert rows and all(r["kind"] == "IN-TRIP REPAIR" for r in rows)
+    mine = next(r for r in rows if r["id"] == req["id"])
+    assert mine["trip_in_trip_state"] == "complete"                       # Pending on Approvals
+    accounts.put(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-verify")
+    mine = next(r for r in accounts.get("/maintenance-requests", params={"kind": "IN-TRIP REPAIR"}) if r["id"] == req["id"])
+    assert mine["trip_in_trip_state"] == "verified"                       # Approved
+
+
+def test_fix_in_trip_expenses_replaces_not_adds(api, api_as, w, db):
+    """In Trip Maintenance → Rejected → Fix In-Trip Expenses: the sent-back set is
+    replaced (old records off the truck, proofs carried over), sent again."""
+    mech, accounts = api_as("Maintenance"), api_as("Accounts")
+    first = _submit(mech, w, complete="true")
+    pdf = b"%PDF-1.4" + b"0" * 200
+    mech.post(f"/maintenance-requests/{first['id']}/proofs", files={"file": ("bill.pdf", pdf, "application/pdf")}, expect=201)
+    url = f"/maintenance-requests/trips/{w.trip['id']}/in-trip-fix"
+    mech.post(url, json=_body(w, cost=3000), expect=409)                      # not sent back
+    accounts.put(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-return", json={"reason": "Wrong amount"})
+    accounts.post(url, json=_body(w, cost=3000), expect=403)
+    fixed = mech.post(url, json=_body(w, cost=3000))
+    assert fixed["status"] == "Approved" and fixed["record_id"] and fixed["trip_in_trip_state"] == "complete"
+    rows = accounts.get("/maintenance-requests", params={"kind": "IN-TRIP REPAIR"})
+    old = next(r for r in rows if r["id"] == first["id"])
+    assert old["status"] == "Rejected" and old["record_id"] is None and old["reject_reason"].startswith("Replaced")
+    db.rollback()
+    assert db.get(models.MaintenanceRecord, int(first["record_id"])) is None                  # off the record
+    assert [r for r in _records(api, w) if str(r["id"]) == str(fixed["record_id"])]            # the fixed one on it
+    files = db.query(models.MaintenanceProof).filter(models.MaintenanceProof.record_id == fixed["record_id"]).all()
+    assert [f.file_name for f in files] == ["bill.pdf"]                                       # carried over
+    mech.post(url, json=_body(w, cost=3000), expect=409)                      # sent again: not sent back any more
+
+
+def _status_of(api, w):
+    return api.get("/maintenance-requests/in-trip-status", params={"trip_ids": str(w.trip["id"])})[0]
+
+
+def test_sheet_received_sends_an_unanswered_trip_for_verification(api, api_as, w, db):
+    """Trip Reconciliation → Sheet Received: a trip with nothing entered goes for
+    verification as "no expenses"; Accounts can send it back, then it's entered."""
+    t = db.get(models.Trip, w.trip["id"]); t.trip_sheet_collected = True; db.commit()
+    api_as("Trip Sheet Register").post(f"/trips/{w.trip['id']}/receive-sheet")
+    st = _status_of(api, w)
+    assert st["status"] == "complete" and st["no_expenses"] and st["completed_by"].startswith("Auto")
+    mech, accounts = api_as("Maintenance"), api_as("Accounts")
+    mech.put(f"/maintenance-requests/trips/{w.trip['id']}/no-in-trip-expenses", expect=409)   # already sent
+    accounts.put(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-return", json={"reason": "Tyre was changed"})
+    assert _status_of(api, w)["status"] == "returned"
+    fixed = mech.post(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-fix", json=_body(w, cost=2500))
+    assert fixed["status"] == "Approved" and fixed["trip_in_trip_state"] == "complete"
+    st = _status_of(api, w)
+    assert st["status"] == "complete" and st["repair_count"] == 1 and not st["no_expenses"]
+
+
+def test_no_in_trip_expenses_button(api, api_as, w, db):
+    mech, accounts = api_as("Maintenance"), api_as("Accounts")
+    url = f"/maintenance-requests/trips/{w.trip['id']}/no-in-trip-expenses"
+    accounts.put(url, expect=403)
+    assert mech.put(url)["status"] == "complete"
+    accounts.put(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-verify")
+    st = _status_of(api, w)
+    assert st["status"] == "verified" and st["no_expenses"]
+    # Sheet Received later changes nothing.
+    t = db.get(models.Trip, w.trip["id"]); t.trip_sheet_collected = True; db.commit()
+    api_as("Trip Sheet Register").post(f"/trips/{w.trip['id']}/receive-sheet")
+    assert _status_of(api, w)["status"] == "verified"
+
+
+def test_entered_but_not_sent_goes_on_sheet_received(api, api_as, w, db):
+    _submit(api_as("Maintenance"), w)                                  # entered, not marked complete
+    t = db.get(models.Trip, w.trip["id"]); t.trip_sheet_collected = True; db.commit()
+    api_as("Trip Sheet Register").post(f"/trips/{w.trip['id']}/receive-sheet")
+    st = _status_of(api, w)
+    assert st["status"] == "complete" and st["repair_count"] == 1 and not st["no_expenses"]

@@ -1,7 +1,7 @@
 """Journey Profitability: P&L per journey instead of per trip.
 
-A journey is an Outstation trip and the Return Trips attached after it
-(journey.py). Every other trip (an Outstation trip with no Return Trip, Local
+A journey is an Outstation trip and the Return Loads attached after it
+(journey.py). Every other trip (an Outstation trip with no Return Load, Local
 trips, the rest) is a journey of one trip.
 
 The money is Profitability's own (pl_compute.compute): each trip's hire,
@@ -18,7 +18,7 @@ so every km a truck ran belongs to a journey and the totals tie.
 
 Period: a journey counts in the period its head trip (the Outstation trip, or
 the one trip) was completed in, the same day Profitability uses (TRIP_DAY).
-Its Return Trips come with it, even when they were completed later.
+Its Return Loads come with it, even when they were completed later.
 """
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 import journey
+from categories import is_outstation, takes_return
 import models
 import pl_compute
 
@@ -73,13 +74,13 @@ def _sum(rows: list[dict], key) -> float | None:
 
 
 def split_alone(db: Session, head: models.Trip, km: float, allow_geo: bool = False) -> dict | None:
-    """An Outstation trip with no Return Trip: its sheet km (there and back)
+    """An Outstation trip with no Return Load: its sheet km (there and back)
     split into the trip itself (the route's one-way km) and the empty run after
     it - back to base, or to the next Outstation trip's pickup - as the rest of
     the sheet km. None when the one-way km isn't known (allow_geo: measure it on
     the map now; a sure answer is kept on the customer's route)."""
     import trip_km
-    if head.trip_category != "OUTSTATION" or km <= 0:
+    if not takes_return(head.trip_category) or km <= 0:
         return None
     ow = trip_km._one_way_km(db, head, allow_geo=allow_geo)
     if not ow or ow["km"] <= 0:
@@ -89,14 +90,14 @@ def split_alone(db: Session, head: models.Trip, km: float, allow_geo: bool = Fal
         return None
     one = min(float(ow["km"]), km)
     nxt = journey.after(db, head)
-    nxt = nxt if nxt is not None and nxt.trip_category == "OUTSTATION" else None
+    nxt = nxt if nxt is not None and nxt.trip_category != "RETURN TRIP" else None
     return {"trip_km": one, "empty_km": round(km - one, 2), "why": "next" if nxt is not None else "back",
             "from": head.destination or "", "to": (nxt.origin if nxt is not None else head.origin) or "",
             "source": ow["source"], "sure": bool(ow.get("sure", True)), "detail": ow["detail"]}
 
 
 def compute(db: Session, start: date, end: date, mode: str, search: str = "", only_journeys: bool = False) -> dict:
-    """only_journeys: just the Outstation trips with Return Trips (the totals follow)."""
+    """only_journeys: just the Outstation trips with Return Loads (the totals follow)."""
     # Read-only: every Return Trip link read once for the whole pass (journey.after).
     import read_memo
     with journey.links_known(db), read_memo.one_pass(db):
@@ -131,8 +132,8 @@ def _compute(db: Session, start: date, end: date, mode: str, search: str, only_j
 
     # Heads: every trip in the period except a Return Trip that belongs to a journey.
     heads: list[tuple[models.Trip, list[models.Trip]]] = []
-    waiting: list[str] = []       # Return Trips whose Outstation trip has no sheet yet
-    elsewhere: list[dict] = []    # Return Trips of this period counted with another period's journey
+    waiting: list[str] = []       # Return Loads whose Outstation trip has no sheet yet
+    elsewhere: list[dict] = []    # Return Loads of this period counted with another period's journey
     for tid, row in sorted(rows.items(), key=lambda kv: (kv[1]["trip_date"], kv[0])):
         tr = trips.get(tid)
         if tr is None:
@@ -147,7 +148,7 @@ def _compute(db: Session, start: date, end: date, mode: str, search: str, only_j
                                       "final_profit": row["money"]["final_profit"],
                                       "excluded": bool(row.get("excluded_from_totals"))})
                 continue          # counted with its Outstation trip (this period's or another's)
-        ms = members(tr) if tr.trip_category == "OUTSTATION" else [tr]
+        ms = members(tr) if takes_return(tr.trip_category) else [tr]
         heads.append((tr, ms))
 
     # Return Trips completed outside the period still belong to their journey here.
@@ -228,7 +229,7 @@ def _compute(db: Session, start: date, end: date, mode: str, search: str, only_j
                 "flagged": bool(r and r.get("excluded_from_totals")),
             })
 
-        plan = journey.planned(db, head) if head.trip_category == "OUTSTATION" else None   # None without Approx KM
+        plan = journey.planned(db, head) if takes_return(head.trip_category) else None   # None without Approx KM or route km
         closing = None
         if plan:
             last = plan["legs"][-1]
@@ -342,9 +343,9 @@ def _compute(db: Session, start: date, end: date, mode: str, search: str, only_j
 def _reconcile(base: dict, judged: list[dict], elsewhere: list[dict], from_outside: list[dict]) -> dict | None:
     """Journeys' Final Profit vs Profitability's (Trip tab, after empty running,
     which holds the km between sheets too): journeys = profitability + km between
-    sheets charged differently (a gap before a Return Trip counted with another
-    period's journey) - Return Trips counted with another period's journey +
-    Return Trips from another period + other."""
+    sheets charged differently (a gap before a Return Load counted with another
+    period's journey) - Return Loads counted with another period's journey +
+    Return Loads from another period + other."""
     pl = base["trip_totals"].get("final_after_empty")
     if pl is None or not judged:
         return None

@@ -83,7 +83,11 @@ Base.metadata.create_all(bind=engine)
 # trips, drivers, trucks, etc. lost their type in production. This guard skips
 # any ENUM change that would drop a value the table still holds, so a re-run of
 # an old, narrower definition can never erase data again — whatever the mode.
-_ENUM_MODIFY_RE = re.compile(r"ALTER TABLE\s+`?(\w+)`?\s+MODIFY COLUMN\s+`?(\w+)`?\s+ENUM\((.*?)\)", re.I | re.S)
+# The value list is read quote by quote: a value may hold brackets itself
+# ('IMPORT TRIP (OUTSTATION)'), so stopping at the first ")" cut the list short
+# and skipped the change (2026-12-10).
+_ENUM_MODIFY_RE = re.compile(r"ALTER TABLE\s+`?(\w+)`?\s+MODIFY COLUMN\s+`?(\w+)`?\s+ENUM\(((?:\s*'(?:[^']|'')*'\s*,?)+)\)", re.I | re.S)
+_ENUM_VALUE_RE = re.compile(r"'((?:[^']|'')*)'")
 
 
 def _enum_change_drops_data(conn, stmt: str) -> bool:
@@ -91,7 +95,7 @@ def _enum_change_drops_data(conn, stmt: str) -> bool:
     if not m:
         return False
     table, column, raw = m.groups()
-    allowed = {v.strip().strip("'") for v in raw.split(",")}
+    allowed = {v.replace("''", "'") for v in _ENUM_VALUE_RE.findall(raw)}
     try:
         present = [r[0] for r in conn.execute(text(f"SELECT DISTINCT `{column}` FROM `{table}`"))]
     except Exception:
@@ -171,7 +175,9 @@ def _run_schema_migrations():
         "ALTER TABLE trips ADD COLUMN trip_sheet_rejected_at DATETIME NULL",
         # Trip category — ensure column exists before modifying enum
         "ALTER TABLE trips ADD COLUMN trip_category ENUM('LOCAL','LOCAL CFS','OUTSTATION','SHIFTING','RETURN TRIP')",
-        "ALTER TABLE trips MODIFY COLUMN trip_category ENUM('LOCAL','LOCAL CFS','OUTSTATION','SHIFTING','RETURN TRIP')",
+        # Outstation split into Import / Export trips (2026-12-07) - OUTSTATION kept for old trips.
+        # Never list a narrower ENUM here again: on production's non-strict MySQL it blanks the dropped values.
+        "ALTER TABLE trips MODIFY COLUMN trip_category ENUM('LOCAL','LOCAL CFS','OUTSTATION','IMPORT TRIP (OUTSTATION)','EXPORT TRIP (OUTSTATION)','SHIFTING','RETURN TRIP')",
         # RETURN TRIP invoicing flag
         "ALTER TABLE trips ADD COLUMN invoice_required BOOLEAN NOT NULL DEFAULT TRUE",
         # Open Load cargo — rate per ton for hire amount calculation
@@ -666,6 +672,51 @@ def _run_schema_migrations():
         "ALTER TABLE cfs_yard_entries ADD COLUMN lat DECIMAL(9,6) NULL",
         "ALTER TABLE cfs_yard_entries ADD COLUMN lon DECIMAL(9,6) NULL",
         "ALTER TABLE cfs_yard_entries ADD COLUMN pin_label VARCHAR(300) NULL",
+        "ALTER TABLE cfs_yard_entries ADD COLUMN pincode VARCHAR(10) NULL",
+        # Maintenance Hub: Create Maintenance Record's Maintenance Start Date (2026-12-08)
+        "ALTER TABLE maintenance_jobs ADD COLUMN start_date DATE NULL",
+        # Record ID number, apart from the row id (records made before it keep their number)
+        "ALTER TABLE maintenance_jobs ADD COLUMN code_no INT NULL",
+        "UPDATE maintenance_jobs SET code_no = id WHERE code_no IS NULL",
+        "CREATE UNIQUE INDEX uq_maintenance_jobs_code_no ON maintenance_jobs (code_no)",
+        "ALTER TABLE maintenance_jobs ADD COLUMN updated_by VARCHAR(200) NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN started_at DATETIME NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN started_by VARCHAR(200) NULL",
+        # Close Maintenance (2026-12-08)
+        "ALTER TABLE maintenance_jobs ADD COLUMN end_date DATE NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN end_odometer INT NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN closing_remark TEXT NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN closed_at DATETIME NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN closed_by VARCHAR(200) NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN request_id INT NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN sent_at DATETIME NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN sent_by VARCHAR(200) NULL",
+        # Close (work done) and Enter Bill (costs) split, 2026-12-09. Default 0:
+        # records closed before the split already have their costs.
+        "ALTER TABLE maintenance_jobs ADD COLUMN bill_pending BOOLEAN NOT NULL DEFAULT 0",
+        "ALTER TABLE maintenance_jobs ADD COLUMN bill_at DATETIME NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN bill_by VARCHAR(200) NULL",
+        # Reopen a rejected record (back to Active), 2026-12-09.
+        "ALTER TABLE maintenance_jobs ADD COLUMN reopened_at DATETIME NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN reopened_by VARCHAR(200) NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN notes_from DATE NULL",
+        "ALTER TABLE maintenance_job_lines ADD COLUMN actual_cost DECIMAL(12,2) NULL",
+        "ALTER TABLE maintenance_job_lines ADD COLUMN not_done TINYINT(1) NOT NULL DEFAULT 0",
+        "ALTER TABLE maintenance_job_lines ADD COLUMN added_at_close TINYINT(1) NOT NULL DEFAULT 0",
+        "ALTER TABLE maintenance_job_lines ADD COLUMN added_at_bill TINYINT(1) NOT NULL DEFAULT 0",
+        "ALTER TABLE maintenance_job_lines ADD COLUMN over_reason TEXT NULL",
+        "ALTER TABLE maintenance_job_lines ADD COLUMN invoice_number VARCHAR(100) NULL",
+        "ALTER TABLE maintenance_job_lines ADD COLUMN invoice_date DATE NULL",
+        "ALTER TABLE maintenance_job_lines ADD COLUMN bill_received_date DATE NULL",
+        "ALTER TABLE maintenance_job_lines ADD COLUMN maintenance_type VARCHAR(100) NULL",
+        "ALTER TABLE maintenance_record_items ADD COLUMN maintenance_type VARCHAR(100) NULL",
+        "ALTER TABLE maintenance_record_items ADD COLUMN bill_received_date DATE NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN deleted_at DATETIME NULL",
+        "ALTER TABLE maintenance_jobs ADD COLUMN deleted_by VARCHAR(200) NULL",
+        "CREATE INDEX ix_maintenance_jobs_deleted_at ON maintenance_jobs (deleted_at)",
+        # Shared drop-down lists: "newest first" order (a table made before it had none)
+        "ALTER TABLE remembered_entries ADD COLUMN seq INT NOT NULL DEFAULT 0",
+        "CREATE INDEX ix_remembered_entries_seq ON remembered_entries (seq)",
         "ALTER TABLE trips ADD COLUMN approx_km_source VARCHAR(20) NULL",
         "ALTER TABLE trips ADD COLUMN approx_km_by VARCHAR(120) NULL",
         "ALTER TABLE trips ADD COLUMN return_of_trip_id INT NULL",
@@ -1231,6 +1282,12 @@ def _run_staff_history_migrations():
             "ALTER TABLE maintenance_requests ADD COLUMN resubmit_count INT NOT NULL DEFAULT 0",
             "ALTER TABLE maintenance_requests ADD COLUMN previous_reject_reason TEXT NULL",
             "ALTER TABLE maintenance_requests ADD COLUMN resubmitted_at DATETIME NULL",
+            # Diesel fill mileage check (fuel_check.py, 2026-12-09).
+            "ALTER TABLE fuel_logs ADD COLUMN mileage_flag VARCHAR(10) NULL",
+            "ALTER TABLE fuel_logs ADD COLUMN mileage_pct DECIMAL(6,1) NULL",
+            "ALTER TABLE fuel_logs ADD COLUMN mileage_normal DECIMAL(6,2) NULL",
+            "ALTER TABLE fuel_logs ADD COLUMN mileage_reason VARCHAR(300) NULL",
+            "ALTER TABLE fuel_logs ADD COLUMN mileage_flag_by VARCHAR(100) NULL",
         ):
             # Re-running is expected on every deploy; only "already exists" is ignored.
             if _enum_change_drops_data(conn, ddl):
@@ -2177,6 +2234,8 @@ def _ensure_background_workers() -> None:
     auto_close_worker.start()
     import event_reminder_worker
     event_reminder_worker.start()
+    import maintenance_log_reminder
+    maintenance_log_reminder.start()
     # activity_tracker does NOT start a background thread — its flush/purge
     # instead piggyback on real request traffic (see flush_if_due() and the
     # activity_tracking middleware below), so it needs no startup call here
@@ -2508,6 +2567,12 @@ from routers import room_summon
 app.include_router(room_summon.router, dependencies=AUTH)
 from routers import events as _events_router
 app.include_router(_events_router.router, dependencies=AUTH)
+from routers import remembered as _remembered_router
+from routers import maintenance_jobs as _maintenance_jobs_router
+from routers import document_movements as _document_movements_router
+app.include_router(_document_movements_router.router, dependencies=AUTH)
+app.include_router(_maintenance_jobs_router.router, dependencies=AUTH)
+app.include_router(_remembered_router.router, dependencies=AUTH)
 from routers import notes as _notes_router
 app.include_router(_notes_router.router, dependencies=AUTH)
 from routers import notices as _notices_router

@@ -1,4 +1,5 @@
 "use client";
+import { cargoLabel } from "@/lib/trip-data";
 
 import { useEffect, useState } from "react";
 import { RiArrowRightLine as ArrowRight, RiLoader4Line as Loader2, RiMapPin2Line as MapPin, RiRouteLine as Route, RiStarLine as Sparkles } from "@remixicon/react";
@@ -130,7 +131,7 @@ export default function TripPlannerPage() {
                       <span className="flex flex-wrap items-center gap-1.5">
                         {r.cargoClassification && (
                           <span className={cn("rounded-md px-2 py-0.5 text-caption-1-medium", selected ? "bg-accent-solid text-on-solid/80" : "border border-accent-border bg-accent-surface text-accent-text")}>
-                            {r.cargoClassification}
+                            {cargoLabel(r.cargoClassification)}
                           </span>
                         )}
                         {r.containerType && (

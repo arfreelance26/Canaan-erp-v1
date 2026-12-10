@@ -38,6 +38,7 @@ export function FacilityFormDialog({ open, kind, entry, onClose, onSaved }: Prop
   const noun = kind === "CFS" ? "CFS" : "Yard";
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
+  const [pincode, setPincode] = useState("");
   const [pin, setPin] = useState<MapPin | null>(null);
   const [pinLabel, setPinLabel] = useState<string | null>(null);   // what the map calls the pinned spot
   const [picking, setPicking] = useState(false);
@@ -51,6 +52,7 @@ export function FacilityFormDialog({ open, kind, entry, onClose, onSaved }: Prop
     if (!open) return;
     setName(entry?.name ?? "");
     setAddress(entry?.address ?? "");
+    setPincode(entry?.pincode ?? "");
     setPin(entry?.lat != null && entry.lon != null ? { lat: entry.lat, lon: entry.lon } : null);
     setPinLabel(entry?.pinLabel ?? null);
     setPicking(false);
@@ -58,7 +60,9 @@ export function FacilityFormDialog({ open, kind, entry, onClose, onSaved }: Prop
     setSaving(false);
   }, [open, entry]);
 
-  const unchanged = entry != null && name.trim() === entry.name && address.trim() === (entry.address ?? "") && samePin(pin, savedPin);
+  const unchanged = entry != null && name.trim() === entry.name && address.trim() === (entry.address ?? "")
+    && pincode.trim() === (entry.pincode ?? "") && samePin(pin, savedPin);
+  const badPincode = pincode.trim() !== "" && !/^\d{6}$/.test(pincode.trim());
 
   // "Use this pin": keep it, show what the map calls the spot (the server saves the
   // same name with the pin), and put it in an empty Address box.
@@ -80,13 +84,14 @@ export function FacilityFormDialog({ open, kind, entry, onClose, onSaved }: Prop
     e.preventDefault();
     const n = name.trim();
     if (!n || saving || unchanged) return;
+    if (badPincode) { showError("PIN code is 6 digits, e.g. 628101."); return; }
     setSaving(true);
     try {
       if (entry) {
-        await cfsYardApi.update(entry.id, n, entry.version, address.trim(), samePin(pin, savedPin) ? undefined : pin);
+        await cfsYardApi.update(entry.id, n, entry.version, address.trim(), samePin(pin, savedPin) ? undefined : pin, pincode.trim());
         showSuccess(`${noun} "${n}" saved.`);
       } else {
-        await cfsYardApi.create(kind, n, address.trim(), pin);
+        await cfsYardApi.create(kind, n, address.trim(), pin, pincode.trim());
         showSuccess(`${noun} "${n}" added.`);
       }
       onSaved();
@@ -121,6 +126,17 @@ export function FacilityFormDialog({ open, kind, entry, onClose, onSaved }: Prop
               className={cn(inputClass, "h-auto resize-none py-2")}
               placeholder={naming ? "Looking up the pinned spot…" : "Street, area, city (optional)"}
             />
+          </Field>
+          <Field label="PIN Code">
+            <input
+              type="text"
+              inputMode="numeric"
+              value={pincode}
+              onChange={(e) => setPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              className={cn(inputClass, badPincode && "border-danger-border-strong")}
+              placeholder="e.g. 628101 (optional)"
+            />
+            <p className="mt-1 text-xs text-text-tertiary">Typing this PIN in a place box (Assign Trip, Our Customers) finds this {noun}.</p>
           </Field>
           <Field label="Location on map" group>
             {pin ? (

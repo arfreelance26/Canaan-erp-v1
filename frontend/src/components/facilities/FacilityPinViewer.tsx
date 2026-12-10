@@ -7,7 +7,7 @@ import { RiExternalLinkLine as External, RiMapPin2Line as Pin } from "@remixicon
 import { Dialog } from "@/components/ui/Dialog";
 import type { MapPin } from "@/lib/api";
 import type { CfsYardKind } from "@/types/cfs-yard";
-import { FACILITY_ATTRIBUTION, FACILITY_COLOUR, FACILITY_TILES, facilityPinHtml, googleMapsUrl } from "./facility-map";
+import { FACILITY_ATTRIBUTION, FACILITY_COLOUR, FACILITY_TILES, facilityPinHtml, googleMapsUrl, keepMapSized } from "./facility-map";
 
 type Props = {
   open: boolean;
@@ -44,6 +44,7 @@ export function FacilityPinViewer({ open, onClose, name, kind, pin, place }: Pro
   useEffect(() => {
     if (!open || !box) return;
     let cancelled = false;
+    let stopSizing: (() => void) | undefined;
     void import("leaflet").then((mod) => {
       const Lf = (mod as unknown as { default?: typeof import("leaflet") }).default ?? mod;
       if (cancelled || map.current) return;
@@ -52,10 +53,11 @@ export function FacilityPinViewer({ open, onClose, name, kind, pin, place }: Pro
       const icon = Lf.divIcon({ className: "", html: facilityPinHtml(FACILITY_COLOUR[kind]), iconSize: [30, 30], iconAnchor: [15, 30] });
       Lf.marker([pin.lat, pin.lon], { icon, title: name, keyboard: false }).addTo(m);
       map.current = m;
-      window.setTimeout(() => m.invalidateSize(), 250);
+      stopSizing = keepMapSized(m, box);
     });
     return () => {
       cancelled = true;
+      stopSizing?.();
       map.current?.remove();
       map.current = null;
     };

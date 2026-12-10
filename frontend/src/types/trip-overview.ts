@@ -35,6 +35,8 @@ export type TripOverview = {
   fields: { trip: Record<string, unknown>; closure: Record<string, unknown> | null; sheet: Record<string, unknown> | null };
   names: { driver: string; customer: string; truck: string };
   km: { approx_km: number | null; approx_km_source: string; approx_km_by: string; api_km: number | null;
+    /** Export trip: approx / API km are the round trip (× 2). */
+    round_trip?: boolean;
     api_minutes: number | null; api_sure: boolean | null; api_warnings: string[]; api_error: string | null;
     difference_km: number | null; difference_pct: number | null };
   sheet_handover: { collected: boolean; collected_at: string | null; collected_by: string | null;

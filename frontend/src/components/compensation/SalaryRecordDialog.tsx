@@ -1,4 +1,5 @@
 "use client";
+import { cargoLabel } from "@/lib/trip-data";
 
 import { useEffect, useState, useMemo } from "react";
 import { RiInformationLine as Info, RiCloseLine as X, RiDownloadLine as Download, RiBookOpenLine as BookOpen } from "@remixicon/react";
@@ -508,7 +509,7 @@ export function SalaryRecordDialog({ open, onClose, driver, trips, trucks, onSho
                   ["Container Spec",  "Container size / type: 20 FT · 40 FT · 2×20 FT · Open Load"],
                   ["Container No",    "Container number(s) — for 2×20 FT both numbers are shown separated by /"],
                   ["Booking Date",    "Date the booking was created"],
-                  ["Trip Category",   "LOCAL · LOCAL CFS · OUTSTATION · SHIFTING · RETURN TRIP"],
+                  ["Trip Category",   "LOCAL · LOCAL CFS · IMPORT / EXPORT TRIP (OUTSTATION) · SHIFTING · RETURN LOAD (AFTER IMPORT)"],
                   ["Cargo Type",      "IMPORT · EXPORT · EMPTY · CFS LADEN · COASTAL · OPEN LOAD"],
                   ["Origin",          "Pick-up / loading location"],
                   ["Destination",     "Drop-off / unloading location"],
@@ -634,7 +635,7 @@ export function SalaryRecordDialog({ open, onClose, driver, trips, trucks, onSho
                       <span className="mt-0.5 shrink-0 rounded bg-purple-surface-strong px-1.5 py-px text-caption-2-semibold text-purple-text">RETURN TRIP</span>
                       <p className="text-[11px] leading-relaxed text-text-secondary">
                         Exception: by default its <span className="font-semibold text-text-primary">batta isn&apos;t paid</span> (marked with an asterisk *) —
-                        a return trip&apos;s batta is normally paid beforehand and rides along with the outbound trip&apos;s pay — but any advance left with the
+                        a return load&apos;s batta is normally paid beforehand and rides along with the outbound trip&apos;s pay — but any advance left with the
                         driver is still deducted. If <span className="font-semibold text-text-primary">Is Batta Applicable</span> was set to Yes on
                         that trip (batta still owed), the batta is included too.
                       </p>
@@ -696,7 +697,7 @@ export function SalaryRecordDialog({ open, onClose, driver, trips, trucks, onSho
                       {row.tripCategory}
                       {row.excludedFromTotal && (
                         <span
-                          title="Return trip — batta paid beforehand with the outbound trip's pay; only leftover advance is deducted"
+                          title="Return load — batta paid beforehand with the outbound trip's pay; only leftover advance is deducted"
                           className="ml-1.5 inline-block rounded-full bg-purple-surface-strong px-1.5 py-0.5 text-[9px] font-semibold text-purple-text"
                         >
                           Batta Excluded
@@ -711,7 +712,7 @@ export function SalaryRecordDialog({ open, onClose, driver, trips, trucks, onSho
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 text-text-secondary">{row.cargoClassification}</td>
+                    <td className="px-3 py-2.5 text-text-secondary">{cargoLabel(row.cargoClassification)}</td>
                     <td className="px-3 py-2.5 text-text-primary max-w-[130px] truncate">{row.origin}</td>
                     <td className="px-3 py-2.5 text-text-primary max-w-[130px] truncate">{row.destination}</td>
                     <td className="px-3 py-2.5 text-right text-text-secondary">
@@ -742,7 +743,7 @@ export function SalaryRecordDialog({ open, onClose, driver, trips, trucks, onSho
                           <NetPayableCell v={row.netPayable} />
                           {row.excludedFromTotal && (
                             <span
-                              title="Batta not paid on this return trip — this is only the leftover advance being deducted"
+                              title="Batta not paid on this return load — this is only the leftover advance being deducted"
                               className="text-text-tertiary"
                             >
                               *
@@ -771,7 +772,7 @@ export function SalaryRecordDialog({ open, onClose, driver, trips, trucks, onSho
             {rows.some((r) => r.excludedFromTotal) && (
               <span className="flex items-center gap-1.5">
                 <span className="inline-block h-2.5 w-2.5 rounded-full bg-purple-solid" />
-                Net Payable marked * (RETURN TRIP, batta not applicable): batta not paid — only leftover advance is deducted
+                Net Payable marked * (RETURN LOAD, batta not applicable): batta not paid — only leftover advance is deducted
               </span>
             )}
           </div>

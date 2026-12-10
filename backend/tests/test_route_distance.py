@@ -14,6 +14,16 @@ PLACES = {
     # Only the town matched (as Geoapify did for "V.O.C Port, Thoothukudi"): sure of itself, but not the port.
     "voc port": {"lat": 8.80, "lon": 78.13, "formatted": "A. V. M. Pharmacy, Thoothukudi - 628001, TN, India",
                  "state": "Tamil Nadu", "rank": {"confidence": 1, "match_type": "inner_part"}, "result_type": "amenity"},
+    # What the map really answered for "thoothukudi harbour estate": the whole state, as a "full_match".
+    "thoothukudi harbour estate": {"lat": 10.9, "lon": 78.4, "formatted": "Tamil Nadu, India", "state": "Tamil Nadu",
+                                   "rank": {"confidence": 0.6, "match_type": "full_match"}, "result_type": "state"},
+    "aruppukottai": {"lat": 10.9, "lon": 78.4, "formatted": "Tamil Nadu, India", "state": "Tamil Nadu",
+                     "rank": {"confidence": 0.5, "match_type": "match_by_country_or_state"}, "result_type": "state"},
+    # The map knows the harbour as "Harbour Estate, Thoothukudi" - not "Tuticorin Harbour Estate".
+    "harbour estate, thoothukudi": {"lat": 8.76, "lon": 78.19, "formatted": "Harbour Estate, Thoothukudi 628004, Tamil Nadu, India",
+                                    "state": "Tamil Nadu", "rank": {"confidence": 0.9, "match_type": "full_match"}, "result_type": "suburb"},
+    "thoothukudi, tamil nadu": {"lat": 8.79, "lon": 78.13, "formatted": "Thoothukudi, Tamil Nadu, India",
+                                "state": "Tamil Nadu", "rank": {"confidence": 1, "match_type": "full_match"}, "result_type": "city"},
 }
 
 
@@ -208,3 +218,50 @@ def test_the_map_services_400_becomes_plain_words(monkeypatch):
     with pytest.raises(geo_distance.GeoError) as e:
         geo_distance._get_json("https://example.invalid", {})
     assert str(e.value) == geo_distance.TRY_LATER
+
+
+
+def test_old_town_names_are_tried_by_their_map_names(api, fake_geoapify):
+    """2026-12-08: "TUTICORIN HARBOUR ESTATE" found nothing on the map."""
+    res = api.post("/customers/route-distance", json={**BODY, "origin_address": "TUTICORIN HARBOUR ESTATE"})
+    assert res["origin"]["matched"].startswith("Harbour Estate, Thoothukudi") and res["origin"]["exact"]
+    texts = [p["text"] for u, p in fake_geoapify if u == geo_distance.GEOCODE_URL]
+    assert texts[:3] == ["tuticorin harbour estate, tamil nadu, india", "thoothukudi harbour estate, tamil nadu, india",
+                         "harbour estate, thoothukudi, tamil nadu, india"]
+
+
+def test_a_place_not_found_falls_back_to_its_town_with_a_warning(api, fake_geoapify):
+    res = api.post("/customers/route-distance", json={**BODY, "origin_address": "Tuticorin Nowhere Gate"})
+    assert res["origin"]["matched"].startswith("Thoothukudi") and res["sure"] is False
+    assert any("wasn't found exactly" in w for w in res["warnings"])
+
+
+def test_our_own_pin_is_used_without_a_lookup(api, fake_geoapify, db):
+    import models
+    row = models.CfsYardEntry(kind="CFS", name="PYTEST PIN CFS", lat=8.77, lon=78.15)
+    db.add(row)
+    db.commit()
+    try:
+        res = api.post("/customers/route-distance", json={**BODY, "origin_address": "Pytest Pin CFS"})
+        assert res["origin"]["kind"] == "pin" and res["origin"]["lat"] == 8.77
+        assert not any(p["text"].startswith("pytest pin") for u, p in fake_geoapify if u == geo_distance.GEOCODE_URL)
+    finally:
+        db.delete(row)
+        db.commit()
+
+
+def test_not_found_says_to_pin_it(api, fake_geoapify):
+    res = api.post("/customers/route-distance", json={**BODY, "destination_address": "Nowhere Xyz"}, expect=422)
+    assert "Pick on map" in res["detail"]
+
+
+
+def test_a_whole_state_is_never_taken_as_the_place(api, fake_geoapify):
+    """2026-12-08: TUTICORIN HARBOUR ESTATE -> Kootampuli came out 305 km: the origin
+    was put in the middle of Tamil Nadu. A state answer is "not found" - the next try
+    (Harbour Estate, Thoothukudi) is used."""
+    res = api.post("/customers/route-distance", json={**BODY, "origin_address": "TUTICORIN HARBOUR ESTATE"})
+    assert res["origin"]["matched"].startswith("Harbour Estate, Thoothukudi")
+    # Nothing else to fall back to: not found, not the middle of the state.
+    res = api.post("/customers/route-distance", json={**BODY, "origin_address": "Aruppukottai"}, expect=422)
+    assert "Couldn't find" in res["detail"]

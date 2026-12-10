@@ -6,7 +6,7 @@ import type { LayerGroup, Map as LeafletMap } from "leaflet";
 import type { CfsYardEntry } from "@/types/cfs-yard";
 import {
   FACILITY_ATTRIBUTION, FACILITY_COLOUR, FACILITY_START, FACILITY_TILES,
-  escapeHtml, facilityPinHtml, googleMapsUrl,
+  escapeHtml, facilityPinHtml, googleMapsUrl, keepMapSized,
 } from "./facility-map";
 
 type Props = {
@@ -28,6 +28,7 @@ export function FacilityMapView({ entries }: Props) {
   useEffect(() => {
     if (!box) return;
     let cancelled = false;
+    let stopSizing: (() => void) | undefined;
     void import("leaflet").then((mod) => {
       const Lf = (mod as unknown as { default?: typeof import("leaflet") }).default ?? mod;
       if (cancelled || map.current) return;
@@ -37,10 +38,11 @@ export function FacilityMapView({ entries }: Props) {
       layer.current = Lf.layerGroup().addTo(m);
       map.current = m;
       setReady(true);
-      window.setTimeout(() => m.invalidateSize(), 250);
+      stopSizing = keepMapSized(m, box);
     });
     return () => {
       cancelled = true;
+      stopSizing?.();
       map.current?.remove();
       map.current = null;
       layer.current = null;

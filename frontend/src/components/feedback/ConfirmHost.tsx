@@ -61,7 +61,7 @@ function ConfirmDialogBody({ request }: { request: ConfirmRequest }) {
       <AlertDialogHeader className="gap-1">
         <AlertDialogTitle className="text-headline-semibold text-text-primary">{options.title}</AlertDialogTitle>
         {options.description ? (
-          <AlertDialogDescription className="text-body-regular text-text-secondary">
+          <AlertDialogDescription className="whitespace-pre-line text-body-regular text-text-secondary">
             {options.description}
           </AlertDialogDescription>
         ) : (

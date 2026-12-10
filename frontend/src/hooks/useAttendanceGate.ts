@@ -28,6 +28,7 @@ import { todayIst } from "@/lib/format-date";
 export function useAttendanceGate() {
   const { user } = useAuth();
   const [mandatory, setMandatory] = useState(false);
+  const [mandatoryKnown, setMandatoryKnown] = useState(false);
   const [marked, setMarked] = useState<boolean | null>(null);
   const [isWorkingDay, setIsWorkingDay] = useState<boolean | null>(null);
   const staffId = user?.id ?? null;
@@ -42,7 +43,8 @@ export function useAttendanceGate() {
 
   useEffect(() => {
     if (!user) return;
-    securityApi.getAttendanceMandatory().then(setMandatory).catch(() => setMandatory(false));
+    securityApi.getAttendanceMandatory().then(setMandatory).catch(() => setMandatory(false))
+      .finally(() => setMandatoryKnown(true));
   }, [user]);
 
   useEffect(() => {
@@ -77,5 +79,10 @@ export function useAttendanceGate() {
   const isAdmin = user?.softwareDesignation === "Admin";
   const locked = Boolean(user) && mandatory && !isAdmin && isWorkingDay === true && marked === false;
 
-  return { locked };
+  // `settled`: the checks above have answered and the person isn't locked —
+  // safe to show things meant for "after attendance" (DocumentExpiryDialog).
+  const settled = Boolean(user) && !locked && (isAdmin || (mandatoryKnown
+    && (!mandatory || isWorkingDay === false || marked === true)));
+
+  return { locked, settled };
 }

@@ -18,6 +18,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 import models
+from categories import legs, takes_return
 
 IN_TRIP = "IN-TRIP REPAIR"
 
@@ -137,8 +138,11 @@ def _pin(lat, lon):
 
 
 def _km(db: Session, trip: models.Trip, user=None, with_api: bool = True) -> dict:
+    # Saved one way; an Export trip runs it there and back, so every km here is
+    # shown x 2 (the round trip). The map distance is one way too: same x 2.
+    n = legs(trip.trip_category)
     entered = _f(trip.approx_km) or _f(trip.approx_trip_distance) or None
-    out = {"approx_km": entered, "approx_km_source": getattr(trip, "approx_km_source", None) or "",
+    out = {"approx_km": entered * n if entered else entered, "round_trip": n == 2, "approx_km_source": getattr(trip, "approx_km_source", None) or "",
            "approx_km_by": getattr(trip, "approx_km_by", None) or "",
            "api_km": None, "api_minutes": None, "api_sure": None, "api_warnings": [], "api_error": None,
            "difference_km": None, "difference_pct": None}
@@ -166,10 +170,10 @@ def _km(db: Session, trip: models.Trip, user=None, with_api: bool = True) -> dic
     except Exception:  # offline / unexpected answer: the report still prints
         out["api_error"] = "The map service couldn't be reached."
         return out
-    out.update(api_km=r["km"], api_minutes=r.get("minutes"), api_sure=bool(r.get("sure")),
+    out.update(api_km=r["km"] * n if r["km"] else r["km"], api_minutes=r.get("minutes"), api_sure=bool(r.get("sure")),
                api_warnings=r.get("warnings") or [])
     if entered and r["km"]:
-        out["difference_km"] = round(entered - r["km"], 1)
+        out["difference_km"] = round((entered - r["km"]) * n, 1)
         out["difference_pct"] = round((entered - r["km"]) * 100 / r["km"], 1)
     return out
 
@@ -280,7 +284,8 @@ def _verification(db: Session, trip: models.Trip, timeline: list[dict]) -> dict:
 def _sheet_row(t: models.Trip, regs: dict) -> dict:
     s = t.sheet
     return {"id": t.id, "trip_id": t.trip_id, "category": t.trip_category or "", "origin": t.origin or "",
-            "destination": t.destination or "", "approx_km": _f(t.approx_km) or _f(t.approx_trip_distance) or None,
+            "destination": t.destination or "",
+            "approx_km": ((_f(t.approx_km) or _f(t.approx_trip_distance)) * legs(t.trip_category)) or None,
             "empty_km_before": _f(t.empty_km_before) or None, "truck": regs.get(t.vehicle_id or "", t.vehicle_id or ""),
             "start_km": _f(s.start_km) if s is not None else None, "end_km": _f(s.end_km) if s is not None else None,
             "sheet_km": _f(s.total_km) if s is not None else None, "has_sheet": s is not None}
@@ -288,7 +293,7 @@ def _sheet_row(t: models.Trip, regs: dict) -> dict:
 
 def _journey(db: Session, trip: models.Trip) -> dict | None:
     import journey
-    head = trip if trip.trip_category == "OUTSTATION" else journey.root(db, trip)
+    head = trip if takes_return(trip.trip_category) else journey.root(db, trip)
     if head is None:
         return None
     ms = journey.members(db, head)
@@ -371,6 +376,8 @@ def _names(db: Session, trip: models.Trip) -> dict:
     driver = (db.query(models.Driver.name).filter(models.Driver.driver_id == trip.driver_id).scalar()
               if trip.driver_id else None)
     customer = trip.customer.name if getattr(trip, "customer", None) is not None else None
+    if not customer and trip.use_custom_customer:      # "Use Custom Input": typed, no account
+        customer = trip.custom_customer_name
     return {"driver": driver or "", "customer": customer or trip.shipper_consignee or "",
             "truck": _truck_regs(db, {trip.vehicle_id}).get(trip.vehicle_id or "", trip.vehicle_id or "")}
 
@@ -412,7 +419,7 @@ def _benchmark(db: Session, trip: models.Trip) -> dict | None:
         "trip_expense": avg([_f(sh.total_expense) for sh in sheets]),
         "km": avg(km), "litres": avg(litres),
         "mileage": round(sum(mileage) / len(mileage), 2) if mileage else None,
-        "approx_km": avg([_f(t.approx_km) or _f(t.approx_trip_distance) for _, t in rows]),
+        "approx_km": avg([(_f(t.approx_km) or _f(t.approx_trip_distance)) * legs(t.trip_category) for _, t in rows]),
     }
 
 

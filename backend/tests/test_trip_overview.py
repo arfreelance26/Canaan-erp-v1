@@ -54,7 +54,7 @@ def test_unchanged_save_records_no_changes(api, world, spec):
 
 
 def test_api_km_next_to_approx_km(api, world, monkeypatch):
-    trip = fresh_trip(api, world)
+    trip = fresh_trip(api, world, trip_category="SHIFTING")      # one way (Local is a round trip: x 2)
     monkeypatch.setattr(geo_distance, "road_distance", lambda *a, **k: {
         "km": 100.0, "minutes": 120, "sure": True, "warnings": []})
     km = api.get("/exports/trip-overview", params={"trip": trip["trip_id"]})["km"]
@@ -97,7 +97,7 @@ def test_handover_verification_and_waiver(api, world):
     api.post(f"/trips/{trip['id']}/collect-sheet", json={"collected": True})
     api.post(f"/trips/{trip['id']}/receive-sheet")
     api.post(f"/trips/{trip['id']}/reject-verification", json={"reason": "Diesel bill missing"})
-    api.post(f"/trips/{trip['id']}/verify", json={})
+    api.post(f"/trips/{trip['id']}/verify", json={"in_trip_ok": True})   # sheet received: in-trip "no expenses" sent, ticked here
     api.post(f"/trips/{trip['id']}/waive-invoice", json={"reason": "Free trip for the customer"})
     rep = _report(api, trip)
 

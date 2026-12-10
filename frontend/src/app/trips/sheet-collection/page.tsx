@@ -29,6 +29,7 @@ import { GlassSelect } from "@/components/ui/GlassSelect";
 import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
 import { awaitingCollection } from "@/lib/trip-stage";
+import { tripCustomerName } from "@/lib/trip-data";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const EditRequestDialog = dynamic(() => import("@/components/attendance/EditRequestDialog").then((m) => m.EditRequestDialog));
@@ -1069,7 +1070,7 @@ export default function SheetCollectionPage() {
                             <td className="px-3 py-2 text-text-primary whitespace-nowrap">{t.bookingReferenceNo ?? "—"}</td>
                             <td className="px-3 py-2 text-text-secondary whitespace-nowrap">{t.scheduledDate ? new Date(t.scheduledDate + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric" }).replace(/\//g, "-") : "—"}</td>
                             <td className="px-3 py-2 text-text-primary whitespace-nowrap">{t.truckRegistration ?? "—"}</td>
-                            <td className="px-3 py-2 text-text-primary whitespace-nowrap max-w-[140px] truncate">{customer?.name ?? t.shipperConsignee ?? "—"}</td>
+                            <td className="px-3 py-2 text-text-primary whitespace-nowrap max-w-[140px] truncate">{tripCustomerName(t, customer) || "—"}</td>
                             <td className="px-3 py-2 text-text-secondary whitespace-nowrap max-w-[140px] truncate">{[t.origin, t.destination].filter(Boolean).join(" → ") || "—"}</td>
                             <td className="px-3 py-2 text-text-primary whitespace-nowrap">{t.containerNumber ?? "—"}</td>
                             <td className="px-3 py-2 text-text-primary whitespace-nowrap">{t.driverName ?? "—"}</td>

@@ -957,6 +957,8 @@ function toTrip(b: B): Trip & { _dbId: number } {
     returnOfDestination: b.return_of_destination ?? undefined,
     returnOfOrigin: b.return_of_origin ?? undefined,
     returnOfCategory: b.return_of_category ?? undefined,
+    inTripState: b.in_trip_state ?? null,
+    noInTripRepair: Boolean(b.no_in_trip_repair),
     noReturnConfirmedBy: b.no_return_confirmed_by ?? undefined,
     noReturnConfirmedAt: b.no_return_confirmed_at ?? undefined,
     emptyKmBefore: b.empty_km_before != null ? String(b.empty_km_before) : "",
@@ -1397,6 +1399,7 @@ function toLeaveRequest(b: B): LeaveRequest {
 export function toRepairLine(b: B): RepairLine {
   return {
     repairType: b.repair_type ?? "",
+    maintenanceType: b.maintenance_type ?? "",
     cost: b.cost != null ? String(b.cost) : "",
     maintenanceLocation: b.maintenance_location ?? "",
     maintenanceByType: b.maintenance_by_type === "Vendor" || b.maintenance_by_type === "Individual" ? b.maintenance_by_type : null,
@@ -1404,6 +1407,7 @@ export function toRepairLine(b: B): RepairLine {
     maintenanceBy: b.maintenance_by ?? "",
     invoiceNumber: b.invoice_number ?? "",
     invoiceDate: b.invoice_date ?? "",
+    billReceivedDate: b.bill_received_date ?? "",
   };
 }
 
@@ -1411,6 +1415,7 @@ function fromRepairLine(l: RepairLine) {
   const byVendor = l.maintenanceByType === "Vendor";
   return {
     repair_type: l.repairType,
+    maintenance_type: l.maintenanceType?.trim() || null,
     // Blank only on a scheduled job (its cost comes later); the form requires it otherwise.
     cost: l.cost.trim() === "" ? null : parseFloat(l.cost) || 0,
     maintenance_location: l.maintenanceLocation.trim() || null,
@@ -1419,6 +1424,7 @@ function fromRepairLine(l: RepairLine) {
     maintenance_by: byVendor ? null : l.maintenanceBy.trim() || null,
     invoice_number: l.invoiceNumber.trim() || null,
     invoice_date: l.invoiceDate || null,
+    bill_received_date: l.billReceivedDate || null,
   };
 }
 
@@ -1514,6 +1520,11 @@ function toFuelLog(b: B): FuelLog {
     enteredByName: b.entered_by_name ?? null,
     source: b.source ?? null,
     version: typeof b.version === "number" ? b.version : undefined,
+    mileageFlag: b.mileage_flag === "check" || b.mileage_flag === "alert" || b.mileage_flag === "better" ? b.mileage_flag : null,
+    mileagePct: b.mileage_pct != null ? Number(b.mileage_pct) : null,
+    mileageNormal: b.mileage_normal != null ? Number(b.mileage_normal) : null,
+    mileageReason: b.mileage_reason ?? null,
+    mileageFlagBy: b.mileage_flag_by ?? null,
   };
 }
 
@@ -2270,11 +2281,14 @@ export type ListPlace = {
 };
 
 export const placesApi = {
+  /** q may be a PIN code: then state can be "" (the PIN says which state). */
   search: (state: string, q: string) =>
     req<ListPlace[]>(`/places/search?${new URLSearchParams({ state, q })}`),
   /** Admin: a place the list is missing. */
-  add: (p: { name: string; state: string; district?: string; lat?: number; lon?: number }) =>
+  add: (p: { name: string; state: string; district?: string; pincode?: string; lat?: number; lon?: number }) =>
     req<ListPlace>("/places", { method: "POST", body: JSON.stringify(p) }),
+  /** Admin: a Google Maps link (short ones too) -> its exact spot. */
+  mapLink: (url: string) => req<{ lat: number; lon: number }>(`/places/map-link?${new URLSearchParams({ url })}`),
 };
 
 export const customersApi = {
@@ -2534,6 +2548,207 @@ function toVendorCategory(b: B): VendorCategory {
   };
 }
 
+/** Maintenance Hub: a job from Create Maintenance Record (Assign Maintenance). */
+export type MaintenanceJobLine = {
+  /** The record's own type, or an additional repair's own (added at close). */
+  repair_type: string; maintenance_type: string; quoted_cost: number | null; maintenance_location: string;
+  /** Close Maintenance: */
+  actual_cost: number | null; not_done: boolean; added_at_close: boolean; over_reason: string;
+  /** Missed out at close, added with the bill (also added_at_close). */
+  added_at_bill: boolean;
+  invoice_number: string; invoice_date: string | null;
+  /** Enter Bill Details: the day the bill reached us. */
+  bill_received_date: string | null;
+  maintenance_by_type: "Vendor" | "Individual" | null; vendor_id: number | null; maintenance_by: string;
+};
+export type MaintenanceJob = {
+  id: number; code: string; status: string;
+  truck_id: number; truck_code: string | null; registration_number: string | null;
+  record_date: string; start_date: string | null; odometer: number; maintenance_type: string; repair_type: string;
+  compliant: string; remarks: string; remind_at_odometer: number | null;
+  lines: MaintenanceJobLine[]; quoted_total: number | null; costs_missing: number;
+  created_by: string | null; created_at: string | null; updated_by: string | null;
+  started_at: string | null; started_by: string | null;
+  /** Active Maintenance's daily notes: today's (or null), earlier days still without one, how many written. */
+  today_note: string | null; missing_days: string[]; note_count: number;
+  /** Close Maintenance (→ Resolved): end details, who closed it, the Maintenance Approvals request. */
+  end_date: string | null; end_odometer: number | null; closing_remark: string;
+  closed_by: string | null; closed_at: string | null;
+  request_id: number | null; request_status: string | null; actual_total: number | null;
+  /** Send for Approval (View Maintenance Record): who sent it, and why Approvals rejected it. */
+  reject_reason: string; sent_by: string | null; sent_at: string | null; proof_count: number;
+  /** Closed, but the bill (actual costs) isn't entered yet (Resolved Work, listed first). */
+  bill_pending: boolean; bill_by: string | null; bill_at: string | null;
+  /** Reopened after a rejection (back to Active). */
+  reopened_by: string | null; reopened_at: string | null;
+};
+/** Proof of Payment kept on a Maintenance Hub record until it's sent for approval. */
+export type MaintenanceJobProof = {
+  id: number; kind: "image" | "pdf"; file_name: string; size_bytes: number;
+  uploaded_by_name: string | null; created_at: string | null;
+};
+export type MaintenanceJobCloseIn = {
+  end_date: string; end_odometer: number; closing_remark: string;
+  /** Close (2026-12-09 split): what was done. The costs come with Enter Bill. */
+  lines: {
+    repair_type: string; not_done: boolean; added_at_close: boolean;
+    /** Additional repairs only: the Maintenance Type it's under, and what's known at close. */
+    maintenance_type: string | null;
+    quoted_cost?: string; maintenance_location?: string; maintenance_by_type?: string | null;
+    vendor_id?: number | null; maintenance_by?: string;
+  }[];
+};
+/** Resolved Maintenance → Enter Bill Details: each done repair's actual cost and invoice. */
+export type MaintenanceJobBillIn = {
+  lines: {
+    repair_type: string; actual_cost: string; over_reason: string;
+    /** A repair missed out at close, added with the bill, and its Maintenance Type. */
+    added_at_bill?: boolean; maintenance_type?: string | null;
+    /** Additional repairs only: their quote, if one was given. */
+    quoted_cost: string | null;
+    maintenance_location: string; maintenance_by_type: string | null; vendor_id: number | null; maintenance_by: string;
+    invoice_number: string; invoice_date: string | null; bill_received_date: string | null;
+  }[];
+};
+export type MaintenanceJobLog = {
+  id: number; log_date: string; note: string; late: boolean;
+  written_by: string | null; written_at: string | null; edited_by: string | null; edited_at: string | null;
+};
+export type MaintenanceJobIn = {
+  truck_id: number; odometer: number; maintenance_type: string; repair_type: string;
+  compliant: string; remarks: string; remind_at_odometer: number | null;
+  lines: { repair_type: string; quoted_cost: string; maintenance_location: string;
+    maintenance_by_type: string | null; vendor_id: number | null; maintenance_by: string }[];
+};
+/** Connect → Document Movement (backend routers/document_movements.py). */
+export type DocumentMovementStatus = "sent" | "received" | "returning" | "returned" | "kept";
+export type DocumentMovement = {
+  id: number; code: string;
+  items: { name: string; doc_number: string }[];
+  reason: string; truck_id: number | null; truck_reg: string | null;
+  sender_id: number | null; sender_name: string; receiver_id: number; receiver_name: string;
+  sent_date: string; needs_return: boolean; expected_return: string | null;
+  status: DocumentMovementStatus; status_label: string;
+  /** Not back by the promised date. */
+  late: boolean;
+  received_at: string | null; handed_back_at: string | null; hand_back_note: string | null;
+  returned_at: string | null; returned_by_name: string | null; created_at: string | null;
+  can_edit: boolean; can_receive: boolean; can_hand_back: boolean; can_confirm_return: boolean;
+};
+/** In the bell: what this person needs to do on it. */
+export type DocumentMovementAction = DocumentMovement & { action: "receive" | "confirm_return" | "late" };
+export type DocumentMovementIn = {
+  items: { name: string; doc_number: string }[];
+  reason: string; receiver_id: number; truck_id: number | null;
+  sent_date: string; needs_return: boolean; expected_return: string | null;
+};
+export type DocumentMovementOptions = {
+  document_names: string[];
+  people: { id: number; name: string; role: string }[];
+  trucks: { id: number; registration: string }[];
+};
+export const documentMovementsApi = {
+  list: () => rawReq<DocumentMovement[]>("/document-movements"),
+  /** Edit History (Admin): every action on every movement, newest first. */
+  editHistory: () => rawReq<HubEditEvent[]>("/document-movements/edit-history"),
+  options: () => rawReq<DocumentMovementOptions>("/document-movements/options"),
+  myActions: () => rawReq<DocumentMovementAction[]>("/document-movements/my-actions"),
+  create: (body: DocumentMovementIn) =>
+    req<DocumentMovement>("/document-movements", { method: "POST", body: JSON.stringify(body) }),
+  update: (id: number, body: DocumentMovementIn) =>
+    req<DocumentMovement>(`/document-movements/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  remove: (id: number) => req<{ ok: boolean }>(`/document-movements/${id}`, { method: "DELETE" }),
+  /** The receiver: "I've got it". */
+  receive: (id: number) => req<DocumentMovement>(`/document-movements/${id}/receive`, { method: "PUT" }),
+  /** The receiver gives them back. */
+  handBack: (id: number, note: string) =>
+    req<DocumentMovement>(`/document-movements/${id}/hand-back`, { method: "PUT", body: JSON.stringify({ note }) }),
+  /** The sender has them back. */
+  confirmReturn: (id: number) => req<DocumentMovement>(`/document-movements/${id}/confirm-return`, { method: "PUT" }),
+};
+
+/** Maintenance Hub → Edit History: one action on a page (backend maintenance_hub_history.py). */
+export type HubEditEvent = {
+  id: number; record: string | null; truck: string | null; event: string;
+  /** What changed, one change per line. */
+  details: string; actor_name: string; actor_role: string; created_at: string | null;
+};
+export type HubPage = "assign" | "active" | "resolved" | "in-trip";
+
+export const maintenanceJobsApi = {
+  /** Maintenance Hub → a page's Edit History (Admin), newest first. */
+  editHistory: (page: HubPage) => rawReq<HubEditEvent[]>(`/maintenance-jobs/edit-history?page=${page}`),
+  list: (status?: string) => req<MaintenanceJob[]>(`/maintenance-jobs${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+  create: (body: MaintenanceJobIn) => req<MaintenanceJob>("/maintenance-jobs", { method: "POST", body: JSON.stringify(body) }),
+  update: (id: number, body: MaintenanceJobIn) =>
+    req<MaintenanceJob>(`/maintenance-jobs/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  /** Mark as Started: Assigned → Active (moves to Active Maintenance). */
+  start: (id: number) => req<MaintenanceJob>(`/maintenance-jobs/${id}/start`, { method: "PUT" }),
+  /** Close Maintenance: actual costs → Resolved (not sent for approval yet). */
+  close: (id: number, body: MaintenanceJobCloseIn) =>
+    req<MaintenanceJob>(`/maintenance-jobs/${id}/close`, { method: "POST", body: JSON.stringify(body) }),
+  /** Resolved → Rejected → Reopen: back to Active Maintenance to fix the work part. */
+  reopen: (id: number) => req<MaintenanceJob>(`/maintenance-jobs/${id}/reopen`, { method: "POST" }),
+  enterBill: (id: number, body: MaintenanceJobBillIn) =>
+    req<MaintenanceJob>(`/maintenance-jobs/${id}/bill`, { method: "POST", body: JSON.stringify(body) }),
+  /** View Maintenance Record → Send for Approval: → Maintenance Approvals (again, if it was rejected). */
+  sendForApproval: (id: number) =>
+    req<MaintenanceJob & { reminder_dropped?: boolean }>(`/maintenance-jobs/${id}/send-for-approval`, { method: "POST" }),
+  proofs: (id: number) => req<MaintenanceJobProof[]>(`/maintenance-jobs/${id}/proofs`),
+  /** Maintenance Approvals: the Maintenance Hub record a request came from. */
+  forRequest: (requestId: string | number) => req<MaintenanceJob>(`/maintenance-jobs/by-request/${requestId}`),
+  /** Maintenance History → View Record: the Hub record a truck record came from. */
+  forRecord: (recordId: string | number) => req<MaintenanceJob>(`/maintenance-jobs/by-record/${recordId}`),
+  removeProof: (id: number, proofId: number) => req<void>(`/maintenance-jobs/${id}/proofs/${proofId}`, { method: "DELETE" }),
+  uploadProof: async (id: number, file: File): Promise<MaintenanceJobProof> => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}/maintenance-jobs/${id}/proofs`, { method: "POST", headers: authHeaders(), body: form });
+    } catch {
+      throw new NetworkError("unreachable", UNREACHABLE_MESSAGE);
+    }
+    if (res.status === 401) {
+      handleUnauthorized();
+      throw new Error("Session expired. Please log in again.");
+    }
+    if (!res.ok) throw new Error(await extractDetail(res, `Upload failed: HTTP ${res.status}`));
+    return (await res.json()) as MaintenanceJobProof;
+  },
+  fetchProofBlob: async (id: number, proofId: number): Promise<Blob> => {
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}/maintenance-jobs/${id}/proofs/${proofId}`, { headers: authHeaders() });
+    } catch {
+      throw new NetworkError("unreachable", UNREACHABLE_MESSAGE);
+    }
+    if (res.status === 401) {
+      handleUnauthorized();
+      throw new Error("Session expired. Please log in again.");
+    }
+    if (!res.ok) throw new Error(await extractDetail(res, `Could not open the file: HTTP ${res.status}`));
+    return res.blob();
+  },
+  /** Active Maintenance's daily notes (one per day, Sundays too). */
+  logs: (id: number) => req<{ logs: MaintenanceJobLog[]; missing_days: string[] }>(`/maintenance-jobs/${id}/logs`),
+  addLog: (id: number, logDate: string, note: string) =>
+    req<MaintenanceJobLog>(`/maintenance-jobs/${id}/logs`, { method: "POST", body: JSON.stringify({ log_date: logDate, note }) }),
+  editLog: (id: number, logId: number, note: string) =>
+    req<MaintenanceJobLog>(`/maintenance-jobs/${id}/logs/${logId}`, { method: "PUT", body: JSON.stringify({ note }) }),
+  /** Marks it deleted (kept in the database; its Record ID is never reused). */
+  remove: (id: number) => req<void>(`/maintenance-jobs/${id}`, { method: "DELETE" }),
+};
+
+/** Shared "remembered" drop-down lists (Maintenance Location…), newest first. */
+export type RememberedEntry = { id: number; value: string };
+export const rememberedApi = {
+  list: (name: string) => req<RememberedEntry[]>(`/remembered/${name}`),
+  add: (name: string, values: string[]) =>
+    req<RememberedEntry[]>(`/remembered/${name}`, { method: "POST", body: JSON.stringify({ values }) }),
+  remove: (name: string, id: number) => req<void>(`/remembered/${name}/${id}`, { method: "DELETE" }),
+};
+
 export const vendorCategoriesApi = {
   list: () => req<B[]>("/vendor-categories").then((d) => mapList(d, toVendorCategory)),
   create: (name: string) =>
@@ -2652,6 +2867,9 @@ export type ReturnOption = {
   tripDbId: string; tripCode: string; category: string; origin: string; destination: string;
   approxKm: number | null; date: string; replacesCode: string | null; sheetIn: boolean;
   adminOnly: boolean; warning: string | null; suggested: boolean;
+  /** A Return Load: its journey's Outstation trip and where that started; journeyOpen -
+   *  it ended away from there with nothing after it (the next trip must close it). */
+  journeyHead: string | null; journeyBase: string | null; journeyOpen: boolean;
 };
 
 function toReturnOption(b: B): ReturnOption {
@@ -2662,6 +2880,8 @@ function toReturnOption(b: B): ReturnOption {
     approxKm: b.approx_km != null ? Number(b.approx_km) : null, date: String(b.date ?? ""),
     replacesCode: rep ? String(rep.trip_code) : null, sheetIn: Boolean(b.sheet_in), adminOnly: Boolean(b.admin_only),
     warning: b.warning ? String(b.warning) : null, suggested: Boolean(b.suggested),
+    journeyHead: b.journey_head ? String(b.journey_head) : null, journeyBase: b.journey_base ? String(b.journey_base) : null,
+    journeyOpen: Boolean(b.journey_open),
   };
 }
 
@@ -2687,6 +2907,18 @@ export const tripsApi = {
     return req<B[]>(`/trips${q ? `?${q}` : ""}`).then((d) => mapList(d, toTrip));
   },
   get: (dbId: string) => req<B>(`/trips/${dbId}`).then((d) => convert(d, toTrip)),
+  /** Assign Trip, the picked truck's card: its latest trip - from, to, driver, km (or null). */
+  lastTrip: (vehicleId: string, tripDbId?: string) => {
+    const qs = new URLSearchParams({ vehicle_id: vehicleId });
+    if (tripDbId && /^\d+$/.test(tripDbId)) qs.set("trip_id", tripDbId);
+    return req<{
+      trip_db_id: number; trip_code: string; category: string | null; date: string;
+      origin: string | null; destination: string | null; driver_name: string | null;
+      /** Approx KM as shown: an Export trip's round trip. */
+      approx_km: number | null; round_trip: boolean; km_from: string | null;
+      sheet_km: number | null; after_trip: string | null; status: string | null;
+    } | null>(`/trips/last-trip?${qs}`);
+  },
   /** Assign Trip, a Return Trip: the truck's last trip it may come back after (or null). */
   returnCandidate: (vehicleId: string, opts?: { tripDbId?: string; scheduledDate?: string }) => {
     const qs = new URLSearchParams({ vehicle_id: vehicleId });
@@ -2799,6 +3031,7 @@ export const tripsApi = {
         tripCode: String(x.trip_code), date: (x.date as string | null) ?? null,
         startKm: Number(x.start_km ?? 0), endKm: Number(x.end_km ?? 0),
         origin: String(x.origin ?? ""), destination: String(x.destination ?? ""), approxKm: Number(x.approx_km ?? 0),
+        endsAt: String(x.ends_at ?? x.destination ?? ""), roundTrip: Boolean(x.round_trip),
       } : null;
       return {
         warnings: ((b.warnings as B[]) ?? []).map((w) => ({ field: w.field as "start" | "end", message: String(w.message) })),
@@ -2807,6 +3040,8 @@ export const tripsApi = {
         highestOtherReading: (b.highest_other_reading as number | null) ?? null,
         odometerNote: (b.odometer_note as string | null) ?? null,
         missing: ((b.missing as B[]) ?? []).map((m) => ({ tripDbId: String(m.trip_db_id), tripCode: String(m.trip_code), date: String(m.date) })),
+        linkedAfter: b.linked_after ? { code: String((b.linked_after as B).code),
+          headCode: (b.linked_after as B).head_code ? String((b.linked_after as B).head_code) : null } : null,
         expected: b.expected ? {
           km: Number((b.expected as B).km), source: (b.expected as B).source as SheetKmExpected["source"],
           sure: (b.expected as B).sure !== false,
@@ -3514,6 +3749,7 @@ export const fuelLogsApi = {
         total_cost: parseFloat(log.totalCost),
         fuel_station: log.fuelStation,
         logged_by: log.loggedBy,
+        mileage_reason: log.mileageReason ?? undefined,
       }),
     }).then((d) => convert(d, toFuelLog)),
   getFuelStats: (truckId: string) =>
@@ -3531,6 +3767,7 @@ export const fuelLogsApi = {
         total_cost: log.totalCost ? parseFloat(log.totalCost) : undefined,
         fuel_station: log.fuelStation,
         logged_by: log.loggedBy,
+        mileage_reason: log.mileageReason ?? undefined,
         client_version: log.version,
       }),
     }).then((d) => convert(d, toFuelLog)),
@@ -3632,7 +3869,9 @@ function toMaintenanceRequest(b: B): MaintenanceRequest {
     registrationNumber: b.registration_number ?? "",
     tripId: b.trip_id != null ? String(b.trip_id) : null,
     tripIdStr: b.trip_id_str ?? null,
-    source: b.source === "Trip Sheet" ? "Trip Sheet" : "Web",
+    tripInTripState: b.trip_in_trip_state ?? null,
+    tripCancelled: Boolean(b.trip_cancelled),
+    source: b.source === "Trip Sheet" || b.source === "Maintenance Hub" ? b.source : "Web",
     status: b.status,
     date: p.date ?? "",
     maintenanceEndDate: p.maintenance_end_date ?? "",
@@ -3690,6 +3929,10 @@ export type InTripRepairStatus = {
   scheduledCount: number;
   /** Sent back earlier and sent again by Maintenance: what to re-check. */
   resent: boolean;
+  /** Sent for verification with nothing entered ("No In-Trip Expenses", or automatically at Sheet Received). */
+  noExpenses: boolean;
+  /** The trip was cancelled after its in-trip expenses were entered (they're still verified). */
+  tripCancelled: boolean;
   lastReturnReason: string | null;
   lastReturnedBy: string | null;
   lastReturnedAt: string | null;
@@ -3709,6 +3952,8 @@ function toInTripStatus(b: B): InTripRepairStatus {
     returnReason: b.return_reason ?? null,
     scheduledCount: Number(b.scheduled_count ?? 0),
     resent: Boolean(b.resent),
+    noExpenses: Boolean(b.no_expenses),
+    tripCancelled: Boolean(b.trip_cancelled),
     lastReturnReason: b.last_return_reason ?? null,
     lastReturnedBy: b.last_returned_by ?? null,
     lastReturnedAt: b.last_returned_at ?? null,
@@ -3784,9 +4029,10 @@ export const maintenanceRequestsApi = {
   removeScheduled: (requestId: string): Promise<void> =>
     rawReq<void>(`/maintenance-requests/${requestId}/scheduled`, { method: "DELETE" }),
   /** unseenInTrip: in-trip repairs recorded straight away that nobody has checked yet. */
-  list: (opts: { status?: string; truckId?: string; unseenInTrip?: boolean } = {}): Promise<MaintenanceRequest[]> => {
+  list: (opts: { status?: string; truckId?: string; unseenInTrip?: boolean; kind?: "IN-TRIP REPAIR" } = {}): Promise<MaintenanceRequest[]> => {
     const params = new URLSearchParams();
     if (opts.unseenInTrip) params.set("unseen_in_trip", "true");
+    if (opts.kind) params.set("kind", opts.kind);
     if (opts.status) params.set("status", opts.status);
     if (opts.truckId) params.set("truck_id", opts.truckId);
     const qs = params.toString();
@@ -3821,6 +4067,16 @@ export const maintenanceRequestsApi = {
     tripIds.length === 0 ? Promise.resolve([]) :
     rawReq<B[]>(`/maintenance-requests/in-trip-status?trip_ids=${tripIds.join(",")}`).then((d) => mapList(d, toInTripStatus)),
   /** Update In-Trip Repair Record → "No In-Trip Repair" (Admin / Maintenance). */
+  /** In Trip Maintenance → "No In-Trip Expenses": nothing repaired — sent for verification. */
+  sendNoInTripExpenses: (tripId: string): Promise<InTripRepairStatus> =>
+    rawReq<B>(`/maintenance-requests/trips/${tripId}/no-in-trip-expenses`, { method: "PUT" }).then((d) => convert(d, toInTripStatus)),
+  /** In Trip Maintenance → Rejected → Fix In-Trip Expenses: the sent-back set is replaced
+   *  (earlier ones off the truck's record, their proofs carried over) and sent again. */
+  fixInTripSet: (tripId: string, record: MaintenanceRecord, truckDbId: string): Promise<MaintenanceRequest> =>
+    rawReq<B>(`/maintenance-requests/trips/${tripId}/in-trip-fix`, {
+      method: "POST",
+      body: JSON.stringify({ truck_id: parseInt(truckDbId), ...maintenanceRecordChanges(record) }),
+    }).then((b) => { cacheInvalidate("/maintenance"); return toMaintenanceRequest(b); }),
   markNoInTripRepair: (tripId: string): Promise<InTripRepairStatus> =>
     rawReq<B>(`/maintenance-requests/trips/${tripId}/no-in-trip-repair`, { method: "PUT" }).then((d) => convert(d, toInTripStatus)),
   undoNoInTripRepair: (tripId: string): Promise<InTripRepairStatus> =>
@@ -3852,8 +4108,8 @@ export const maintenanceRequestsApi = {
       cost: b.cost == null ? null : Number(b.cost), enteredBy: String(b.entered_by ?? ""),
       createdAt: b.created_at ?? null, rejectReason: b.reject_reason ?? null,
     }))),
-  inTripSets: (): Promise<InTripSet[]> =>
-    rawReq<B[]>("/maintenance-requests/in-trip-sets").then((d) => d.map((b) => ({
+  inTripSets: (state: "complete" | "verified" | "returned" = "complete"): Promise<InTripSet[]> =>
+    rawReq<B[]>(`/maintenance-requests/in-trip-sets?state=${state}`).then((d) => d.map((b) => ({
       ...toInTripStatus(b),
       tripIdStr: b.trip_id_str ?? "",
       origin: b.origin ?? "",
@@ -5316,7 +5572,7 @@ export const maintenanceCategoriesApi = {
 // The CFS/yard directory behind TripFormDialog's "View All CFS" / "View All
 // Yard" — Admin-editable.
 function toCfsYardEntry(b: B): CfsYardEntry {
-  return { id: String(b.id), kind: b.kind as CfsYardEntry["kind"], name: String(b.name ?? ""), address: (b.address as string | null) ?? null, lat: b.lat != null ? Number(b.lat) : null, lon: b.lon != null ? Number(b.lon) : null, pinLabel: (b.pin_label as string | null) ?? null, version: Number(b.version ?? 1) };
+  return { id: String(b.id), kind: b.kind as CfsYardEntry["kind"], name: String(b.name ?? ""), address: (b.address as string | null) ?? null, pincode: (b.pincode as string | null) ?? null, lat: b.lat != null ? Number(b.lat) : null, lon: b.lon != null ? Number(b.lon) : null, pinLabel: (b.pin_label as string | null) ?? null, version: Number(b.version ?? 1) };
 }
 /** One row of Our Facilities → Edit History (backend CfsYardEditEvent). */
 export type CfsYardEditEventRow = {
@@ -5359,14 +5615,14 @@ export const cfsYardApi = {
       actorRole: (r.actor_role as string | null) ?? null,
       createdAt: String(r.created_at ?? ""),
     }))),
-  create: (kind: CfsYardEntry["kind"], name: string, address = "", pin: MapPin | null = null) =>
-    req<B>("/cfs-yard", { method: "POST", body: JSON.stringify({ kind, name, address, lat: pin?.lat ?? null, lon: pin?.lon ?? null }) }).then((d) => convert(d, toCfsYardEntry)),
+  create: (kind: CfsYardEntry["kind"], name: string, address = "", pin: MapPin | null = null, pincode = "") =>
+    req<B>("/cfs-yard", { method: "POST", body: JSON.stringify({ kind, name, address, pincode, lat: pin?.lat ?? null, lon: pin?.lon ?? null }) }).then((d) => convert(d, toCfsYardEntry)),
   /** address: "" clears it. pin: null removes it, undefined keeps it. */
-  update: (id: string, name: string, version?: number, address?: string, pin?: MapPin | null) =>
+  update: (id: string, name: string, version?: number, address?: string, pin?: MapPin | null, pincode?: string) =>
     req<B>(`/cfs-yard/${id}`, {
       method: "PUT",
       body: JSON.stringify({
-        name, address, client_version: version,
+        name, address, pincode, client_version: version,
         ...(pin === undefined ? {} : { lat: pin?.lat ?? null, lon: pin?.lon ?? null }),
       }),
     }).then((d) => convert(d, toCfsYardEntry)),
@@ -5650,6 +5906,8 @@ export type TruckPLTripRow = {
   sheetKm: number;
   /** An Approx KM / route km not trusted (a typo: over 3,000 km or 2 x its sheet) - backend pl_km.distrust. */
   kmIgnored: { km: number; what: string; sheetKm: number; why: string } | null;
+  /** Set when the sheet ran less than planned: the trip is charged the sheet's km; this is the Approx KM / route km it would have been. */
+  plannedKm: number | null;
   // Joined from trips + customers — used for profitability filter pills
   customerName: string;
   tripCategory: string;
@@ -5798,6 +6056,7 @@ function toPlTripRow(t: B): TruckPLTripRow {
             km: Number((t.km_ignored as B).km ?? 0), what: String((t.km_ignored as B).what ?? "Approx KM"),
             sheetKm: Number((t.km_ignored as B).sheet_km ?? 0), why: String((t.km_ignored as B).why ?? ""),
           } : null,
+          plannedKm:              t.planned_km != null ? Number(t.planned_km) : null,
           customerName:           String(t.customer_name ?? ""),
           tripCategory:           String(t.trip_category ?? ""),
           cargoClassification:    String(t.cargo_classification ?? ""),
@@ -5915,12 +6174,49 @@ export type PlTruckReconcile = {
   emptyRunning: number; emptyKm: number;
   /** The cost of the km between its sheets - on no sheet; Empty run rows on Trip Profitability (negative). */
   betweenSheets: number; betweenKm: number;
+  /** Hire less expenses of counted trips not judged on their own (mostly 0-km Return Loads, judged in their journey). */
+  unjudged: number; unjudgedTrips: number; unjudgedReturnLoads: number;
   maintenance: number; emi: number; documents: number; other: number;
   maintenanceActual: number; emiActual: number; documentsActual: number;
   maintenanceOnTrips: number; emiOnTrips: number; documentsOnTrips: number;
 };
 
-export type PlComputedTrip = TruckPLTripRow & { truckId: string; registrationNumber: string; disposal: string | null; money: PlTripMoney };
+export type PlComputedTrip = TruckPLTripRow & {
+  truckId: string; registrationNumber: string; disposal: string | null; money: PlTripMoney;
+  /** In a journey (backend pl_journeys.py): the Import trip's id. */
+  journeyId: number | null;
+  /** A Return Load whose Import trip counts in another period: that trip's code. */
+  journeyOf: string | null;
+};
+
+/** An Import trip, the Return Loads linked after it and its sheets' empty km,
+ *  as one row of Trip Profitability (backend pl_journeys.py). Its trips are the
+ *  trip rows with this journeyId; its empty runs the empty rows with it. */
+export type PlJourney = {
+  tripId: number; tripCode: string; tripDate: string; endDate: string;
+  truckId: string; registrationNumber: string;
+  tripIds: number[]; tripCodes: string[]; returnLoads: number;
+  /** Return Loads of this journey counted in another period. */
+  outside: string[];
+  /** Return Loads with no km of their own (the Import trip's sheet holds them). */
+  zeroKm: string[];
+  /** Its trips under audit review: listed, but left out of the journey's money. */
+  underReview: string[];
+  km: number; loadedKm: number; emptyKm: number;
+  hire: number; tripExpenses: number;
+  money: { tripProfit: number; diesel: number | null; gross: number | null; truckExpenses: number | null; finalProfit: number | null };
+  excludedFromTotals: boolean;
+};
+
+/** Trip Profitability's rows (trips outside a journey + journeys), each counted once. */
+export type PlRowTotals = {
+  rows: number; counted: number; journeys: number; journeysWithReturnLoads: number;
+  judged: number; profitable: number; nonProfitable: number; profitablePct: number | null; nonProfitablePct: number | null;
+  unjudged: number; grossRows: number; diesel: number; gross: number; truckExpenses: number; final: number | null;
+  /** Empty running left outside journeys. */
+  empty: { runs: number; km: number; diesel: number; truckExpenses: number; cost: number; unjudged: number; loadedKm: number };
+  finalAfterEmpty: number | null;
+};
 
 /** Empty running on one trip sheet: the km it ran beyond its trips' loaded km
  *  (backend pl_km.py), costed at the truck's per-km rates. */
@@ -5934,6 +6230,8 @@ export type PlEmptyRun = {
   sheetKm: number; loadedKm: number; km: number; tripDate: string;
   truckId: string; registrationNumber: string; excludedFromTotals: boolean;
   diesel: number | null; truckExpenses: number | null; finalProfit: number | null;
+  /** On a journey's own sheets: the journey's (its Import trip's id) - not the Empty running line. */
+  journeyId: number | null;
 };
 export type PlComputedTruck = TruckPLEntry & { money: PlTruckMoney };
 
@@ -5953,6 +6251,9 @@ export type PlComputed = {
     finalAfterEmpty: number | null;
   };
   empties: PlEmptyRun[];
+  /** Journeys and the rows' totals (null from a server not restarted since the update). */
+  journeys: PlJourney[];
+  rowTotals: PlRowTotals | null;
   allTripCount: number;
   trucks: PlComputedTruck[];
   truckTotals: {
@@ -5964,6 +6265,7 @@ export type PlComputed = {
     whyDiffer: {
       tripsFinal: number; emi: number; maintenance: number; documents: number; other: number;
       emptyRunning: number; betweenSheets: number; idleTrucks: number; noKmTrips: number;
+      unjudged: number; unjudgedReturnLoads: number;
     } | null;
   };
   allTruckCount: number;
@@ -5995,6 +6297,8 @@ export function toPlComputed(b: B): PlComputed {
         truckId: String(t.truck_id ?? ""),
         registrationNumber: String(t.registration_number ?? ""),
         disposal: (t.disposal as string | null) ?? null,
+        journeyId: t.journey_id != null ? Number(t.journey_id) : null,
+        journeyOf: t.journey_of != null ? String(t.journey_of) : null,
         money: {
           tripProfit: Number(m.trip_profit ?? 0), dieselRate: num(m.diesel_rate), diesel: num(m.diesel),
           gross: num(m.gross), costPerKm: num(m.cost_per_km), truckExpenses: num(m.truck_expenses),
@@ -6031,8 +6335,42 @@ export function toPlComputed(b: B): PlComputed {
         truckId: String(x.truck_id ?? ""), registrationNumber: String(x.registration_number ?? ""),
         excludedFromTotals: Boolean(x.excluded_from_totals),
         diesel: num(m.diesel), truckExpenses: num(m.truck_expenses), finalProfit: num(m.final_profit),
+        journeyId: x.journey_id != null ? Number(x.journey_id) : null,
       };
     }),
+    journeys: ((b.journeys as B[]) ?? []).map((j) => {
+      const m = (j.money ?? {}) as B;
+      return {
+        tripId: Number(j.trip_id), tripCode: String(j.trip_code ?? ""), tripDate: String(j.trip_date ?? ""),
+        endDate: String(j.end_date ?? j.trip_date ?? ""),
+        truckId: String(j.truck_id ?? ""), registrationNumber: String(j.registration_number ?? ""),
+        tripIds: ((j.trip_ids as unknown[]) ?? []).map(Number), tripCodes: ((j.trip_codes as unknown[]) ?? []).map(String),
+        returnLoads: Number(j.return_loads ?? 0),
+        outside: ((j.outside as unknown[]) ?? []).map(String), zeroKm: ((j.zero_km as unknown[]) ?? []).map(String),
+        underReview: ((j.under_review as unknown[]) ?? []).map(String),
+        km: Number(j.km ?? 0), loadedKm: Number(j.loaded_km ?? 0), emptyKm: Number(j.empty_km ?? 0),
+        hire: Number(j.hire ?? 0), tripExpenses: Number(j.trip_expenses ?? 0),
+        money: { tripProfit: Number(m.trip_profit ?? 0), diesel: num(m.diesel), gross: num(m.gross),
+          truckExpenses: num(m.truck_expenses), finalProfit: num(m.final_profit) },
+        excludedFromTotals: Boolean(j.excluded_from_totals),
+      };
+    }),
+    rowTotals: b.row_totals ? ((r: B) => {
+      const e = (r.empty ?? {}) as B;
+      return {
+        rows: Number(r.rows ?? 0), counted: Number(r.counted ?? 0), journeys: Number(r.journeys ?? 0),
+        journeysWithReturnLoads: Number(r.journeys_with_return_loads ?? 0),
+        judged: Number(r.judged ?? 0), profitable: Number(r.profitable ?? 0), nonProfitable: Number(r.non_profitable ?? 0),
+        profitablePct: num(r.profitable_pct), nonProfitablePct: num(r.non_profitable_pct), unjudged: Number(r.unjudged ?? 0),
+        grossRows: Number(r.gross_rows ?? 0),
+        diesel: Number(r.diesel ?? 0), gross: Number(r.gross ?? 0), truckExpenses: Number(r.truck_expenses ?? 0),
+        final: num(r.final),
+        empty: { runs: Number(e.runs ?? 0), km: Number(e.km ?? 0), diesel: Number(e.diesel ?? 0),
+          truckExpenses: Number(e.truck_expenses ?? 0), cost: Number(e.cost ?? 0), unjudged: Number(e.unjudged ?? 0),
+          loadedKm: Number(e.loaded_km ?? 0) },
+        finalAfterEmpty: num(r.final_after_empty),
+      };
+    })(b.row_totals as B) : null,
     allTripCount: Number(b.all_trip_count ?? 0),
     trucks: ((b.trucks as B[]) ?? []).map((e) => {
       const m = e.money as B;
@@ -6050,6 +6388,8 @@ export function toPlComputed(b: B): PlComputed {
             itemised: Boolean(rc.itemised),
             emptyRunning: Number(rc.empty_running ?? 0), emptyKm: Number(rc.empty_km ?? 0),
             betweenSheets: Number(rc.between_sheets ?? 0), betweenKm: Number(rc.between_km ?? 0),
+            unjudged: Number(rc.unjudged ?? 0), unjudgedTrips: Number(rc.unjudged_trips ?? 0),
+            unjudgedReturnLoads: Number(rc.unjudged_return_loads ?? 0),
             maintenance: Number(rc.maintenance ?? 0), emi: Number(rc.emi ?? 0),
             documents: Number(rc.documents ?? 0), other: Number(rc.other ?? 0),
             maintenanceActual: Number(rc.maintenance_actual ?? 0), emiActual: Number(rc.emi_actual ?? 0),
@@ -6085,6 +6425,7 @@ export function toPlComputed(b: B): PlComputed {
             documents: Number(w.documents ?? 0), other: Number(w.other ?? 0),
             emptyRunning: Number(w.empty_running ?? 0), betweenSheets: Number(w.between_sheets ?? 0),
             idleTrucks: Number(w.idle_trucks ?? 0), noKmTrips: Number(w.no_km_trips ?? 0),
+            unjudged: Number(w.unjudged ?? 0), unjudgedReturnLoads: Number(w.unjudged_return_loads ?? 0),
           }))(kt.why_differ as B)
         : null,
     },
@@ -6113,164 +6454,7 @@ export function toPlComputed(b: B): PlComputed {
   };
 }
 
-/** One trip of a journey on Journey Profitability (GET /pl-summary/journeys). */
-export type JourneyLeg = {
-  tripDbId: number; tripCode: string; category: string; customerName: string;
-  from: string; to: string; tripDate: string | null; hasSheet: boolean;
-  emptyKmBefore: number | null; plannedKm: number | null; km: number | null;
-  hire: number | null; tripExpenses: number | null; tripProfit: number | null;
-  diesel: number | null; truckExpenses: number | null; finalProfit: number | null; flagged: boolean;
-  /** The truck's running cost per km for this trip, in the page's mode (as on Profitability). */
-  costPerKm: number | null; dieselRate: number | null; costsIncludeDiesel: boolean;
-  /** The trip sheet: its number, hire as entered, any route commission, and each expense line. */
-  sheetNo: string; hireGross: number | null; commission: number | null;
-  expenseLines: { label: string; amount: number }[];
-  splitRates: { emi: number | null; adblue: number | null; tyre: number | null; maintenance: number | null; compliance: number | null } | null;
-  /** Where Profitability took its km from (approx / route / sheet), and an Approx KM it didn't trust. */
-  kmSource: string | null;
-  kmIgnored: { km: number; what: string; sheetKm: number; why: string } | null;
-};
-/** Km between two trip sheets charged to a journey: inside it (its trips on
- *  separate sheets) or the run to the truck's next trip after it. */
-export type JourneyGap = {
-  fromTrip: string; toTrip: string; fromEndKm: number; toStartKm: number; km: number; inside: boolean;
-  /** The places it ran between (the earlier trip's drop, this trip's pickup). */
-  from: string; to: string;
-  diesel: number | null; truckExpenses: number | null; finalProfit: number | null;
-};
-/** An Outstation trip with no Return Trip: its sheet km as the trip (one way) + the empty run after it. */
-export type JourneyAlone = {
-  tripKm: number; emptyKm: number; why: "back" | "next"; from: string; to: string;
-  source: string; sure: boolean; detail: string;
-};
-const toJourneyAlone = (a: B | null | undefined): JourneyAlone | null => (a ? {
-  tripKm: Number(a.trip_km), emptyKm: Number(a.empty_km), why: a.why, from: String(a.from ?? ""), to: String(a.to ?? ""),
-  source: String(a.source ?? ""), sure: Boolean(a.sure), detail: String(a.detail ?? ""),
-} : null);
-/** One journey: an Outstation trip and its Return Trips, or a trip on its own. */
-export type JourneyRow = {
-  headTripDbId: number; tripCode: string; category: string; isJourney: boolean;
-  tripDate: string; endDate: string; truckId: string; registrationNumber: string;
-  trips: number; legs: JourneyLeg[];
-  closing: { km: number; why: "home" | "back" | "next"; from: string; to: string } | null;
-  alone: JourneyAlone | null;
-  km: number; plannedKm: number | null; emptyKm: number | null;
-  /** Profitability's Empty running row for this journey's sheet (its money is in the totals). */
-  emptyRun: { km: number; sheetKm: number; loadedKm: number; diesel: number | null; truckExpenses: number | null; finalProfit: number | null;
-    /** Where it was run, leg by leg (before: the trip it led to; none: after the last trip). */
-    legs: { from: string; to: string; km: number; before: string | null }[] } | null;
-  hire: number; tripExpenses: number; tripProfit: number;
-  diesel: number | null; truckExpenses: number | null; finalProfit: number | null;
-  profitPerKm: number | null; marginPct: number | null;
-  complete: boolean; excludedFromTotals: boolean; flags: string[];
-  gaps: JourneyGap[]; gapKm: number;
-};
-/** Journeys' Final Profit vs Profitability's: profitability + betweenSheets + returnsElsewhere + returnsFromOutside + other = journeys. */
-export type JourneyReconcile = {
-  profitability: number; betweenSheets: number; returnsElsewhere: number; returnsFromOutside: number; other: number; journeys: number;
-};
-export type JourneyTotals = {
-  journeys: number; counted: number; flagged: number; withReturnTrips: number; trips: number;
-  hire: number; tripExpenses: number; tripProfit: number; km: number; final: number | null;
-  judged: number; profitable: number; nonProfitable: number;
-  emptyOfKm: number; emptyKm: number; emptyJourneys: number; emptyPct: number | null; waitingReturnTrips: string[];
-  betweenKm: number;
-  /** Return Trips of this period counted with another period's journey, and the other way round. */
-  returnsElsewhere: { tripCode: string; headCode: string; finalProfit: number | null }[];
-  returnsFromOutside: { tripCode: string; finalProfit: number | null }[];
-  reconcile: JourneyReconcile | null;
-};
-export type JourneyProfitability = { mode: string; journeys: JourneyRow[]; totals: JourneyTotals };
-
-const nOrNull = (v: unknown) => (v == null ? null : Number(v));
-function toJourneyLeg(l: B): JourneyLeg {
-  return {
-    tripDbId: Number(l.trip_db_id), tripCode: String(l.trip_code ?? ""), category: String(l.category ?? ""),
-    customerName: String(l.customer_name ?? ""), from: String(l.from ?? ""), to: String(l.to ?? ""),
-    tripDate: l.trip_date ?? null, hasSheet: Boolean(l.has_sheet),
-    emptyKmBefore: nOrNull(l.empty_km_before), plannedKm: nOrNull(l.planned_km), km: nOrNull(l.km),
-    hire: nOrNull(l.hire), tripExpenses: nOrNull(l.trip_expenses), tripProfit: nOrNull(l.trip_profit),
-    diesel: nOrNull(l.diesel), truckExpenses: nOrNull(l.truck_expenses), finalProfit: nOrNull(l.final_profit),
-    flagged: Boolean(l.flagged),
-    sheetNo: String(l.sheet_no ?? ""), hireGross: nOrNull(l.hire_gross), commission: nOrNull(l.commission),
-    expenseLines: ((l.expense_lines ?? []) as B[]).map((e) => ({ label: String(e.label ?? ""), amount: Number(e.amount ?? 0) })),
-    costPerKm: nOrNull(l.cost_per_km), dieselRate: nOrNull(l.diesel_rate), costsIncludeDiesel: Boolean(l.costs_include_diesel),
-    splitRates: l.split_rates ? {
-      emi: nOrNull(l.split_rates.emi), adblue: nOrNull(l.split_rates.adblue), tyre: nOrNull(l.split_rates.tyre),
-      maintenance: nOrNull(l.split_rates.maintenance), compliance: nOrNull(l.split_rates.compliance),
-    } : null,
-    kmSource: l.km_source ?? null,
-    kmIgnored: l.km_ignored ? {
-      km: Number(l.km_ignored.km ?? 0), what: String(l.km_ignored.what ?? "Approx KM"),
-      sheetKm: Number(l.km_ignored.sheet_km ?? 0), why: String(l.km_ignored.why ?? ""),
-    } : null,
-  };
-}
-/** Exported for the report harness; the page uses plSummaryApi.getJourneys. */
-export function toJourneyProfitability(b: B): JourneyProfitability {
-  const t = (b.totals ?? {}) as B;
-  return {
-    mode: String(b.mode ?? ""),
-    journeys: ((b.journeys ?? []) as B[]).map((j) => ({
-      headTripDbId: Number(j.head_trip_db_id), tripCode: String(j.trip_code ?? ""), category: String(j.category ?? ""),
-      isJourney: Boolean(j.is_journey), tripDate: String(j.trip_date ?? ""), endDate: String(j.end_date ?? ""),
-      truckId: String(j.truck_id ?? ""), registrationNumber: String(j.registration_number ?? ""),
-      trips: Number(j.trips ?? 0), legs: ((j.legs ?? []) as B[]).map(toJourneyLeg),
-      closing: j.closing ? { km: Number(j.closing.km), why: j.closing.why, from: String(j.closing.from ?? ""), to: String(j.closing.to ?? "") } : null,
-      alone: toJourneyAlone(j.alone),
-      km: Number(j.km ?? 0), plannedKm: nOrNull(j.planned_km), emptyKm: nOrNull(j.empty_km),
-      emptyRun: j.empty_run ? {
-        km: Number(j.empty_run.km ?? 0), sheetKm: Number(j.empty_run.sheet_km ?? 0), loadedKm: Number(j.empty_run.loaded_km ?? 0),
-        diesel: nOrNull(j.empty_run.diesel), truckExpenses: nOrNull(j.empty_run.truck_expenses), finalProfit: nOrNull(j.empty_run.final_profit),
-        legs: ((j.empty_run.legs ?? []) as B[]).map((l) => ({ from: String(l.from ?? ""), to: String(l.to ?? ""), km: Number(l.km ?? 0), before: l.before ? String(l.before) : null })),
-      } : null,
-      hire: Number(j.hire ?? 0), tripExpenses: Number(j.trip_expenses ?? 0), tripProfit: Number(j.trip_profit ?? 0),
-      diesel: nOrNull(j.diesel), truckExpenses: nOrNull(j.truck_expenses), finalProfit: nOrNull(j.final_profit),
-      profitPerKm: nOrNull(j.profit_per_km), marginPct: nOrNull(j.margin_pct),
-      complete: Boolean(j.complete), excludedFromTotals: Boolean(j.excluded_from_totals),
-      flags: ((j.flags ?? []) as unknown[]).map(String),
-      gaps: ((j.gaps ?? []) as B[]).map((g) => ({
-        from: String(g.from ?? ""), to: String(g.to ?? ""),
-        fromTrip: String(g.from_trip ?? ""), toTrip: String(g.to_trip ?? ""), fromEndKm: Number(g.from_end_km ?? 0),
-        toStartKm: Number(g.to_start_km ?? 0), km: Number(g.km ?? 0), inside: Boolean(g.inside),
-        diesel: nOrNull(g.diesel), truckExpenses: nOrNull(g.truck_expenses), finalProfit: nOrNull(g.final_profit),
-      })),
-      gapKm: Number(j.gap_km ?? 0),
-    })),
-    totals: {
-      journeys: Number(t.journeys ?? 0), counted: Number(t.counted ?? 0), flagged: Number(t.flagged ?? 0),
-      withReturnTrips: Number(t.with_return_trips ?? 0), trips: Number(t.trips ?? 0),
-      hire: Number(t.hire ?? 0), tripExpenses: Number(t.trip_expenses ?? 0), tripProfit: Number(t.trip_profit ?? 0),
-      km: Number(t.km ?? 0), final: nOrNull(t.final), judged: Number(t.judged ?? 0),
-      profitable: Number(t.profitable ?? 0), nonProfitable: Number(t.non_profitable ?? 0),
-      emptyOfKm: Number(t.empty_of_km ?? 0), emptyJourneys: Number(t.empty_journeys ?? 0), emptyKm: Number(t.empty_km ?? 0), emptyPct: nOrNull(t.empty_pct),
-      waitingReturnTrips: ((t.waiting_return_trips ?? []) as unknown[]).map(String),
-      betweenKm: Number(t.between_km ?? 0),
-      returnsElsewhere: ((t.returns_elsewhere ?? []) as B[]).map((x) => ({
-        tripCode: String(x.trip_code ?? ""), headCode: String(x.head_code ?? ""), finalProfit: nOrNull(x.final_profit),
-      })),
-      returnsFromOutside: ((t.returns_from_outside ?? []) as B[]).map((x) => ({
-        tripCode: String(x.trip_code ?? ""), finalProfit: nOrNull(x.final_profit),
-      })),
-      reconcile: t.reconcile ? {
-        profitability: Number(t.reconcile.profitability ?? 0), betweenSheets: Number(t.reconcile.between_sheets ?? 0),
-        returnsElsewhere: Number(t.reconcile.returns_elsewhere ?? 0), returnsFromOutside: Number(t.reconcile.returns_from_outside ?? 0),
-        other: Number(t.reconcile.other ?? 0), journeys: Number(t.reconcile.journeys ?? 0),
-      } : null,
-    },
-  };
-}
-
 export const plSummaryApi = {
-  /** Journey Profitability: one row per journey, same money as Profitability. */
-  getJourneys: (startDate: string, endDate: string, mode: string, search = "", onlyJourneys = false): Promise<JourneyProfitability> => {
-    const params = new URLSearchParams({ start_date: startDate, end_date: endDate, mode, search });
-    if (onlyJourneys) params.set("only_journeys", "true");
-    return rawReq<B>(`/pl-summary/journeys?${params}`).then((d) => convert(d, toJourneyProfitability));
-  },
-  /** Measure an Outstation trip's one-way km on the map and split its sheet km (null: not found). */
-  measureJourneyTrip: (tripDbId: number): Promise<JourneyAlone | null> =>
-    rawReq<B>(`/pl-summary/journeys/${tripDbId}/measure`, { method: "POST" }).then((b) => toJourneyAlone(b.alone)),
   /** The page's numbers, finished on the server for this period + mode (+ search). */
   getComputed: (startDate: string, endDate: string, mode: string, search = ""): Promise<PlComputed> => {
     const params = new URLSearchParams({ start_date: startDate, end_date: endDate, mode, search });
@@ -6620,6 +6804,31 @@ export const celebrationsApi = {
     }) as GreetingContext),
 };
 
+/** One document on the daily Documents Expiring pop-up (2026-12-09). */
+export type ExpiringDocument = {
+  kind: string; label: string; group: "truck" | "driver";
+  /** Truck registration or driver name. */
+  entity: string; truckCode: string | null;
+  dueDate: string; daysLeft: number; windowDays: number; href: string;
+};
+/** Daily Documents Expiring pop-up: shown once a day, after attendance, to
+ *  the people who handle renewals (backend routers/notifications.py). */
+export const documentExpiryApi = {
+  get: () =>
+    req<{ show: boolean; items: B[] }>("/notifications/document-expiry").then((r) => ({
+      show: Boolean(r.show),
+      items: (r.items ?? []).map((i) => ({
+        kind: String(i.kind ?? ""), label: String(i.label ?? ""),
+        group: (i.group === "driver" ? "driver" : "truck") as ExpiringDocument["group"],
+        entity: String(i.entity ?? ""), truckCode: i.truck_code ? String(i.truck_code) : null,
+        dueDate: String(i.due_date ?? ""), daysLeft: Number(i.days_left ?? 0),
+        windowDays: Number(i.window_days ?? 30), href: String(i.href ?? "/"),
+      }) as ExpiringDocument),
+    })),
+  /** Closed for today. */
+  seen: () => req<{ ok: boolean }>("/notifications/document-expiry/seen", { method: "POST" }),
+};
+
 export const remindersApi = {
   list: () =>
     req<B[]>("/notifications/reminders").then((rows) =>
@@ -6753,6 +6962,8 @@ export type SheetKmNeighbour = {
   tripCode: string; date: string | null; startKm: number; endKm: number;
   /** Where that trip ran (its sheet's From / To, else the booking's) and its Approx KM. */
   origin: string; destination: string; approxKm: number;
+  /** Where its End KM was read: its From place for a round-trip sheet (Export), else its To place. */
+  endsAt: string; roundTrip: boolean;
 };
 /** An earlier Closed trip of the truck with no trip sheet yet (enter it first). */
 export type SheetKmMissing = { tripDbId: string; tripCode: string; date: string };
@@ -6783,6 +6994,8 @@ export type SheetKmCheck = {
   expected: SheetKmExpected | null;
   /** The truck's next booked trip — a Return Trip there answers "Is there a Return Trip after this one?". */
   nextTrip: { tripCode: string; category: string; date: string } | null;
+  /** The trip this one is linked after (Assign Trip) and, for a Return Load, its journey's head. */
+  linkedAfter: { code: string; headCode: string | null } | null;
 };
 
 // ---------------------------------------------------------------------------

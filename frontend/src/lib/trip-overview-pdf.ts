@@ -29,6 +29,7 @@ export type OverviewDocsInput = {
 // The look and the values: the Overview Reports' shared kit.
 import { C, TONE, COST_COLORS, SMALL_GAP_KM, rs, n0, pct, f, toDate, when, gap, days, type RGB, type Tone } from "./overview-pdf-kit";
 import { trackExport } from "@/hooks/useActivityTracking";
+import { tripCustomerName } from "@/lib/trip-data";
 export { when };
 
 const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}(T|$)/.test(s);
@@ -648,14 +649,14 @@ export async function buildTripOverviewPdf(ov: TripOverview, docs: OverviewDocsI
   chip(M, y + 2, verdict[0], verdict[1], 8);
   y += 8;
   bars([
-    { label: "Estimated Km by the API", value: km.api_km, color: C.info, text: km.api_km != null ? `${n0(km.api_km)} km` : (km.api_error ? "Not available" : "-") },
-    { label: "Actual Approx Km", value: km.approx_km, color: C.brand, text: km.approx_km != null ? `${n0(km.approx_km)} km` : "-" },
+    { label: "Estimated Km by the API", value: km.api_km, color: C.info, text: km.api_km != null ? `${n0(km.api_km)} km${km.round_trip ? " (round trip)" : ""}` : (km.api_error ? "Not available" : "-") },
+    { label: "Actual Approx Km", value: km.approx_km, color: C.brand, text: km.approx_km != null ? `${n0(km.approx_km)} km${km.round_trip ? " (round trip)" : ""}` : "-" },
     { label: "Km on the trip sheet", value: sheetKm || null, color: C.good, text: sheetKm ? `${n0(sheetKm)} km` : "-" },
     ...(ov.benchmark?.km ? [{ label: "Usual on this route", value: ov.benchmark.km, color: C.faint, text: `${n0(ov.benchmark.km)} km` }] : []),
   ]);
   if (km.api_error && km.api_km == null) note(`Map: ${km.api_error}`, C.warn);
   for (const w of km.api_warnings) note(`Map note: ${w}`, C.warn);
-  note(`The API km is one way, Origin to Destination, by truck road${km.api_minutes ? ` (about ${Math.round(km.api_minutes / 60)} h of driving)` : ""}. It is worked out for this report only.${km.approx_km_by ? ` Approx KM entered by ${km.approx_km_by}.` : ""}`);
+  note(`${km.round_trip ? "Export trip, there and back: the API km is Origin to Destination by truck road, × 2 for the round trip" : "The API km is one way, Origin to Destination, by truck road"}${km.api_minutes ? ` (about ${Math.round(km.api_minutes / 60)} h of driving)` : ""}. It is worked out for this report only.${km.approx_km_by ? ` Approx KM entered by ${km.approx_km_by}.` : ""}`);
 
   // ================================================== 4 closing
   section("Trip Closing", "Every value entered on Close Trip, then who closed it or changed a field.", true, 80);
@@ -836,7 +837,7 @@ export async function buildTripOverviewPdf(ov: TripOverview, docs: OverviewDocsI
   }
 
   // ================================================== 8 km & journey
-  section("Km & Journey", "Where this trip sits on the truck's odometer, its Return Trips and any empty running.", true, 80);
+  section("Km & Journey", "Where this trip sits on the truck's odometer, its Return Loads and any empty running.", true, 80);
   sub("The truck's odometer");
   const nb = ov.neighbours;
   if (sh && f(sh.start_km) > 0) {
@@ -865,7 +866,7 @@ export async function buildTripOverviewPdf(ov: TripOverview, docs: OverviewDocsI
     else note("Between two trips: \"no gap\" means the odometer carries straight on, a + gap is km run with no trip, and a - gap means the readings overlap.");
   } else {
     emptyState(ov.journey && !ov.journey.trips.find((t) => t.id === ov.trip.id)?.start_km && ov.journey.head !== code
-      ? `This Return Trip's km are on ${ov.journey.head}'s sheet (the whole journey).` : "No trip sheet km yet.");
+      ? `This Return Load's km are on ${ov.journey.head}'s sheet (the whole journey).` : "No trip sheet km yet.");
   }
   tiles([
     { label: "Km charged in P&L", value: ov.pl ? `${n0(ov.pl.km)} km` : "-", hint: ov.pl ? `from ${ov.pl.km_source || "the sheet"}` : undefined },
@@ -875,8 +876,8 @@ export async function buildTripOverviewPdf(ov: TripOverview, docs: OverviewDocsI
   ]);
   const j = ov.journey;
   if (j) {
-    sub(j.has_return ? `Journey of ${j.head}: Outstation + Return Trips` : "Outstation trip with no Return Trip");
-    if (!j.has_return && j.no_return_confirmed_by) note(`"No Return Trip" confirmed by ${j.no_return_confirmed_by}.`);
+    sub(j.has_return ? `Journey of ${j.head}: Outstation + Return Loads` : "Outstation trip with no Return Load");
+    if (!j.has_return && j.no_return_confirmed_by) note(`"No Return Load" confirmed by ${j.no_return_confirmed_by}.`);
     table(j.trips, [
       { h: "Trip", w: 24, v: (r) => r.trip_id, b: (r) => r.id === ov.trip.id, c: (r) => (r.id === ov.trip.id ? C.brand : undefined) },
       { h: "Category", w: 18, v: (r) => r.category },
@@ -1084,7 +1085,7 @@ export async function addDocuments(pdf: jsPDF, k: DocKit, ov: TripOverview, d: O
   if (parseFloat(trip.customerCashAdvance || "0") > 0 && (trip.paymentType === "Cash" || trip.paymentType === "Credit")) {
     const { buildCABHtml } = await import("./generate-cab");
     await page("CAB (Customer Advance Bill)", () => captureHtml(buildCABHtml({
-      customerName: d.customer?.name ?? trip.shipperConsignee ?? "", vehicleNo: truckNo, tripId: trip.tripId,
+      customerName: tripCustomerName(trip, d.customer), vehicleNo: truckNo, tripId: trip.tripId,
       bookingDate: trip.bookingCreatedDate ?? "", voucherNo: voucher, refNo: invNo, amount: trip.customerCashAdvance ?? "",
       paymentType: trip.paymentType === "Credit" ? "Credit" : "Cash", logoSrc: logo,
     }), ".voucher-card"));
@@ -1096,7 +1097,7 @@ export async function addDocuments(pdf: jsPDF, k: DocKit, ov: TripOverview, d: O
   if (parseFloat(trip.customerFuelAdvanceAmount || "0") > 0) {
     const { buildDABHtml } = await import("./generate-dab");
     await page("DAB (Diesel Advance Bill)", () => captureHtml(buildDABHtml({
-      customerName: d.customer?.name ?? "", vehicleNo: truckNo, tripId: trip.tripId, bookingDate: trip.bookingCreatedDate ?? "",
+      customerName: tripCustomerName(trip, d.customer), vehicleNo: truckNo, tripId: trip.tripId, bookingDate: trip.bookingCreatedDate ?? "",
       voucherNo: voucher, refNo: invNo, litres: trip.customerFuelAdvanceLitres ?? "", amount: trip.customerFuelAdvanceAmount ?? "",
       logoSrc: logo,
     }), ".voucher-card"));

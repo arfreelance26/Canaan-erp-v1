@@ -2,9 +2,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { RiNotification3Line as Bell, RiCalendarScheduleLine as CalendarClock, RiAlertLine as AlertTriangle, RiUserLine as User, RiShieldCheckLine as ShieldCheck, RiToolsLine as Wrench, RiArrowGoBackLine as RotateCcw, RiSunFoggyLine as Sunrise } from "@remixicon/react";
+import { RiNotification3Line as Bell, RiCalendarScheduleLine as CalendarClock, RiAlertLine as AlertTriangle, RiUserLine as User, RiShieldCheckLine as ShieldCheck, RiToolsLine as Wrench, RiArrowGoBackLine as RotateCcw, RiSunFoggyLine as Sunrise, RiGasStationLine as Fuel } from "@remixicon/react";
 import { useAuth } from "@/context/AuthContext";
-import { useNotifications, maintenanceAlertHref, reverificationAlertHref } from "@/context/NotificationContext";
+import { useNotifications, fuelAlertHref, maintenanceAlertHref, reverificationAlertHref } from "@/context/NotificationContext";
 import { editApprovalsApi, deletionApprovalsApi, attendanceApi, maintenanceRequestsApi } from "@/lib/api";
 import type { LeaveRequest } from "@/types/leave-request";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
@@ -24,7 +24,7 @@ type Category =
   | "Edit Requests" | "Deletion Requests" | "Leave Requests"
   | "Trip Sheet Alerts" | "KM Variance Alerts" | "Compliance Alerts"
   | "Renewals & Payments" | "Your Request Updates" | "Maintenance Alerts" | "Maintenance Approvals"
-  | "Re-Verification" | "Daily Summary";
+  | "Re-Verification" | "Daily Summary" | "Diesel Alerts";
 
 type NotifItem = {
   key: string;
@@ -196,7 +196,7 @@ export default function NotificationsPage() {
                 // My Requests → Maintenance Requests is where a rejected one is fixed and sent back.
                 href: hasRole(user?.softwareDesignation, ["Admin", "Maintenance", "Trip Sheet Register"])
                   ? `/personal/edit-delete-requests?tab=maintenance&focus=${r.id}`
-                  : "/maintenance/trucks",
+                  : "/maintenance/history",
               }))
             : [];
           setMyUpdates([...fromEdit, ...fromDeletion, ...fromMaintenance]);
@@ -251,7 +251,29 @@ export default function NotificationsPage() {
       href: r.href,
     }));
 
-    const maintenanceItems: NotifItem[] = maintenanceAlerts.map((a) => ({
+    const maintenanceItems: NotifItem[] = maintenanceAlerts.map((a) => a.kind === "fuel" ? {
+      // A diesel fill saved well below the truck's normal mileage (backend fuel_check.py).
+      key: `maint-${a.serverId}`,
+      category: "Diesel Alerts",
+      icon: Fuel,
+      tone: "rose",
+      title: a.title,
+      detail: a.detail ?? "",
+      time: a.alertedAt,
+      href: fuelAlertHref(a.registration),
+      onOpen: () => dismissMaintenanceAlert(a.serverId),
+    } : a.kind === "note" ? {
+      // 6 PM reminder: Active Maintenance records without today's note.
+      key: `maint-${a.serverId}`,
+      category: "Maintenance Alerts",
+      icon: Wrench,
+      tone: "amber",
+      title: a.title,
+      detail: (a.records ?? []).join(", "),
+      time: a.alertedAt,
+      href: "/maintenance/active",
+      onOpen: () => dismissMaintenanceAlert(a.serverId),
+    } : ({
       key: `maint-${a.serverId}`,
       category: "Maintenance Alerts",
       icon: Wrench,

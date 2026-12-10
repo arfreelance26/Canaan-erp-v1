@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 import models
 from read_memo import per_pass
+from categories import OUTSTATION_CATS, ROUND_TRIP_CATS, takes_return
 
 GAP_WARN_KM = 5000      # Start KM this far past the previous trip's End KM
 JUMP_WARN_KM = 20000    # End KM this far above every other reading (an extra digit)
@@ -63,14 +64,42 @@ def truck_sheets(db: Session, vehicle_id: str, exclude_trip_id: int | None = Non
         if start <= 0 and end <= 0:
             continue
         # Where it ran (Auto Calculate: does the next trip start where this one ended?).
+        origin = (sheet.from_location or trip.origin or "").strip()
+        destination = (sheet.to_location or trip.destination or "").strip()
+        # A round-trip sheet (Export; an old "both ways" sheet) runs back: its End KM
+        # is the reading at its From place, not its To place.
+        round_trip = legs_for(trip.trip_category, sheet.km_basis) == 2
+        ends_at = origin if round_trip and origin else destination
+        if takes_return(trip.trip_category) and not round_trip:
+            ends_at = _journey_end(db, trip) or ends_at
         out.append({"trip_db_id": trip.id, "trip_code": trip.trip_id, "date": sheet_date(sheet, trip),
                     "start_km": start, "end_km": end,
-                    "origin": (sheet.from_location or trip.origin or "").strip(),
-                    "destination": (sheet.to_location or trip.destination or "").strip(),
+                    "origin": origin, "destination": destination,
+                    "round_trip": round_trip, "ends_at": ends_at,
                     "approx_km": _km(trip.approx_km) or _km(trip.approx_trip_distance)})
     out.sort(key=lambda r: (r["date"] or date_type.min, r["start_km"], r["trip_db_id"]))
     return out
 
+
+def _journey_end(db: Session, head: models.Trip) -> str | None:
+    """Where an Import sheet that holds its whole journey (journey.covers) ends: the
+    pickup of the trip linked after the journey (its "Comes after" / closing trip),
+    else back at base (where it started) - its Return Loads' km and the way back
+    are in it. None when the sheet ends at its own drop (an old one-way sheet).
+    Found by the km audit (2026-12-08): after a Return Load back at Tuticorin the
+    next sheet asked for an empty run from the Import's drop, pre-filled - twice."""
+    import journey
+    if not journey.covers(head):
+        return None
+    last = journey.members(db, head)[-1]
+    nxt = journey.after(db, last)
+    if nxt is not None and nxt.trip_category != "RETURN TRIP" and (nxt.origin or "").strip():
+        return nxt.origin.strip()
+    return (head.origin or "").strip() or None
+
+
+SHORT_RUN_CATEGORIES = {"LOCAL", "LOCAL CFS", "SHIFTING"}
+SHORT_RUN_MAX_KM = 250    # a whole Local / Local CFS / Shifting sheet; over this is flagged
 
 SHEET_GAP_MIN_KM = 20     # smaller gaps between sheets are yard moves / rounding, not listed
 SHEET_GAP_MAX_KM = 1500   # a bigger gap is a missing trip or a typo: listed, not counted
@@ -110,7 +139,7 @@ def _ordered_sheets(db: Session, vehicle_ids) -> dict[str, list[dict]]:
     for r in rows:
         s, e = _km(r.start_km), _km(r.end_km)
         if s <= 0 and e <= 0:
-            continue                      # no readings (a Return Trip whose km are on its Outstation sheet)
+            continue                      # no readings (a Return Load whose km are on its Outstation sheet)
         day = (r.trip_scheduled_date or r.trip_completed_date) or r.assigned_date or r.booking_created_date   # = sheet_date
         by_truck.setdefault(r.vehicle_id, []).append(
             {"trip_code": r.trip_id, "date": day, "start_km": s, "end_km": e, "id": r.id})
@@ -201,8 +230,8 @@ def _geo_estimate(o_addr, o_state, d_addr, d_state, o_pin, d_pin) -> dict | None
 # Trip after this one?" — "one_way" (a Return Trip follows; the way back is on its
 # sheet) or "two_way" (the truck comes back empty). Asked on every category but
 # Return Trip, which is the way back itself: one way.
-BOTH_WAYS_CATEGORIES: set[str] = set()
-ASKED_CATEGORIES = {"OUTSTATION", "LOCAL", "LOCAL CFS", "SHIFTING"}
+BOTH_WAYS_CATEGORIES: set[str] = set(ROUND_TRIP_CATS)   # Export: there and back (categories.py)
+ASKED_CATEGORIES = {*OUTSTATION_CATS, "LOCAL", "LOCAL CFS", "SHIFTING"}
 
 
 def legs_for(category: str | None, basis: str | None) -> int | None:
@@ -219,7 +248,7 @@ def legs_for(category: str | None, basis: str | None) -> int | None:
 def expected_km(db: Session, trip: models.Trip, allow_geo: bool = False, basis: str | None = None) -> dict | None:
     """What this sheet should run: the route's one-way km × its legs (legs_for),
     where that comes from, and whether it's sure enough to ask for a reason when
-    the sheet is far off — or None. An unanswered sheet (not a Return Trip) gets
+    the sheet is far off — or None. An unanswered sheet (not a Return Load) gets
     legs=None and pending=True (no hint, no check until answered).
     allow_geo: Geoapify may be asked (credits) — only for a sheet open for editing."""
     import journey
@@ -232,7 +261,7 @@ def expected_km(db: Session, trip: models.Trip, allow_geo: bool = False, basis: 
     one_way = base["km"]
     # An Outstation sheet covers the whole journey: its Return Trips and the empty
     # runs, or (none) back to base.
-    if (trip.trip_category or "").upper() == "OUTSTATION":
+    if takes_return(trip.trip_category):          # an Import / old Outstation sheet: its journey
         p = journey.planned(db, trip, own=one_way, allow_geo=allow_geo)
         if p:
             return {**base, "km": p["km"], "one_way_km": one_way, "legs": 1, "pending": False,
@@ -308,8 +337,13 @@ def trip_day(trip: models.Trip):
 
 
 def missing_sheets(db: Session, trip: models.Trip, vehicle_id: str | None, scheduled_date=None) -> list[dict]:
-    """The truck's Closed trips with no trip sheet, between its last trip with
-    km and this one (oldest first). Cancelled and deleted trips don't count."""
+    """The truck's trips with no trip sheet, between its last trip with km and
+    this one (oldest first): Closed ones, Completed ones (a trip can be marked
+    Completed before its Close Trip), and always the trip this one is linked
+    after (it comes after it: that sheet's End KM is where this one starts).
+    Cancelled and deleted trips don't count. (2026-12-07: only Closed trips
+    counted, so an Export after an unclosed Import took its Start KM from the
+    trip before that, and would have swallowed the Import's whole run.)"""
     vehicle_id = (vehicle_id or "").strip() or (trip.vehicle_id or "").strip()
     if not vehicle_id:
         return []
@@ -320,12 +354,16 @@ def missing_sheets(db: Session, trip: models.Trip, vehicle_id: str | None, sched
     before = [o for o in others if o["date"] and o["date"] <= day]
     since = before[-1]["date"] if before else None
     since_id = before[-1]["trip_db_id"] if before else None
+    from sqlalchemy import or_
+    counts = [models.TripClosure.id.isnot(None), models.Trip.status == "Completed"]
+    if trip.return_of_trip_id:
+        counts.append(models.Trip.id == trip.return_of_trip_id)
     q = (db.query(models.Trip)
-         .join(models.TripClosure, models.TripClosure.trip_id == models.Trip.id)
+         .outerjoin(models.TripClosure, models.TripClosure.trip_id == models.Trip.id)
          .outerjoin(models.TripSheet, models.TripSheet.trip_id == models.Trip.id)
          .filter(models.Trip.vehicle_id == vehicle_id, models.Trip.id != trip.id,
                  models.Trip.deleted_at.is_(None), models.Trip.status != "Cancelled",
-                 models.TripSheet.id.is_(None)))
+                 models.TripSheet.id.is_(None), or_(*counts)))
     out = []
     for t in q.all():
         d = trip_day(t)
@@ -350,7 +388,7 @@ def missing_message(missing: list[dict]) -> str:
     more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
     one = len(missing) == 1
     return (f"Enter the trip sheet for {names}{more} first. {'It is' if one else 'They are'} this truck's earlier "
-            f"closed trip{'' if one else 's'} with no trip sheet, so this trip's km would include "
+            f"trip{'' if one else 's'} with no trip sheet, so this trip's km would include "
             f"{'its' if one else 'their'} distance.")
 
 
@@ -379,6 +417,15 @@ def check(db: Session, trip: models.Trip, vehicle_id: str | None, scheduled_date
     prev = next((o for o in reversed(others) if before(o)), None)
     nxt = next((o for o in others if not before(o)), None)
     result["previous"], result["next"] = prev, nxt
+    # The trip this one is linked after on Assign Trip, and its journey's head:
+    # that head's sheet runs to this pickup (Auto Calculate adds nothing).
+    result["linked_after"] = None
+    if trip.return_of_trip_id:
+        import journey
+        lt = db.get(models.Trip, trip.return_of_trip_id)
+        if lt is not None:
+            h = journey.root(db, lt) if lt.trip_category == "RETURN TRIP" else None
+            result["linked_after"] = {"code": lt.trip_id, "head_code": h.trip_id if h is not None else None}
     # The truck's real previous trip: the latest Closed trip with no sheet, if it is after `prev`.
     result["missing"] = missing_sheets(db, trip, vehicle_id, d)
     # What the trip should run: the End KM hint and the KM variance check.
@@ -398,6 +445,16 @@ def check(db: Session, trip: models.Trip, vehicle_id: str | None, scheduled_date
     if nxt and end and nxt["start_km"] and end > nxt["start_km"]:
         warn("end", f"{nxt['trip_code']} ({_fmt_date(nxt['date'])}) started at {_fmt(nxt['start_km'])} km — "
                     f"this End KM is {_fmt(end - nxt['start_km'])} km higher.")
+
+    # A Local / Local CFS / Shifting trip runs tens of km (the longest so far: 154).
+    # Hundreds is a typo in the reading or the route's km (the km audit, 2026-12-08:
+    # Allikulam's route said 344 one way -> Auto Calculate filled 688 km, unflagged).
+    if (trip.trip_category or "").upper() in SHORT_RUN_CATEGORIES and start and end and end - start > SHORT_RUN_MAX_KM:
+        exp = result.get("expected") or {}
+        why = (f" The route's km ({_fmt(exp['one_way_km'])} one way) look wrong - fix them on the customer's route."
+               if exp.get("one_way_km") and exp["one_way_km"] * 2 > SHORT_RUN_MAX_KM else "")
+        warn("end", f"This {trip.trip_category.title()} trip ran {_fmt(end - start)} km - these trips run tens of km, "
+                    f"not hundreds. A typo in the reading?{why}")
 
     highest = highest_other_reading(db, truck, trip.id)
     result["highest_other_reading"] = highest

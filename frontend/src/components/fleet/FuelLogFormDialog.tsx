@@ -10,6 +10,7 @@ import { useFormDraft, clearFormDraft } from "@/hooks/useFormDraft";
 import { fuelLogsApi } from "@/lib/api";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
+import { askMileageReason, FillMileageNote, mileageCheck, type FillPoint } from "@/components/fleet/FillMileageNote";
 
 type FuelLogFormDialogProps = {
   open: boolean;
@@ -51,14 +52,23 @@ export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormD
   useFormDraft(draftKey, open, form, setForm);
 
   const [stations, setStations] = useState<string[]>([]);
+  // The truck's fills and average km/L: the mileage check under Litres.
+  const [fills, setFills] = useState<FillPoint[]>([]);
+  const [avgKmpl, setAvgKmpl] = useState(0);
 
   useEffect(() => {
     if (open) {
       fuelLogsApi.listFuelStations()
         .then(setStations)
         .catch(() => {});
+      fuelLogsApi.listFuelLogs(truck.id)
+        .then((logs) => setFills(logs.map((l) => ({ odo: Number(l.odometer), litres: Number(l.litres) })).filter((f) => f.odo > 0)))
+        .catch(() => setFills([]));
+      fuelLogsApi.getFuelStats(truck.id)
+        .then((s) => setAvgKmpl(Number(s.averageMileage) || 0))
+        .catch(() => setAvgKmpl(0));
     }
-  }, [open]);
+  }, [open, truck.id]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -68,7 +78,15 @@ export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormD
       return;
     }
 
+    // Worse than the truck's normal: say why, or go back and fix it (fuel_check.py).
+    const check = mileageCheck(fills, Number(form.odometer) || 0, Number(form.litres) || 0, avgKmpl);
+    let mileageReason: string | null = null;
+    if (check) {
+      mileageReason = await askMileageReason([{ label: "This fill", check }]);
+      if (mileageReason === null) return;
+    }
     onSave({
+      mileageReason,
       truckId: truck.id,
       date: form.date,
       odometer: form.odometer,
@@ -165,6 +183,7 @@ export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormD
             {litresError && (
               <p className="mt-1 text-caption-1-medium text-danger-text">{litresError}</p>
             )}
+            <FillMileageNote odo={Number(form.odometer) || 0} litres={Number(form.litres) || 0} avg={avgKmpl} points={fills} />
           </Field>
 
           <Field label="Cost Per Litre (₹)" required>

@@ -17,6 +17,7 @@ const API_AREAS: Record<string, string> = {
   finance: "Finance", insights: "Insights", chat: "Canaan Chat", connect: "Canaan Chat", admin: "Admin",
   personal: "Personal", auth: "Login", files: "Documents", events: "Meetings", "room-summon": "Invites",
   notes: "Notes",
+  "maintenance-jobs": "Maintenance Hub", "document-movements": "Document Movement", "maintenance-requests": "Maintenance",
   todos: "To-do",
 };
 

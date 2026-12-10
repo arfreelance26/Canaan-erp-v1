@@ -156,7 +156,7 @@ def _drivercomp(db: Session, search: str, today: date, role: str = "", opts: dic
         "notes": [
             "Final Net Payable = Trip Salary Record's net payable + halt pay owed + Cleaner Batta + Workshop Batta − Workshop Advance — "
             "the same Salary Record as on the Driver Compensation page.",
-            "A trip's net payable = its regular pay − (advance − driver expenses). A Return Trip without batta pays no batta (marked amber) "
+            "A trip's net payable = its regular pay − (advance − driver expenses). A Return Load without batta pays no batta (marked amber) "
             "but its advance is still taken off. Trips and halt pay follow the trip sheet's completed date; batta and advances the attendance day.",
             "Advances and salary recorded on the page are listed for each driver as entered; they aren't taken off the net payable again, "
             "because trip advances are already inside each trip's line.",

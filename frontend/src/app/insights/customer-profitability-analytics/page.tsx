@@ -103,7 +103,7 @@ function CustomTag({ c }: { c: CustomerProfitabilityData }) {
   if (!c.is_custom) return null;
   return (
     <span
-      title={c.customer_id === "none" ? "Trips with no customer recorded (e.g. return trips)" : "Customer typed in by name on the trip — not in Our Customers"}
+      title={c.customer_id === "none" ? "Trips with no customer recorded (e.g. return loads)" : "Customer typed in by name on the trip — not in Our Customers"}
       className="ml-1.5 rounded-full bg-fill-2 px-1.5 py-px text-[9px] font-semibold text-text-secondary align-middle"
     >
       {c.customer_id === "none" ? "no customer" : "custom"}

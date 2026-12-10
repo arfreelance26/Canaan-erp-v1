@@ -16,7 +16,7 @@ import { OnlyTheseField } from "@/components/reports/OnlyTheseField";
  * and, for the three approval pages, a status.
  */
 
-export type ApprovalKind = "payments" | "edit" | "deletion" | "maintenance";
+export type ApprovalKind = "payments" | "edit" | "deletion" | "maintenance" | "leave";
 
 const REPORTS: Record<ApprovalKind, {
   title: string;
@@ -56,6 +56,24 @@ const REPORTS: Record<ApprovalKind, {
       { value: "Rejected", label: "Rejected" },
     ],
   },
+  leave: {
+    title: "Leave Approvals Report",
+    filename: "Leave_Approvals.xlsx",
+    search: "Name, code or reason",
+    about: "Every leave request to decide or decided: who, when, how many days and the decision.",
+    statuses: [
+      { value: "All", label: "Everyone" },
+      { value: "Driver", label: "Drivers" },
+      { value: "Commercial Manager", label: "Commercial Manager" },
+      { value: "Assistant Commercial Manager", label: "Assistant Commercial Manager" },
+      { value: "Accounts", label: "Accounts" },
+      { value: "Maintenance", label: "Maintenance" },
+      { value: "Trip Sheet Register", label: "Trip Sheet Register" },
+      { value: "Yard Supervisor", label: "Yard Supervisor" },
+      { value: "Yard Coordinator", label: "Yard Coordinator" },
+      { value: "Auditor", label: "Auditor" },
+    ],
+  },
   maintenance: {
     title: "Maintenance Approvals Report",
     filename: "Maintenance_Approvals.xlsx",
@@ -92,7 +110,7 @@ export function ApprovalReportDialog({ kind, onClose }: { kind: ApprovalKind; on
 
         {r.statuses && (
           <label className="flex flex-col gap-1.5">
-            <span className="text-caption-2-semibold text-text-tertiary">Status</span>
+            <span className="text-caption-2-semibold text-text-tertiary">{kind === "leave" ? "Who" : "Status"}</span>
             <GlassSelect aria-label="Status" value={status} onChange={setStatus} options={r.statuses} />
           </label>
         )}

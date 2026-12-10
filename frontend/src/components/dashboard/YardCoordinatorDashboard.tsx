@@ -31,7 +31,7 @@ import { awaitingCollection } from "@/lib/trip-stage";
 const QUICK_LINKS = [
   { label: "Sheet Collection", href: "/trips/sheet-collection", icon: ClipboardList },
   { label: "Pending Audit", href: "/trips/pending-audit", icon: Hourglass },
-  { label: "Truck Maintenance", href: "/maintenance/trucks", icon: Wrench },
+  { label: "Maintenance History", href: "/maintenance/history", icon: Wrench },
   { label: "Retread Queue", href: "/maintenance/retread-queue", icon: Retread },
   { label: "Compliance & Renewals", href: "/maintenance/compliance", icon: FileShield },
 ];
@@ -135,7 +135,8 @@ export function YardCoordinatorDashboard() {
   [trips]);
   const rejected = useMemo(() => trips.filter((t) => t.tripSheetRejected), [trips]);
   const serviceDue = useMemo(() =>
-    [...maintenanceAlerts].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "due" ? -1 : 1)),
+    // Service reminders only; the 6 PM daily-note reminder lives in the bell.
+    maintenanceAlerts.filter((a) => a.kind !== "note" && a.kind !== "fuel").sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "due" ? -1 : 1)),
   [maintenanceAlerts]);
   const scheduledOldestFirst = useMemo(() =>
     [...scheduled].sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "")),
@@ -199,17 +200,17 @@ export function YardCoordinatorDashboard() {
         {/* Maintenance work */}
         <div className="flex flex-col gap-4" data-tour="yc-maintenance">
           <h2 className="text-body-semibold text-text-tertiary">Maintenance work</h2>
-          <WorkCard icon={SentBack} title="In-trip repairs sent back" count={sentBack.length} tone="danger" href="/maintenance/trucks" linkLabel="Truck Maintenance" loading={loading} emptyText="Nothing sent back">
+          <WorkCard icon={SentBack} title="In-trip repairs sent back" count={sentBack.length} tone="danger" href="/maintenance/in-trip?tab=rejected" linkLabel="In Trip Maintenance" loading={loading} emptyText="Nothing sent back">
             {sentBack.map((s) => (
               <Row key={s.tripId} main={s.tripCode} sub={`${s.registrationNumber || s.truckId} · ${s.reason}`} right={plural(s.repairCount, "repair")} rightTone="danger" />
             ))}
           </WorkCard>
-          <WorkCard icon={Wrench} title="Service due" count={serviceDue.length} tone="warn" href="/maintenance/trucks" linkLabel="Truck Maintenance" loading={loading} emptyText="No service due">
+          <WorkCard icon={Wrench} title="Service due" count={serviceDue.length} tone="warn" href="/maintenance/history" linkLabel="Maintenance History" loading={loading} emptyText="No service due">
             {serviceDue.map((a) => (
               <Row key={a.serverId} main={a.registration} sub={a.maintenanceType} right={a.kind === "due" ? "Due now" : `at ${a.remindAt.toLocaleString("en-IN")} km`} rightTone={a.kind === "due" ? "danger" : "warn"} />
             ))}
           </WorkCard>
-          <WorkCard icon={Scheduled} title="Scheduled jobs waiting for costs" count={scheduled.length} tone="accent" href="/maintenance/trucks" linkLabel="Truck Maintenance" loading={loading} emptyText="No scheduled jobs">
+          <WorkCard icon={Scheduled} title="Scheduled jobs waiting for costs" count={scheduled.length} tone="accent" href="/maintenance/history" linkLabel="Maintenance History" loading={loading} emptyText="No scheduled jobs">
             {scheduledOldestFirst.slice(0, 8).map((r) => {
               const d = daysSince(r.date);
               return <Row key={r.id} main={r.registrationNumber || r.truckIdStr} sub={r.maintenanceType || r.repairType} right={waitText(d)} rightTone={waitTone(d)} />;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { PerRepair, invoiceDateText } from "@/components/maintenance/RepairLines";
+import { PerRepair, invoiceDatesText } from "@/components/maintenance/RepairLines";
 import { RiRecordCircleLine as CircleDot, RiEyeLine as Eye, RiLoader4Line as Loader2, RiAttachment2 as Paperclip, RiToolsLine as Wrench } from "@remixicon/react";
 import { Dialog } from "@/components/ui/Dialog";
 import { DateRangePill } from "@/components/ui/DateRangePill";
@@ -241,7 +241,7 @@ export function VendorRecordsDialog({ open, vendor, onClose }: Props) {
                       {/* Only the repairs this vendor did in the record. */}
                       <td className="px-4 py-2.5 text-text-secondary"><PerRepair lines={mine(r)} render={(l) => l.repairType} /></td>
                       <td className="px-4 py-2.5 text-text-secondary"><PerRepair lines={mine(r)} render={(l) => l.invoiceNumber} /></td>
-                      <td className="px-4 py-2.5 tabular-nums text-text-secondary"><PerRepair lines={mine(r)} render={invoiceDateText} /></td>
+                      <td className="px-4 py-2.5 tabular-nums text-text-secondary"><PerRepair lines={mine(r)} render={invoiceDatesText} /></td>
                       <td className="px-4 py-2.5 text-text-secondary"><PerRepair lines={mine(r)} render={(l) => l.maintenanceLocation} /></td>
                       <td className="max-w-[220px] truncate px-4 py-2.5 text-text-secondary" title={r.description}>
                         {r.description || <span className="italic text-text-tertiary">—</span>}

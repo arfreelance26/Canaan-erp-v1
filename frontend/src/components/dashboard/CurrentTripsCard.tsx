@@ -13,6 +13,7 @@ import { ACTIVE_TRIP_STATUSES, getRouteStep, getStageLabel } from "@/lib/trip-st
 import { RouteLine } from "@/components/trips/RouteLine";
 
 import { EmptyState } from "@/components/ui/EmptyState";
+import { tripCustomerName } from "@/lib/trip-data";
 // Pipeline order, used both for the summary pills and to color each row's badge.
 const STAGE_ORDER = [
   "Assigned", "Started", "Loaded", "On-Transit", "Reached", "Unloaded",
@@ -219,7 +220,7 @@ export function CurrentTripsCard() {
       (t.driverName      ?? "").toLowerCase().includes(q) ||
       (t.origin          ?? "").toLowerCase().includes(q) ||
       (t.destination     ?? "").toLowerCase().includes(q) ||
-      (canSeeCustomer && (customerById.get(t.customerId)?.name ?? "").toLowerCase().includes(q))
+      (canSeeCustomer && tripCustomerName(t, customerById.get(t.customerId)).toLowerCase().includes(q))
     );
   }, [trips, tripSearch, stageFilter, customerById, canSeeCustomer]);
 
@@ -250,7 +251,7 @@ export function CurrentTripsCard() {
             const day = bookedOn(lastBooked)!;
             const ago = daysAgo(day);
             const stale = ago.days >= 3;   // no booking for 3+ days: bookings stopped, or aren't being entered
-            const who = canSeeCustomer ? customerById.get(lastBooked.customerId)?.name : undefined;
+            const who = canSeeCustomer ? tripCustomerName(lastBooked, customerById.get(lastBooked.customerId)) || undefined : undefined;
             return (
               <span
                 title={`${lastBooked.tripId}${who ? ` · ${who}` : ""}`}
@@ -383,8 +384,8 @@ export function CurrentTripsCard() {
 
                 {/* Customer Account */}
                 {canSeeCustomer && (
-                  <span className="truncate font-medium text-text-primary" title={customerById.get(trip.customerId)?.name ?? ""}>
-                    {customerById.get(trip.customerId)?.name ?? "—"}
+                  <span className="truncate font-medium text-text-primary" title={tripCustomerName(trip, customerById.get(trip.customerId))}>
+                    {tripCustomerName(trip, customerById.get(trip.customerId)) || "—"}
                   </span>
                 )}
 

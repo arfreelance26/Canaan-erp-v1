@@ -200,7 +200,8 @@ export default function DefaultBattaManagementPage() {
                     : "border border-separator-border bg-fill-1 text-text-secondary hover:border-gold-solid/60 hover:text-accent-text-strong "
                 }`}
               >
-                {t}
+                {/* Import and Export Trips (Outstation) both use this row (lib/trip-data battaTripType). */}
+                {t === "OUTSTATION" ? "OUTSTATION (IMPORT & EXPORT)" : t}
               </button>
             ))}
           </div>

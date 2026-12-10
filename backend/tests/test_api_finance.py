@@ -172,3 +172,11 @@ def test_salary_record_adds_up_every_part(api, api_as, world, db):
     api.get("/finance/compensation/salary-statement", params={"driver_id": "NO-SUCH"}, expect=404)
     api.get("/finance/compensation/salary-statement", params={**period, "from_date": "bad"}, expect=422)
     api_as("Maintenance").get("/finance/compensation/salary-statement", params=period, expect=403)
+
+
+def test_a_deleted_emi_entry_says_so_plainly(api):
+    """2026-12-08: the client saw "EMI record not found" - now it says what happened
+    (EMI Tracking reloads its list when it sees this)."""
+    for method in ("get", "put", "delete"):
+        res = getattr(api, method)("/finance/emi/999999999", **({"json": {}} if method == "put" else {}), expect=404)
+        assert "deleted by someone else" in res["detail"]

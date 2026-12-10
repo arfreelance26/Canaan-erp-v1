@@ -2,6 +2,7 @@
 
 import { CelebrationPreviewBar } from "./CelebrationPreviewBar";
 import { JoshinePet } from "@/components/joshine/JoshinePet";
+import { DocumentExpiryDialog } from "@/components/layout/DocumentExpiryDialog";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { TOUR_SIDEBAR_EVENT } from "@/lib/tours";
 import { usePathname, useRouter } from "next/navigation";
@@ -84,7 +85,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // "Set Marking Attendance as Mandatory" (SetWorkingHoursDialog) — while on
   // and today unmarked, every route but Mark Attendance and Chat bounces back
   // to it. Admin is exempt (see useAttendanceGate).
-  const { locked: attendanceLocked } = useAttendanceGate();
+  const { locked: attendanceLocked, settled: attendanceSettled } = useAttendanceGate();
   useEffect(() => {
     if (!attendanceLocked) return;
     // next.config's trailingSlash:true means usePathname() reports
@@ -181,6 +182,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
       {/* <ERPChatWidget /> */}{/* Next phase */}
+      {/* Daily Documents Expiring pop-up: on the Dashboard, once attendance is marked. */}
+      <DocumentExpiryDialog enabled={attendanceSettled && (pathname === "/" || pathname === "")} />
       <RoomSummonListener />
       <EventReminderListener />
       {/* D dark mode, T to-do, N notes (lib/shortcuts.ts). */}

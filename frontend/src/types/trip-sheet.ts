@@ -5,6 +5,8 @@ export type DieselEntry = {
   costPerLitre: string;
   totalCost: string;
   fuelStation: string;
+  /** Why a fill worse than the truck's normal was saved anyway (backend fuel_check.py). */
+  mileageReason?: string;
 };
 
 export function emptyDieselEntry(date = ""): DieselEntry {

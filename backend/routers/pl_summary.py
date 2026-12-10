@@ -374,6 +374,9 @@ def get_pl_summary(
                 # What the sheet ran beyond that is in empty_rows (pl_km.py).
                 "total_km":                 km_plan.trips.get(s.trip_id, {}).get("km", float(s.total_km or 0)),
                 "km_source":                km_plan.trips.get(s.trip_id, {}).get("source", "sheet"),
+                # Set when the sheet ran less than planned: the trip is charged the
+                # sheet's km, this is the Approx KM / route km it would have been.
+                "planned_km":               km_plan.trips.get(s.trip_id, {}).get("planned_km"),
                 # An Approx KM / route km not trusted (a typo: pl_km.distrust).
                 "km_ignored":               km_plan.ignored.get(s.trip_id),
                 "sheet_km":                 float(s.total_km or 0),
@@ -506,7 +509,7 @@ def get_trip_breakdown(trip_id: int, db: Session = Depends(get_db)):
         # the sheet's); sheet: what the sheet's odometer ran (pl_km.py).
         "km": {
             "start": float(s.start_km or 0), "end": float(s.end_km or 0),
-            "total": plk["km"], "source": plk["source"],
+            "total": plk["km"], "source": plk["source"], "planned": plk.get("planned_km"),
             "sheet": float(s.total_km or 0),
         },
         "flagged_for_recheck": bool(trip.flagged_for_recheck),
@@ -575,10 +578,10 @@ def get_journey_profitability(
     end_date: date_type = Query(...),
     mode: ExportMode = Query("Advanced"),
     search: str = Query("", max_length=100),
-    only_journeys: bool = Query(False, description="Only Outstation trips with Return Trips"),
+    only_journeys: bool = Query(False, description="Only Outstation trips with Return Loads"),
     db: Session = Depends(get_db),
 ):
-    """Journey Profitability: an Outstation trip and its Return Trips as one
+    """Journey Profitability: an Outstation trip and its Return Loads as one
     row, every other trip as a journey of one (journey_pl.py). Counted in the
     period the head trip was completed in; the same money as Profitability."""
     import journey_pl
@@ -587,7 +590,7 @@ def get_journey_profitability(
 
 @router.post("/journeys/{trip_id}/measure")
 def measure_journey_trip(trip_id: int, db: Session = Depends(get_db)):
-    """An Outstation trip with no Return Trip whose route km aren't known yet:
+    """An Outstation trip with no Return Load whose route km aren't known yet:
     measure the one-way km on the map (kept on the customer's route when sure)
     and split its sheet km into the trip + the empty run after it."""
     import journey_pl

@@ -12,7 +12,7 @@ import type { Branch } from "@/types/branch";
 import type { Customer } from "@/types/customer";
 import type { TripClosureData, BillTo } from "@/types/trip-closure";
 import { branchesApi, customersApi } from "@/lib/api";
-import { PAYMENT_TYPE_OPTIONS } from "@/lib/trip-data";
+import { approxKmText, PAYMENT_TYPE_OPTIONS } from "@/lib/trip-data";
 import { todayIst } from "@/lib/format-date";
 import { useFormDraft, clearFormDraft } from "@/hooks/useFormDraft";
 import { computeHaltPay, haltRatesFor } from "@/lib/halt-pay";
@@ -256,7 +256,7 @@ export function CloseTripDialog({ open, trip, driver, truck, onClose, onSubmit }
               <input
                 readOnly
                 disabled
-                value={trip.approxKm ? `${trip.approxKm} KM` : trip.approxTripDistance ? `${trip.approxTripDistance} KM` : "—"}
+                value={approxKmText(trip.approxKm, trip.approxTripDistance, trip.tripCategory)}
                 className={readonlyClass}
               />
             </Field>

@@ -2,7 +2,7 @@
 
 The rule (decided 2026-11-24): a trip is judged on its own loaded distance,
 not on its sheet's odometer km - else a journey's Outstation trip pays for the
-way back and its Return Trips look free (or the other way round).
+way back and its Return Loads look free (or the other way round).
 
   loaded km   the trip's Approx KM (typed / from the map on Assign Trip), else
               its customer route's Approx Distance, else - an old trip with
@@ -15,10 +15,17 @@ way back and its Return Trips look free (or the other way round).
               rates, and comes off the period's Final Profit.
 
 A sheet whose km are less than its trips' loaded km gets no empty running and
-is flagged ("short"): the Start / End KM or an Approx KM is wrong.
+is flagged ("short"): the Start / End KM or an Approx KM is wrong. Its trips
+are charged no more than the sheet ran (2026-12-09): the odometer is what the
+truck drove, so a wrong Approx KM / route km (e.g. a round trip typed, then
+doubled) can't make a trip look like a loss. Shared by planned share when a
+sheet covers several trips; "planned_km" keeps what was planned.
 
-When one trip of a journey has no loaded km at all, the journey's sheet km are
-split by planned share instead (journey.split), source "sheet".
+When a Return Load has no loaded km at all (an old one: no Approx KM, no route),
+it gets none, the Import trip its own, and the rest of the sheet is the empty
+running - inside the journey's row on Trip Profitability (pl_journeys.py). Only
+when the Import trip's own km aren't known either is the sheet split by planned
+share (journey.split), source "sheet".
 
 Safety rule (a typo, e.g. the hire typed into Approx KM): an Approx KM (or route
 km) over 3,000 km, or more than 2 x (and 50 km over) what its sheet ran - one
@@ -31,6 +38,7 @@ from sqlalchemy.orm import Session
 
 import journey
 import models
+from categories import legs, takes_return
 
 
 def _f(v) -> float:
@@ -65,22 +73,37 @@ def distrust(km: float, sheet_km: float) -> str | None:
     return None
 
 
+def _cap(km: float, loaded: float, sheet_km: float) -> float:
+    """A trip's km on a short sheet: its planned share of what the sheet ran."""
+    if sheet_km > 0 and loaded > sheet_km + 0.5:
+        return round(km * sheet_km / loaded, 1)
+    return km
+
+
+def _capped(entry: dict, planned: float) -> dict:
+    """Mark a trip's km entry as capped at its sheet (planned_km: what it was)."""
+    if entry["km"] < planned - 0.05:
+        entry["planned_km"] = planned
+    return entry
+
+
 def _loaded(t: models.Trip, routes: dict, sheet_km: float = 0.0, ignored: dict | None = None) -> tuple[float, str] | None:
     """The trip's loaded km and where from - an Approx KM / route km its sheet
     (sheet_km: the sheet that covers it) shows can't be right is skipped."""
+    n = legs(t.trip_category)        # an Export trip runs its (one-way) route there and back
     own = _f(t.approx_km) or _f(t.approx_trip_distance)
     if own > 0:
-        why = distrust(own, sheet_km)
+        why = distrust(own, sheet_km / n)
         if why is None:
-            return own, "approx"
+            return own * n, "approx"
         if ignored is not None:
             ignored[t.id] = {"trip_id": t.id, "trip_code": t.trip_id, "km": own, "what": "Approx KM",
                              "sheet_km": sheet_km, "why": why}
     r = _f(routes.get(t.customer_destination_id))
     if r > 0:
-        why = distrust(r, sheet_km)
+        why = distrust(r, sheet_km / n)
         if why is None:
-            return r, "route"
+            return r * n, "route"
         if ignored is not None and t.id not in ignored:
             ignored[t.id] = {"trip_id": t.id, "trip_code": t.trip_id, "km": r, "what": "route km",
                              "sheet_km": sheet_km, "why": why}
@@ -88,7 +111,7 @@ def _loaded(t: models.Trip, routes: dict, sheet_km: float = 0.0, ignored: dict |
 
 
 def _legs(trips: list[models.Trip], empty: float) -> list[dict]:
-    """Where a sheet's empty km were run: each Return Trip's "empty run before"
+    """Where a sheet's empty km were run: each Return Load's "empty run before"
     (Assign Trip: the previous drop to its pickup), then whatever is left - back
     to base, or not explained by any link (to: ""). [{from, to, km, before}]."""
     legs, prev = [], trips[0]
@@ -169,7 +192,7 @@ def build(db: Session, sheets: list, trips_meta: dict[int, models.Trip]) -> Plan
                 return None
             seen.add(prev.id)
             cur = prev
-        return cur if cur is not t and cur.trip_category == "OUTSTATION" else None
+        return cur if cur is not t and takes_return(cur.trip_category) else None
 
     by_trip = {s.trip_id: s for s in sheets}
 
@@ -193,7 +216,7 @@ def build(db: Session, sheets: list, trips_meta: dict[int, models.Trip]) -> Plan
         t = trips_meta.get(s.trip_id)
         if t is None:
             continue
-        if t.trip_category == "OUTSTATION":
+        if takes_return(t.trip_category):
             heads[t.id] = t
         elif t.trip_category == "RETURN TRIP" and _f(s.total_km) <= 0:
             h = head_of(t)
@@ -226,15 +249,41 @@ def build(db: Session, sheets: list, trips_meta: dict[int, models.Trip]) -> Plan
             if len(g) == 1:
                 out[h.id] = {"km": sk, "source": "sheet", "sheet_km": sk}
             else:
-                share = journey.split(db, h)
+                # A Return Load with no km of its own (an old one: no Approx KM,
+                # no route): the Import trip gets its own km, the Return Load none,
+                # and the rest of the sheet is its empty running - shown inside the
+                # journey's row on Trip Profitability (pl_journeys.py). Nothing is
+                # lost, and the Import trip isn't charged the whole journey.
+                share = journey.split(db, h) if loads[0] is None else {}
+                if not share and sk > 0:
+                    if loads[0] is None:     # no km known for the Import trip either: it takes the sheet
+                        for i, m in enumerate(g):
+                            out[m.id] = {"km": sk if i == 0 else 0.0, "source": "sheet", "sheet_km": sheet_km(m)}
+                        done[hid] = out
+                        return out
+                    known = [(m, x) for m, x in zip(g, loads)]
+                    loaded = sum(x[0] for _, x in known if x)
+                    for m, x in known:
+                        out[m.id] = _capped({"km": _cap(x[0], loaded, sk) if x else 0.0, "source": x[1] if x else "sheet",
+                                             "sheet_km": sheet_km(m)}, x[0] if x else 0.0)
+                    empty = sk - loaded
+                    plan.empties.append({
+                        "trip_id": h.id, "sheet_id": sheet_of(h).id if sheet_of(h) is not None else None,
+                        "trip_code": h.trip_id, "trips": [m.trip_id for m in g],
+                        "from": h.origin or "", "to": g[-1].destination or "",
+                        "sheet_km": sk, "loaded_km": loaded, "km": max(0.0, empty),
+                        "short": empty < -0.5, "kind": "sheet", "legs": _legs(g, max(0.0, empty)),
+                    })
+                    done[hid] = out
+                    return out
                 for m, x in zip(g, loads):
                     out[m.id] = {"km": share.get(m.id, x[0] if x else 0.0), "source": "sheet" if m.id in share or not x
                                  else x[1], "sheet_km": sheet_km(m)}
         else:
+            loaded = sum(km for km, _ in loads)
             for m, (km, src) in zip(g, loads):
-                out[m.id] = {"km": km, "source": src, "sheet_km": sheet_km(m)}
+                out[m.id] = _capped({"km": _cap(km, loaded, sk), "source": src, "sheet_km": sheet_km(m)}, km)
             if sk > 0:
-                loaded = sum(km for km, _ in loads)
                 empty = sk - loaded
                 plan.empties.append({
                     "trip_id": h.id, "sheet_id": sheet_of(h).id if sheet_of(h) is not None else None,
@@ -260,7 +309,7 @@ def build(db: Session, sheets: list, trips_meta: dict[int, models.Trip]) -> Plan
             if x is None:
                 plan.trips[t.id] = {"km": sk, "source": "sheet", "sheet_km": sk}
                 continue
-            plan.trips[t.id] = {"km": x[0], "source": x[1], "sheet_km": sk}
+            plan.trips[t.id] = _capped({"km": _cap(x[0], x[0], sk), "source": x[1], "sheet_km": sk}, x[0])
             if sk > 0:
                 empty = sk - x[0]
                 plan.empties.append({

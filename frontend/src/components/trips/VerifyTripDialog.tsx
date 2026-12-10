@@ -1,4 +1,5 @@
 "use client";
+import { approxKmText, cargoLabel } from "@/lib/trip-data";
 
 import { useState, useEffect } from "react";
 import { Dialog } from "@/components/ui/Dialog";
@@ -442,8 +443,8 @@ export function VerifyTripDialog({
           <Row label="Customer"               value={customer?.name ?? ""} />
           <Row label="Container Reference"    value={containerRef} />
           <Row label="Origin → Destination"   value={`${trip.origin} → ${trip.destination}`} />
-          <Row label="Approx Distance"        value={trip.approxKm ? `${trip.approxKm} KM` : trip.approxTripDistance ? `${trip.approxTripDistance} KM` : ""} />
-          <Row label="Cargo Classification"   value={trip.cargoClassification} />
+          <Row label="Approx Distance"        value={approxKmText(trip.approxKm, trip.approxTripDistance, trip.tripCategory) === "—" ? "" : approxKmText(trip.approxKm, trip.approxTripDistance, trip.tripCategory)} />
+          <Row label="Cargo Classification"   value={cargoLabel(trip.cargoClassification)} />
           <Row label="Container Specification" value={trip.containerSpecification} />
           <Row label="Driver Name"             value={trip.driverName ?? ""} />
           <Row label="Booking Date"            value={trip.bookingCreatedDate
@@ -607,7 +608,7 @@ export function VerifyTripDialog({
               unchecked: ["Not checked yet", "bg-warning-surface-strong text-warning-text"],
               none: ["No in-trip repair", "bg-fill-2 text-text-secondary"],
               repairs: ["Still being entered", "bg-warning-surface-strong text-warning-text"],
-              complete: [st?.resent ? "Sent again — ready to verify" : "Ready to verify", "bg-accent-surface-strong text-accent-text"],
+              complete: [st?.noExpenses ? "No expenses — ready to verify" : st?.resent ? "Sent again — ready to verify" : "Ready to verify", "bg-accent-surface-strong text-accent-text"],
               returned: ["Sent back", "bg-danger-surface-strong text-danger-text"],
               verified: ["Verified", "bg-success-surface-strong text-success-text"],
             };
@@ -668,7 +669,11 @@ export function VerifyTripDialog({
                 {/* The set's tick / cross (marked complete by Maintenance) */}
                 {state === "complete" && !readOnly && (
                   <div className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 ${inTripTicked ? "border-success-border bg-success-surface/60" : "border-separator-border bg-fill-1"}`}>
-                    <span className="text-sm text-text-secondary">Are these in-trip repairs correct?</span>
+                    <span className="text-sm text-text-secondary">
+                      {st?.noExpenses
+                        ? `No in-trip expenses were entered${st.completedBy ? ` (${st.completedBy})` : ""}. Is that right?`
+                        : "Are these in-trip repairs correct?"}
+                    </span>
                     <span className="flex items-center gap-1">
                       <button
                         type="button"

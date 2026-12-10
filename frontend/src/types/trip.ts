@@ -8,7 +8,8 @@ export type TripStatus =
   | "Completed"
   | "Cancelled";
 
-export type TripCategory = "LOCAL" | "LOCAL CFS" | "OUTSTATION" | "SHIFTING" | "RETURN TRIP";
+/** OUTSTATION was split into IMPORT / EXPORT TRIP (OUTSTATION) on 2026-12-07; old trips keep "OUTSTATION". */
+export type TripCategory = "LOCAL" | "LOCAL CFS" | "OUTSTATION" | "IMPORT TRIP (OUTSTATION)" | "EXPORT TRIP (OUTSTATION)" | "SHIFTING" | "RETURN TRIP";
 
 export type MovementCategory = "Own Fleet" | "Third-Party Transporter";
 
@@ -124,6 +125,10 @@ export type Trip = {
   returnOfTripCode?: string;
   returnOfDestination?: string;
   returnOfOrigin?: string;
+  /** In-trip repairs: null (open), "complete" (sent for verification), "verified" or "returned" (sent back). */
+  inTripState?: string | null;
+  /** Answered "no in-trip expenses" (by Maintenance, or automatically at Sheet Received). */
+  noInTripRepair?: boolean;
   returnOfCategory?: string;
   /** OUTSTATION: confirmed as having no Return Trip (the truck came back empty) —
    * when the truck's next Outstation trip was booked. */

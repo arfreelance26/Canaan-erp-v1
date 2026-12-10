@@ -36,10 +36,11 @@ import models
 from maintenance_report import TOTAL_FILL, WARN, _band, _d, _iso, _link, _sheet_names, _title
 from audit_report import _inr
 from pl_export import DATE, IST, KM, MONEY, Sheet, _fill
+from categories import LABELS as CATEGORY_LABELS
 
 TONE_FONT = {"bad": "C00000", "warn": "C55A11", "good": "00783C"}
 TONE_FILL = {"bad": "FFC7CE", "warn": WARN, "good": "C6EFCE"}
-CAT = {"OUTSTATION": "Outstation", "LOCAL": "Local", "SHIFTING": "Shifting", "LOCAL CFS": "Local CFS", "RETURN TRIP": "Return Trip"}
+CAT = dict(CATEGORY_LABELS)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -1132,3 +1133,5 @@ import trip_pages_report  # noqa: E402,F401  (the Trip and Driver Management pag
 import profit_reports  # noqa: E402,F401  (Trip Summary, Customer Profitability, Running Cost)
 import tyre_reports  # noqa: E402,F401  (the five Tyre Records pages)
 import record_reports  # noqa: E402,F401  (Auditor Pages, AdBlue History)
+import document_movement_report  # noqa: E402,F401  (Connect → Document Movement)
+import more_reports  # noqa: E402,F401  (Maintenance Hub, Leave Requests, Documents, Security, Usage, Facilities)

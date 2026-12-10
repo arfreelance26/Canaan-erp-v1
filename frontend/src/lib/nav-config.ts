@@ -1,4 +1,4 @@
-import { RiTimerLine as Timer, RiFolderOpenLine as FolderOpen, RiCake3Line as PartyPopper, RiDashboardLine as LayoutDashboard, RiClipboardLine as ClipboardCheck, RiFileList3Line as ClipboardList, RiCalendarCheckLine as CalendarCheck, RiRouteLine as Route, RiSendPlaneLine as Send, RiGroupLine as Users, RiProfileLine as IdCard, RiToolsLine as Wrench, RiTruckLine as Truck, RiBuilding2Line as Building2, RiBuilding4Line as Facility, RiShakeHandsLine as Handshake, RiRecordCircleLine as CircleDot, RiStackLine as Boxes, RiShieldCheckLine as ShieldCheck, RiBankLine as Landmark, RiWallet3Line as Wallet, RiMoneyRupeeCircleLine as Banknote, RiGasStationLine as Fuel, RiGitBranchLine as GitBranch, RiArrowRightUpLine as TrendingUp, RiPriceTag3Line as Tag, RiHistoryLine as History, RiBarChartBoxLine as BarChart3, RiFileShieldLine as FileCheck, RiShieldFlashLine as ShieldAlert, RiShieldCrossLine as ShieldX, RiBarChart2Line as BarChart2, RiReceiptLine as Receipt, RiUserFollowLine as UserCheck, RiCalendarCloseLine as CalendarOff, RiCalculatorLine as Calculator, RiDropLine as Droplets, RiLockLine as Lock, RiCoinsLine as Coins, RiDashboard3Line as Gauge, RiPieChartLine as PieChart, RiMap2Line as Map, RiNavigationLine as Navigation, RiMoneyDollarCircleLine as DollarSign, RiLineChartLine as LineChart, RiMessage3Line as MessageSquare, RiMoneyRupeeCircleLine as IndianRupee, RiDeleteBinLine as Trash2, RiRefreshLine as RefreshCw, RiArchiveLine as Archive, RiPulseLine as Activity, RiFlagLine as Flag, RiVerifiedBadgeLine as BadgeCheck, RiHourglassLine as Hourglass, RiComputerLine as Monitor, RiNotification3Line as Bell, RiFileChart2Line as FileChart, RiFolderChartLine as FolderChart, type RemixiconComponentType as LucideIcon } from "@remixicon/react";
+import { RiTimerLine as Timer, RiFolderOpenLine as FolderOpen, RiCake3Line as PartyPopper, RiDashboardLine as LayoutDashboard, RiClipboardLine as ClipboardCheck, RiFileList3Line as ClipboardList, RiCalendarCheckLine as CalendarCheck, RiRouteLine as Route, RiSendPlaneLine as Send, RiGroupLine as Users, RiProfileLine as IdCard, RiToolsLine as Wrench, RiTruckLine as Truck, RiBuilding2Line as Building2, RiBuilding4Line as Facility, RiShakeHandsLine as Handshake, RiRecordCircleLine as CircleDot, RiStackLine as Boxes, RiShieldCheckLine as ShieldCheck, RiBankLine as Landmark, RiWallet3Line as Wallet, RiMoneyRupeeCircleLine as Banknote, RiGasStationLine as Fuel, RiGitBranchLine as GitBranch, RiArrowRightUpLine as TrendingUp, RiPriceTag3Line as Tag, RiHistoryLine as History, RiBarChartBoxLine as BarChart3, RiFileShieldLine as FileCheck, RiShieldFlashLine as ShieldAlert, RiShieldCrossLine as ShieldX, RiBarChart2Line as BarChart2, RiReceiptLine as Receipt, RiUserFollowLine as UserCheck, RiCalendarCloseLine as CalendarOff, RiCalculatorLine as Calculator, RiDropLine as Droplets, RiLockLine as Lock, RiCoinsLine as Coins, RiDashboard3Line as Gauge, RiPieChartLine as PieChart, RiMap2Line as Map, RiNavigationLine as Navigation, RiMoneyDollarCircleLine as DollarSign, RiLineChartLine as LineChart, RiMessage3Line as MessageSquare, RiMoneyRupeeCircleLine as IndianRupee, RiDeleteBinLine as Trash2, RiRefreshLine as RefreshCw, RiArchiveLine as Archive, RiPulseLine as Activity, RiFlagLine as Flag, RiVerifiedBadgeLine as BadgeCheck, RiHourglassLine as Hourglass, RiComputerLine as Monitor, RiNotification3Line as Bell, RiFileChart2Line as FileChart, RiFolderChartLine as FolderChart, RiCalendarScheduleLine as CalendarSchedule, RiHammerLine as Hammer, RiCheckboxCircleLine as CheckboxCircle, RiSteering2Line as Steering, RiFileTransferLine as FileTransfer, type RemixiconComponentType as LucideIcon } from "@remixicon/react";
 import { ROLE_INCLUDES } from "@/lib/roles";
 
 export type NavItem = {
@@ -32,13 +32,15 @@ export const sidebarSections: NavSection[] = [
   },
   {
     title: "Connect",
-    items: [{ label: "Canaan Chat", href: "/connect/chat", icon: MessageSquare }],
+    items: [
+      { label: "Canaan Chat", href: "/connect/chat", icon: MessageSquare },
+      { label: "Document Movement", href: "/connect/document-movement", icon: FileTransfer },
+    ],
   },
   {
     title: "Insights",
     items: [
       { label: "Profitability", href: "/insights/pl-summary", icon: TrendingUp },
-      { label: "Journey Profitability", href: "/insights/journey-profitability", icon: GitBranch },
       { label: "Running Cost Calculator", href: "/insights/running-cost-calculator", icon: Calculator },
       { label: "Trip Profitability Calculator", href: "/insights/trip-profitability-calculator", icon: PieChart },
       { label: "Trip Planner", href: "/insights/trip-planner", icon: Route },
@@ -129,9 +131,18 @@ export const sidebarSections: NavSection[] = [
     ],
   },
   {
+    title: "Maintenance Hub",
+    items: [
+      { label: "Assign Maintenance", href: "/maintenance/assign", icon: CalendarSchedule },
+      { label: "Active Maintenance", href: "/maintenance/active", icon: Hammer },
+      { label: "Resolved Maintenance", href: "/maintenance/resolved", icon: CheckboxCircle },
+      { label: "In Trip Maintenance", href: "/maintenance/in-trip", icon: Steering },
+      { label: "Maintenance History", href: "/maintenance/history", icon: History },
+    ],
+  },
+  {
     title: "Maintenance and Care",
     items: [
-      { label: "Truck Maintenance", href: "/maintenance/trucks", icon: Wrench },
       { label: "Truck's Fuel History", href: "/maintenance/fuel-history", icon: Fuel },
       { label: "Truck's Adblue History", href: "/admin/adblue", icon: Droplets },
       { label: "Tyre Archive", href: "/maintenance/tyre-archive", icon: Archive },
@@ -188,7 +199,7 @@ export const topNavItems: TopNavItem[] = [
   { label: "Overview", href: "/", hasDropdown: false },
   { label: "Current Trips", href: "/trips/current", hasDropdown: false },
   { label: "Assign Trip", href: "/trips/assign", hasDropdown: false },
-  { label: "Truck Maintenance", href: "/maintenance/trucks", hasDropdown: false },
+  { label: "Maintenance History", href: "/maintenance/history", hasDropdown: false },
   { label: "Tyre Management", href: "/maintenance/tyre-management", hasDropdown: false },
   { label: "Driver Attendance", href: "/attendance/drivers", hasDropdown: false },
 ];
@@ -201,6 +212,7 @@ export const ROLE_HREFS: Record<string, string[] | "all"> = {
   "Commercial Manager": [
     "/",
     "/connect/chat",
+    "/connect/document-movement",
     "/trips/assign-drivers",
     "/trips/assign",
     "/trips/current",
@@ -224,6 +236,7 @@ export const ROLE_HREFS: Record<string, string[] | "all"> = {
   "Assistant Commercial Manager": [
     "/",
     "/connect/chat",
+    "/connect/document-movement",
     "/trips/assign-drivers",
     "/trips/assign",
     "/trips/current",
@@ -248,6 +261,7 @@ export const ROLE_HREFS: Record<string, string[] | "all"> = {
     "/finance/documents",
     "/finance/customer-detention",
     "/connect/chat",
+    "/connect/document-movement",
     "/trips/verification",
     "/trips/history",
     "/trips/flagged",
@@ -260,6 +274,8 @@ export const ROLE_HREFS: Record<string, string[] | "all"> = {
     "/attendance/leave-requests",
     "/attendance/payment-requests",
     "/attendance/maintenance-approvals",
+    // In-trip repairs moved here from Maintenance Approvals (2026-12-09).
+    "/maintenance/in-trip",
     "/admin/sac-codes",
     "/trips/pending-audit",
     "/personal/edit-delete-requests",
@@ -268,12 +284,18 @@ export const ROLE_HREFS: Record<string, string[] | "all"> = {
   Maintenance: [
     "/",
     "/connect/chat",
+    "/connect/document-movement",
     "/maintenance/tyre-management",
     "/maintenance/tyre-inventory",
     "/maintenance/tyre-archive",
     "/maintenance/retread-queue",
     "/maintenance/discarded-tyres",
-    "/maintenance/trucks",
+    "/maintenance/trucks",            // old address: redirects to /maintenance/history
+    "/maintenance/assign",
+    "/maintenance/active",
+    "/maintenance/resolved",
+    "/maintenance/in-trip",
+    "/maintenance/history",
     "/maintenance/requests",
     "/maintenance/fuel-history",
     "/admin/adblue",
@@ -287,6 +309,7 @@ export const ROLE_HREFS: Record<string, string[] | "all"> = {
   "Yard Supervisor": [
     "/",
     "/connect/chat",
+    "/connect/document-movement",
     "/trips/sheet-collection",
     "/attendance/mark",
     "/attendance/leave-requests",
@@ -297,6 +320,7 @@ export const ROLE_HREFS: Record<string, string[] | "all"> = {
   "Trip Sheet Register": [
     "/",
     "/connect/chat",
+    "/connect/document-movement",
     "/trips/reconciliation",
     "/trips/flagged",
     "/trips/audit-verified",

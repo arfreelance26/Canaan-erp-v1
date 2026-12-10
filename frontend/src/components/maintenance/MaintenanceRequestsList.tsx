@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { RiEditLine as Pencil } from "@remixicon/react";
+import Link from "next/link";
 import { MaintenanceRequestCard } from "@/components/maintenance/MaintenanceRequestCard";
 import { maintenanceRequestsApi, trucksApi } from "@/lib/api";
 import type { MaintenanceRequest } from "@/types/maintenance-request";
@@ -116,7 +117,17 @@ export function MaintenanceRequestsList({ requests, canFix, focusId, onChanged, 
               highlight={r.id === focusId}
               onProofs={setProofsFor}
               footer={r.status === "Rejected" ? (
-                canFix(r) ? (
+                // Hub records and in-trip expenses are fixed on their own pages (2026-12-09):
+                // resending them here would bypass the record and could count a cost twice.
+                r.source === "Maintenance Hub" ? (
+                  <p className="text-xs text-text-secondary">
+                    Fix it on <Link href="/maintenance/resolved" className="font-semibold text-accent-text underline underline-offset-2">Resolved Maintenance</Link> → Rejected (Edit Bill or Reopen), then send it again from there.
+                  </p>
+                ) : r.kind === "IN-TRIP REPAIR" ? (
+                  <p className="text-xs text-text-secondary">
+                    In-trip expenses are fixed on <Link href={`/maintenance/in-trip?tab=rejected${r.tripIdStr ? `&search=${encodeURIComponent(r.tripIdStr)}` : ""}`} className="font-semibold text-accent-text underline underline-offset-2">In Trip Maintenance</Link> → Rejected (Fix In-Trip Expenses).
+                  </p>
+                ) : canFix(r) ? (
                   <button
                     type="button"
                     onClick={() => openFix(r)}

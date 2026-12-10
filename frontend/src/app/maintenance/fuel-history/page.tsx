@@ -48,6 +48,11 @@ export default function FuelHistoryPage() {
   const [trucks, setTrucks] = useState<Truck[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  // A diesel alert links here searched to its truck (?search=).
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get("search");
+    if (q) setSearchQuery(q);
+  }, []);
   const [view, setView] = useTruckView("fuel-history");
   // Read-only here — the base litre cost is only editable from the Dashboard.
   const [baseCostPerLitre, setBaseCostPerLitre] = useState<number | null>(null);

@@ -108,3 +108,25 @@ def test_auto_calculate_on_a_second_trip_the_same_day(api, world):
     check = api.post(f"/trips/{b['id']}/sheet/km-check",
                      json={"vehicle_id": b["vehicle_id"], "start_km": 70060, "end_km": 70090})
     assert any(w["field"] == "start" and a["trip_id"] in w["message"] for w in check["warnings"])
+
+
+def test_completed_or_linked_trip_without_sheet_counts(api, world, db):
+    """2026-12-07: a trip marked Completed before its Close Trip, and the trip
+    this one is linked after, count as missing sheets too - else Auto Calculate
+    took Start KM from the trip before them (an Export after an unclosed Import
+    swallowed the Import's whole run)."""
+    from datetime import date, timedelta
+    import models
+    import trip_km
+    from world import create_trip, fresh_trip
+    day = date.today() - timedelta(days=10)
+    imp = fresh_trip(api, world, trip_category="IMPORT TRIP (OUTSTATION)", origin="TUTICORIN", destination="SALEM",
+                     approx_km=367, scheduled_date=day.isoformat())
+    api.patch(f"/trips/{imp['id']}/status", json={"status": "Completed"})      # no Close Trip
+    exp = create_trip(api, world, trip_category="EXPORT TRIP (OUTSTATION)", driver_id=imp["driver_id"],
+                      vehicle_id=imp["vehicle_id"], origin="TUTICORIN", destination="COIMBATORE",
+                      scheduled_date=(day + timedelta(days=2)).isoformat(), return_of_trip_id=imp["id"])
+    db.expire_all()
+    t = db.get(models.Trip, exp["id"])
+    assert [m["trip_code"] for m in trip_km.missing_sheets(db, t, t.vehicle_id)] == [imp["trip_id"]]
+    assert "earlier trip with no trip sheet" in trip_km.missing_message(trip_km.missing_sheets(db, t, t.vehicle_id))

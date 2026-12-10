@@ -160,13 +160,13 @@ TRIP_PARTS = ((12, "adblue", "AdBlue"), (13, "emi", "EMI"), (14, "tyre", "Tyres"
               (15, "maintenance", "Maintenance"), (16, "compliance", "Documents"))
 
 
-# Why part of a loan's EMI isn't counted (emi_alloc.emi_gaps reasons) — as on the page.
+# Why part of a loan's EMI isn't charged in this report (emi_alloc.emi_gaps reasons) — as on the page and the PDF.
 GAP_WHY = {
-    "future": "not over yet — it counts as those days pass",
-    "outside": "outside the dates picked",
-    "loan_start": "before the loan started",
-    "loan_end": "after the loan ended",
-    "sold": "after the truck left the fleet",
+    "future": "those days haven't come yet; it's charged as they pass",
+    "outside": "those days are outside the dates picked",
+    "loan_start": "the loan hadn't started yet",
+    "loan_end": "the loan had already ended",
+    "sold": "the truck had left the fleet",
 }
 
 
@@ -253,12 +253,19 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         kept = {e["truck_id"] for e in trucks}
         part_of_truck = any(t["truck_id"] in kept and t not in trips for t in all_trips)
 
+    # Journeys (pl_journeys.py): an Import trip, its Return Loads and its
+    # sheets' empty km as one line - those with a listed trip.
+    shown_ids = {t["trip_id"] for t in trips}
+    journeys = [j for j in res.get("journeys") or [] if any(i in shown_ids for i in j["trip_ids"])]
+    journey_code = {j["trip_id"]: j["trip_code"] for j in res.get("journeys") or []}
+
     wb = Workbook()
     wb.remove(wb.active)
     summary = Sheet(wb, "Summary")
     trip_s = Sheet(wb, "Trips")
     exp_s = Sheet(wb, "Trip Expenses")
     empty_s = Sheet(wb, "Empty Running")
+    journey_s = Sheet(wb, "Journeys")
     truck_s = Sheet(wb, "Trucks")
     rate_s = Sheet(wb, "Rates")
 
@@ -326,10 +333,11 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
 
     # ── Trips ────────────────────────────────────────────────────────────────
     trip_s.groups(1, [(1, 8, "TRIP", "trip"), (9, 9, "MONEY IN", "in"), (10, 16, "MONEY OUT", "out"),
-                      (17, 17, "RESULT", "result"), (18, 20, "INFO", "info")])
+                      (17, 17, "RESULT", "result"), (18, 21, "INFO", "info")])
     trip_s.header(2, ["Trip ID", "Completed Date", "Truck ID", "Registration", "Customer", "Route", "Container No", "KM",
                       "Hire (₹)", "Trip Expenses (₹)", "Diesel (₹)", "AdBlue (₹)", "EMI (₹)", "Tyres (₹)",
-                      "Maintenance (₹)", "Documents (₹)", "Profit after all costs (₹)", "Status", "Notes", "KM from"])
+                      "Maintenance (₹)", "Documents (₹)", "Profit after all costs (₹)", "Status", "Notes", "KM from",
+                      "Journey"])
     # The list starts right under the headings; TOTAL sits below it after a
     # blank row, so sorting / filtering the list never moves the totals.
     first, last = 3, 2 + len(trips)
@@ -419,8 +427,10 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         trip_s.put(r, 20, ("Route (Approx KM ignored)" if t.get("km_source") == "route" else "Trip sheet (Approx KM ignored)") if ign
                    else {"approx": "Approx KM", "route": "Route"}.get(t.get("km_source"), "Trip sheet"),
                    color="C00000" if ign else grey)
+        if t.get("journey_id") is not None:
+            trip_s.put(r, 21, journey_code.get(t["journey_id"], ""), color=grey)
         if not counted:
-            for col in range(1, 21):
+            for col in range(1, 22):
                 trip_s.ws.cell(row=r, column=col).fill = _fill(FILL["review"])
         # The worked example: a counted trip with the most rates set (then the
         # most profitable) — a rate that isn't set shows as "counted as 0".
@@ -431,7 +441,7 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
 
     # Totals (below the list) — counted trips only, as on the page.
     trip_s.put(tr_total, 1, "TOTAL (counted trips)", bold=True, fill=FILL["total"])
-    for col in range(2, 21):
+    for col in range(2, 22):
         trip_s.ws.cell(row=tr_total, column=col).fill = _fill(FILL["total"])
     counted_rows = [first + i for i, t in enumerate(trips) if not t.get("excluded_from_totals")]
     for col, fmt in ((8, KM), *((c, MONEY) for c in range(9, 18))):
@@ -439,10 +449,10 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         total = sum(trip_s.value(rr, col) for rr in counted_rows)
         trip_s.put(tr_total, col, total, formula=f'=SUMIF($R${first}:$R${last},"Counted",{L}{first}:{L}{last})' if trips else None,
                    fmt=fmt, bold=True, fill=FILL["total"])
-    trip_s.widths([11, 11, 11, 14, 24, 32, 26, 8, 13, 13, 12, 12, 12, 12, 13, 12, 17, 13, 55, 16])
+    trip_s.widths([11, 11, 11, 14, 24, 32, 26, 8, 13, 13, 12, 12, 12, 12, 13, 12, 17, 13, 55, 16, 11])
     trip_s.ws.freeze_panes = "B3"
     if trips:
-        trip_s.ws.auto_filter.ref = f"A2:T{last}"
+        trip_s.ws.auto_filter.ref = f"A2:U{last}"
         rng = f"Q{first}:Q{last}"
         trip_s.ws.conditional_formatting.add(rng, FormulaRule(formula=[f'AND(ISNUMBER(Q{first}),Q{first}>=0)'], fill=_fill("E2EFDA"), font=Font(color="00612E", bold=True)))
         trip_s.ws.conditional_formatting.add(rng, CellIsRule(operator="lessThan", formula=["0"], fill=_fill("FDE2E1"), font=Font(color="C00000", bold=True)))
@@ -497,7 +507,7 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
                                                              x["registration_number"], x["from"], x["to"])]
     empty_s.header(1, ["Sheet of", "Completed Date", "Truck ID", "Registration", "Trips on the sheet", "Route",
                        "Sheet KM", "Trips' KM (Approx KM)", "Empty KM", "Diesel (₹)", "Other running costs (₹)",
-                       "Empty running cost (₹)", "Status"])
+                       "Empty running cost (₹)", "Status", "Journey"])
     # One line per leg, as the page shows it: a sheet's empty run split by where
     # it was run (pl_km.split_legs). Sheet KM / Trips' KM sit on its first line only.
     x_first = 2
@@ -525,10 +535,12 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         cost = -p["final_profit"] if p["final_profit"] is not None else None
         empty_s.put(r, 12, cost, formula=f"=J{r}+K{r}" if cost is not None else None, fmt=MONEY, bold=True, color=grey)
         empty_s.put(r, 13, ("Counted" if cost is not None else "No rates") if ok else "Under review", color=grey)
+        if x.get("journey_id") is not None:
+            empty_s.put(r, 14, journey_code.get(x["journey_id"], ""), color=grey)
     x_last = x_first + len(lines) - 1
     x_total = max(x_last, x_first - 1) + 2
     empty_s.put(x_total, 1, "TOTAL (counted)", bold=True, fill=FILL["total"])
-    for col in range(2, 14):
+    for col in range(2, 15):
         empty_s.ws.cell(row=x_total, column=col).fill = _fill(FILL["total"])
     for col, fmt in ((9, KM), (10, MONEY), (11, MONEY), (12, MONEY)):
         L = get_column_letter(col)
@@ -537,10 +549,89 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         empty_s.put(x_total, col, sum(empty_s.value(rr, col) for rr in rows_ok),
                     formula=f'=SUMIF($M${x_first}:$M${x_last},"Counted",{L}{x_first}:{L}{x_last})' if lines else None,
                     fmt=fmt, bold=True, fill=FILL["total"])
-    empty_s.widths([14, 11, 11, 14, 30, 40, 10, 12, 10, 12, 14, 15, 12])
+    empty_s.widths([14, 11, 11, 14, 30, 40, 10, 12, 10, 12, 14, 15, 12, 11])
     empty_s.ws.freeze_panes = "B2"
     if lines:
-        empty_s.ws.auto_filter.ref = f"A1:M{x_last}"
+        empty_s.ws.auto_filter.ref = f"A1:N{x_last}"
+
+    # ── Journeys ─────────────────────────────────────────────────────────────
+    # Each Import trip with its Return Loads and its own sheets' empty km
+    # (pl_journeys.py): the Trips sheet's lines with this Journey, plus the
+    # Empty Running lines with it. Same money, one line per journey.
+    journey_s.header(1, ["Journey", "Completed Date", "Truck ID", "Registration", "Trips", "Route", "Loaded KM",
+                         "Empty KM", "Total KM", "Hire (₹)", "Trip Expenses (₹)", "Trips' running costs (₹)",
+                         "Empty running cost (₹)", "Profit after all costs (₹)", "Status", "Notes"])
+    j_first = 2
+    trip_row = {t["trip_id"]: first + i for i, t in enumerate(trips)}
+    by_id = {t["trip_id"]: t for t in trips}
+    for i, j in enumerate(journeys):
+        r = j_first + i
+        code = j["trip_code"]
+        ok = not j.get("excluded_from_totals")
+        grey = None if ok else "808080"
+        mine = [by_id[x] for x in j["trip_ids"] if x in by_id]
+        route = "; ".join(f"{t.get('from_location') or '?'} → {t.get('to_location') or '?'}" for t in mine)
+        journey_s.put(r, 1, code, bold=True, color=grey)
+        journey_s.put(r, 2, _date(j.get("trip_date")), fmt=DATE, color=grey)
+        journey_s.put(r, 3, j["truck_id"], color=grey)
+        journey_s.put(r, 4, _reg(j.get("registration_number")), color=grey)
+        journey_s.put(r, 5, ", ".join(j["trip_codes"]), color=grey)
+        journey_s.put(r, 6, route or "—", color=grey)
+        journey_s.put(r, 7, float(j["loaded_km"]), fmt=KM, color=grey)
+        journey_s.put(r, 8, float(j["empty_km"]), formula=f"=I{r}-G{r}", fmt=KM, color=grey)
+        journey_s.put(r, 9, float(j["km"]), fmt=KM, color=grey)
+        jm = j["money"]
+        sumif = lambda sheet, col, last_row, start=first: (f"SUMIF({sheet}!$U${start}:$U${last_row},$A{r},{sheet}!{col}${start}:{col}${last_row})"
+                                                          if sheet == "Trips" else
+                                                          f"SUMIF('Empty Running'!$N${x_first}:$N${x_last},$A{r},'Empty Running'!{col}${x_first}:{col}${x_last})")
+        journey_s.put(r, 10, float(j["hire"]), formula=f"={sumif('Trips', 'I', last)}" if trips else None, fmt=MONEY, color=grey)
+        journey_s.put(r, 11, float(j["trip_expenses"]), formula=f"={sumif('Trips', 'J', last)}" if trips else None, fmt=MONEY, color=grey)
+        notes = []
+        if jm["final_profit"] is None:
+            journey_s.put(r, 15, "Can't be judged" if ok else "Under review", color=grey)
+            notes.append("A trip in it can't be judged (no km on its sheet, or no rates) - see the Trips sheet")
+        else:
+            run_cost = sum(-float(x["money"]["final_profit"] or 0) for x in res["empties"] if x.get("journey_id") == j["trip_id"])
+            trips_cost = float(jm["trip_profit"]) - float(jm["final_profit"]) - run_cost
+            # The trips' running costs are the Trips sheet's Diesel … Documents on its lines
+            # (a Return Load with no km of its own has none: its run is in the empty km).
+            sheet_cost = sum(trip_s.value(trip_row[x], c) for x in j["trip_ids"] if x in trip_row for c in range(11, 17))
+            exact = abs(sheet_cost - trips_cost) < 0.01
+            journey_s.put(r, 12, trips_cost, formula=("=" + "+".join(sumif("Trips", get_column_letter(c), last) for c in range(11, 17)))
+                          if exact and trips else None, fmt=MONEY, color=grey)
+            journey_s.put(r, 13, run_cost, formula=f"={sumif('Empty', 'L', x_last)}" if lines else None, fmt=MONEY, color=grey)
+            journey_s.put(r, 14, float(jm["final_profit"]), formula=f"=J{r}-K{r}-L{r}-M{r}", fmt=MONEY, bold=True, color=grey)
+            journey_s.put(r, 15, "Counted" if ok else "Under review", color=grey)
+        if j.get("zero_km"):
+            notes.append(f"{', '.join(j['zero_km'])}: no km of its own - its run is on {code}'s trip sheet (in the Empty KM)")
+        if j.get("outside"):
+            notes.append(f"{', '.join(j['outside'])} completed in another period - counted there")
+        if not j["return_loads"]:
+            notes.append("No Return Load: the Empty KM are the way back")
+        journey_s.put(r, 16, "; ".join(notes), color=grey)
+        if not ok:
+            for col in range(1, 17):
+                journey_s.ws.cell(row=r, column=col).fill = _fill(FILL["review"])
+    j_last = j_first + len(journeys) - 1
+    j_total = max(j_last, j_first - 1) + 2
+    journey_s.put(j_total, 1, "TOTAL (counted journeys)", bold=True, fill=FILL["total"])
+    for col in range(2, 17):
+        journey_s.ws.cell(row=j_total, column=col).fill = _fill(FILL["total"])
+    j_ok = [j_first + i for i, j in enumerate(journeys) if not j.get("excluded_from_totals") and j["money"]["final_profit"] is not None]
+    for col, fmt in ((7, KM), (8, KM), (9, KM), (10, MONEY), (11, MONEY), (12, MONEY), (13, MONEY), (14, MONEY)):
+        L = get_column_letter(col)
+        journey_s.put(j_total, col, sum(journey_s.value(rr, col) for rr in j_ok),
+                      formula=f'=SUMIF($O${j_first}:$O${j_last},"Counted",{L}{j_first}:{L}{j_last})' if journeys else None,
+                      fmt=fmt, bold=True, fill=FILL["total"])
+    if not journeys:
+        journey_s.put(j_first, 1, "No Import trips in this report.", color="808080")
+    journey_s.widths([11, 11, 11, 14, 24, 48, 10, 10, 10, 13, 13, 14, 14, 17, 13, 60])
+    journey_s.ws.freeze_panes = "B2"
+    if journeys:
+        journey_s.ws.auto_filter.ref = f"A1:P{j_last}"
+        rng = f"N{j_first}:N{j_last}"
+        journey_s.ws.conditional_formatting.add(rng, FormulaRule(formula=[f'AND(ISNUMBER(N{j_first}),N{j_first}>=0)'], fill=_fill("E2EFDA"), font=Font(color="00612E", bold=True)))
+        journey_s.ws.conditional_formatting.add(rng, CellIsRule(operator="lessThan", formula=["0"], fill=_fill("FDE2E1"), font=Font(color="C00000", bold=True)))
 
     # ── Trucks ───────────────────────────────────────────────────────────────
     n_docs = len(DOCS)
@@ -585,7 +676,7 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         emi_full = sum(float(d.get("full_for_period") or 0) for d in e.get("emi_details") or [])
         for d in e.get("emi_details") or []:
             for g in d.get("uncounted") or []:
-                notes.append(f"EMI ₹{g['amount']:,.2f} for {_span(g['from'], g['to'])} not counted — {GAP_WHY[g['reason']]}")
+                notes.append(f"EMI ₹{g['amount']:,.2f} for {_span(g['from'], g['to'])} not charged here (nothing missing) — {GAP_WHY[g['reason']]}")
         truck_s.put(r, 1, tid, bold=True)
         truck_s.put(r, 2, _reg(e.get("registration_number")))
         truck_s.put(r, 3, e.get("disposal") or "Active")
@@ -672,6 +763,10 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
         ("Final profit after empty running (₹)", tot(17) - empty_s.value(x_total, 12),
          f"=Trips!Q{tr_total}-'Empty Running'!L{x_total}", MONEY),
         ("Trips that made a loss", losses, f'=COUNTIFS(Trips!$Q${first}:$Q${last},"<0",Trips!$R${first}:$R${last},"Counted")', None),
+        ("Journeys: Import trips with their Return Loads and way home (Journeys sheet)", len(j_ok),
+         f'=COUNTIFS(Journeys!$O${j_first}:$O${j_last},"Counted",Journeys!$N${j_first}:$N${j_last},"<>")' if journeys else None, None),
+        ("Journeys that made a loss", sum(1 for rr in j_ok if journey_s.value(rr, 14) < 0),
+         f'=COUNTIFS(Journeys!$N${j_first}:$N${j_last},"<0",Journeys!$O${j_first}:$O${j_last},"Counted")' if journeys else None, None),
     ]
     if show_trips:
         s.put(r, 1, "TRIP PROFITABILITY — was each trip a good deal? (counted trips, steady costs per km)", bold=True, color="FFFFFF", fill=NAVY)
@@ -680,7 +775,7 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
             rr = r + 1 + j
             is_profit = label.startswith("Profit") or label.startswith("Final profit")
             s.put(rr, 1, label, bold=is_profit)
-            s.put(rr, 2, v, formula=f if trips else None, fmt=fmt, bold=True,
+            s.put(rr, 2, v, formula=f if trips and f else None, fmt=fmt, bold=True,
                   color=("00612E" if (v or 0) >= 0 else "C00000") if is_profit else None)
         r = r + 1 + len(big) + 1
 
@@ -795,9 +890,10 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
             ("+ Maintenance — trips' normal share minus this period's real bills "
              "(negative: repairs above normal) (₹)", why["maintenance"]),
             ("+ Documents — trips' steady share minus this period's real share (₹)", why["documents"]),
-            (f"+ Trips the Trips sheet can't judge — {why['no_km_trips']} with no km on the trip sheet "
-             "(their hire and expenses count on Trucks only; add their km to fix) (₹)" if why["no_km_trips"]
-             else "+ Other (₹)", why["other"]),
+            (f"+ Trips not judged on their own — {why.get('unjudged_return_loads', 0)} Return Load(s) with no km, "
+             "judged inside their journey (Journeys sheet), and trips with no km on the sheet or no rates "
+             "(their hire less expenses) (₹)", why.get("unjudged", 0)),
+            ("+ Other (₹)", why["other"]),
             ("= Trucks: net profit (₹)", res["truck_totals"]["net"]),
         ]
         for j, (label, v) in enumerate(lines):
@@ -872,13 +968,16 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
                "else its trip sheet's km."),
         ("Empty Running", "What each trip sheet ran beyond its trips' KM (back to base, to the next pickup): "
                           "costed at the truck's per-km rates and taken off the trips' profit."),
+        ("Journeys", "Each Import trip with the Return Loads linked after it and the empty km of its own trip sheets "
+                     "(to each pickup and the way home), as one line - as Trip Profitability shows it. Its money is the "
+                     "Trips sheet's lines with that Journey plus the Empty Running lines with it."),
         ("Trucks", "One row per truck for the whole period. Its KM are the odometer's: the km on its trip sheets plus "
                    "the km between them (one sheet's End KM to the next one's Start KM; Notes say how many). "
                    "Then the real bills — maintenance on the date the work was done, "
                    "one EMI instalment per month (a month cut by the dates, today, a loan's start/end or a sale is split "
-                   "by days; Notes say what isn't counted and why), documents spread over the days they're valid."),
+                   "by days; Notes say what's left for other days and why), documents spread over the days they're valid."),
         ("Maintenance", "Every approved repair bill in the period, per truck — they add up to the Trucks sheet's maintenance."),
-        ("EMI", "Every loan per truck: the full instalments for the months in the period, what's counted, and why any part isn't."),
+        ("EMI", "Every loan per truck: the full instalments for the months in the period, what's charged in this report, and why any part is left for other days (nothing is missing)."),
         ("Rates", "Each truck's average cost per km for the period (diesel and the steady EMI / maintenance / documents "
                   "rates vary by month, so each trip's own cell uses its month's rate)."),
         ("Tip", "Click any amount to see how it's worked out (it's a formula)."),
@@ -923,7 +1022,7 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
     # ── EMI: every loan behind the Trucks sheet's EMI ───────────────────────────
     emi_s = Sheet(wb, "EMI")
     emi_s.header(1, ["Truck ID", "Registration", "Loan", "Bank", "Monthly EMI (₹)", "Full instalments (₹)",
-                     "Counted (₹)", "Not counted (₹)", "Why not counted"])
+                     "Charged in this report (₹)", "For days outside this report (₹)", "Why not charged here"])
     er_ = 2
     for e in trucks:
         for d in e.get("emi_details") or []:
@@ -955,9 +1054,9 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
     emi_s.widths([11, 15, 26, 20, 15, 17, 14, 15, 70])
     emi_s.ws.freeze_panes = "C2"
 
-    for sh in (trip_s, exp_s, empty_s, truck_s, rate_s, maint_s, emi_s):
+    for sh in (trip_s, exp_s, empty_s, journey_s, truck_s, rate_s, maint_s, emi_s):
         sh.ws.sheet_view.zoomScale = 90
-    dropped = {"trips": (truck_s, maint_s, emi_s), "trucks": (trip_s, exp_s, empty_s)}.get(half, ())
+    dropped = {"trips": (truck_s, maint_s, emi_s), "trucks": (trip_s, exp_s, empty_s, journey_s)}.get(half, ())
     for sh in dropped:
         wb.remove(sh.ws)
     wb.calculation.fullCalcOnLoad = True
@@ -970,7 +1069,8 @@ def build(db: Session, start: date, end: date, mode: str, search: str = "", part
     filename = f"{prefix}_{_d(start.isoformat())}_to_{_d(end.isoformat())}_{mode}{'_' + tag if tag else ''}.xlsx"
     preview = [summary.preview("Summary")]
     if show_trips:
-        preview += [trip_s.preview("Trips", first_row=2), exp_s.preview("Trip Expenses"), empty_s.preview("Empty Running")]
+        preview += [trip_s.preview("Trips", first_row=2), exp_s.preview("Trip Expenses"), empty_s.preview("Empty Running"),
+                    journey_s.preview("Journeys")]
     if show_trucks:
         preview.append(truck_s.preview("Trucks", first_row=2))
     preview.append(rate_s.preview("Rates"))

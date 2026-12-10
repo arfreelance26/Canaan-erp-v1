@@ -29,6 +29,7 @@ import { approxKmNote, emptyKmNote } from "@/lib/approx-km";
 import { showError } from "@/lib/feedback";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { computeHaltPay, haltPayFromClosure, haltRatesFor } from "@/lib/halt-pay";
+import { approxKmText, battaTripType, cargoChoices, cargoLabel, cargoLocked, categoryLabel, categoryOptions, isOutstation, SHOW_ALL_CARGO, takesReturn } from "@/lib/trip-data";
 
 const BILL_TO_OPTIONS: BillTo[] = ["CUSTOMER"];
 
@@ -75,6 +76,9 @@ type Props = {
 export function BookingSheetDialog({ open, trip, closure, driver, truck, customers, drivers = [], trucks = [], readOnly, onClose, onSubmit }: Props) {
   const [form, setForm] = useState<TripClosureData | null>(null);
   const [tripForm, setTripForm] = useState<Trip | null>(null);
+  // Cargo Classification lists what fits the trip category; "Show all" opens the rest.
+  const [showAllCargo, setShowAllCargo] = useState(false);
+  useEffect(() => { setShowAllCargo(false); }, [open, tripForm?.tripCategory]);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [defaultBattaRates, setDefaultBattaRates] = useState<DefaultBattaRate[]>([]);
   const [saving, setSaving] = useState(false);
@@ -141,7 +145,7 @@ export function BookingSheetDialog({ open, trip, closure, driver, truck, custome
         driverAdvanceAmount = calcCompensation(prev.transportHireAmount, pct);
       } else if (val === "DEFAULT") {
         const cargoType = toDefaultBattaCargoType(prev.containerSpecification ?? "");
-        const row = defaultBattaRates.find((r) => r.tripType === prev.tripCategory && r.cargoType === cargoType);
+        const row = defaultBattaRates.find((r) => r.tripType === battaTripType(prev.tripCategory) && r.cargoType === cargoType);
         driverAdvanceAmount = row?.amount != null ? String(row.amount) : "";
       }
       return { ...prev, driverCompensationType: type, driverAdvanceAmount };
@@ -228,8 +232,18 @@ export function BookingSheetDialog({ open, trip, closure, driver, truck, custome
               ) : (
                 <GlassSelect
                   value={tf.tripCategory ?? ""}
-                  onChange={(val) => updateTrip("tripCategory", val as Trip["tripCategory"])}
-                  options={[{ value: "", label: "Select trip category" }, ...TRIP_CATEGORY_OPTIONS.map((o) => ({ value: o, label: o }))]}
+                  onChange={(val) => {
+                    updateTrip("tripCategory", val as Trip["tripCategory"]);
+                    // Import / Export Trip fill in their cargo unless it already fits
+                    // (Open Load on Import, Coastal on Export); still editable.
+                    const fits = val === "IMPORT TRIP (OUTSTATION)" ? ["IMPORT", "OPEN LOAD"]
+                      : val === "EXPORT TRIP (OUTSTATION)" ? ["EXPORT", "COASTAL"] : null;
+                    if (fits && !fits.includes(tf.cargoClassification ?? "")) updateTrip("cargoClassification", fits[0] as Trip["cargoClassification"]);
+                    // A Return Load's cargo is always RETURN LOAD (AFTER IMPORT); leaving it clears that.
+                    else if (cargoLocked(val)) updateTrip("cargoClassification", cargoLocked(val) as Trip["cargoClassification"]);
+                    else if (!fits && tf.cargoClassification === "RETURN TRIP") updateTrip("cargoClassification", "" as Trip["cargoClassification"]);
+                  }}
+                  options={[{ value: "", label: "Select trip category" }, ...categoryOptions(tf.tripCategory).map((o) => ({ value: o, label: categoryLabel(o) }))]}
                 />
               )}
             </Field>
@@ -315,14 +329,20 @@ export function BookingSheetDialog({ open, trip, closure, driver, truck, custome
             )}
             <Field label="Cargo Classification">
               {readOnly ? (
-                <input readOnly disabled value={tf.cargoClassification ?? ""} className={roClass} />
-              ) : (
-                <GlassSelect
-                  value={tf.cargoClassification ?? ""}
-                  onChange={(val) => updateTrip("cargoClassification", val as Trip["cargoClassification"])}
-                  options={[{ value: "", label: "Select cargo classification" }, ...CARGO_CLASSIFICATION_OPTIONS.map((o) => ({ value: o, label: o }))]}
-                />
-              )}
+                <input readOnly disabled value={cargoLabel(tf.cargoClassification)} className={roClass} />
+              ) : cargoLocked(tf.tripCategory) ? (
+                <input readOnly disabled value={cargoLabel(cargoLocked(tf.tripCategory))} className={roClass} />
+              ) : (() => {
+                const { options, more } = cargoChoices(tf.tripCategory, tf.cargoClassification, showAllCargo);
+                return (
+                  <GlassSelect
+                    value={tf.cargoClassification ?? ""}
+                    onChange={(val) => { if (val === SHOW_ALL_CARGO) setShowAllCargo(true); else updateTrip("cargoClassification", val as Trip["cargoClassification"]); }}
+                    options={[{ value: "", label: "Select cargo classification" }, ...options.map((o) => ({ value: o, label: cargoLabel(o) })),
+                      ...(more ? [{ value: SHOW_ALL_CARGO, label: "Show all cargo types\u2026" }] : [])]}
+                  />
+                );
+              })()}
             </Field>
             <Field label="Release Order Reference">
               <input
@@ -386,14 +406,14 @@ export function BookingSheetDialog({ open, trip, closure, driver, truck, custome
               <input
                 readOnly
                 disabled
-                value={tf.approxKm ? `${Number(tf.approxKm).toLocaleString("en-IN")} KM` : tf.approxTripDistance ? `${tf.approxTripDistance} KM` : "—"}
+                value={approxKmText(tf.approxKm, tf.approxTripDistance, tf.tripCategory)}
                 className={roClass}
               />
               {tf.approxKm && approxKmNote(tf.approxKmSource, tf.approxKmBy) && (
                 <span className="mt-1 text-xs text-text-tertiary">{approxKmNote(tf.approxKmSource, tf.approxKmBy)}</span>
               )}
             </Field>
-            {(tf.tripCategory === "RETURN TRIP" || tf.tripCategory === "OUTSTATION") && tf.returnOfTripId && (
+            {(tf.tripCategory === "RETURN TRIP" || isOutstation(tf.tripCategory)) && tf.returnOfTripId && (
               <Field label="Empty run before this trip">
                 <input
                   readOnly
@@ -401,13 +421,13 @@ export function BookingSheetDialog({ open, trip, closure, driver, truck, custome
                   className={roClass}
                 />
                 <span className="mt-1 text-xs text-text-tertiary">
-                  {tf.tripCategory === "OUTSTATION" ? "After" : "Return of"} {tf.returnOfTripCode || "the last trip"}{tf.returnOfDestination ? ` (ended at ${tf.returnOfDestination})` : ""}
+                  {isOutstation(tf.tripCategory) ? "After" : "Return of"} {tf.returnOfTripCode || "the last trip"}{tf.returnOfDestination ? ` (ended at ${tf.returnOfDestination})` : ""}
                   {emptyKmNote(tf.emptyKmSource, tf.emptyKmBy) ? ` \u00b7 ${emptyKmNote(tf.emptyKmSource, tf.emptyKmBy)}` : ""}
                 </span>
               </Field>
             )}
-            {tf.tripCategory === "OUTSTATION" && tf.noReturnConfirmedBy && (
-              <Field label="Return Trip">
+            {takesReturn(tf.tripCategory) && tf.noReturnConfirmedBy && (
+              <Field label="Return Load">
                 <input readOnly value="None \u2014 the truck came back empty" className={roClass} />
                 <span className="mt-1 text-xs text-text-tertiary">
                   Confirmed by {tf.noReturnConfirmedBy}{tf.noReturnConfirmedAt ? ` on ${new Date(tf.noReturnConfirmedAt + (tf.noReturnConfirmedAt.endsWith("Z") ? "" : "Z")).toLocaleDateString("en-IN")}` : ""} when the truck&apos;s next Outstation trip was booked

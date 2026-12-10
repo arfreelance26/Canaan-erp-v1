@@ -110,4 +110,4 @@ def test_an_outstation_trip_cant_take_anothers_place(api, world):
                     origin="TUTICORIN", destination="SALEM", scheduled_date=_day(3))
     res = api.put(f"/trips/{o['id']}", json={"trip_id": o["trip_id"], "booking_reference_no": o["booking_reference_no"],
                                              "return_of_trip_id": out1["id"]}, expect=422)
-    assert "confirmed as having no Return Trip" in str(res)
+    assert "confirmed as having no Return Load" in str(res)

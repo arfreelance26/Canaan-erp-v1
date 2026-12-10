@@ -8,6 +8,7 @@ import { HERO_TRUCK, TruckScene } from "@/components/illustrations/TruckScene";
 import type { IllustrationName } from "@/components/illustrations/assets";
 import { useAuth } from "@/context/AuthContext";
 import { callName } from "@/lib/call-name";
+import { canSeeDocumentExpiry, openDocumentExpiry, useExpiringDocumentCount } from "@/components/layout/DocumentExpiryDialog";
 
 /** The fleet truck photo every dashboard hero shows by default. */
 export { HERO_TRUCK } from "@/components/illustrations/TruckScene";
@@ -51,6 +52,9 @@ export function DashboardHero({ eyebrow, role, title, description, actions, illu
   const line = eyebrow ?? (role ? `${date} · ${role}` : date);
   const heading = title ?? `${greetingFor(new Date())}, ${callName(user?.name, user?.preferredName) || "there"}`;
   const photo = image ?? (illustration ? undefined : HERO_TRUCK);
+  // The truck opens the Documents Expiring pop-up for the people who renew them (2026-12-09).
+  const docsClickable = !!photo && canSeeDocumentExpiry(user?.softwareDesignation);
+  const expiring = useExpiringDocumentCount(docsClickable);
 
   return (
     <section
@@ -81,7 +85,25 @@ export function DashboardHero({ eyebrow, role, title, description, actions, illu
         </div>
 
         <div className="relative hidden justify-end md:flex" data-enter>
-          {photo ? (
+          {photo && docsClickable ? (
+            <button
+              type="button"
+              onClick={openDocumentExpiry}
+              title="See documents expiring"
+              aria-label={expiring ? `See documents expiring (${expiring})` : "See documents expiring"}
+              className="group relative w-full max-w-[30rem] cursor-pointer rounded-2xl transition-transform duration-300 hover:-translate-y-1 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-solid/20"
+            >
+              <TruckScene image={photo} className="h-44 max-w-[30rem] lg:h-52" />
+              {!!expiring && (
+                <span className="absolute right-6 top-2 flex h-7 min-w-7 items-center justify-center rounded-full border-2 border-background-primary-default bg-danger-solid px-2 text-caption-1-semibold tabular-nums text-on-solid shadow-md">
+                  {expiring}
+                </span>
+              )}
+              <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-separator-border bg-background-primary-default px-3 py-1 text-caption-1-semibold text-text-secondary opacity-0 shadow-sm transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100">
+                See documents expiring
+              </span>
+            </button>
+          ) : photo ? (
             <TruckScene image={photo} className="h-44 max-w-[30rem] lg:h-52" />
           ) : illustration ? (
             <Illustration name={illustration} className="h-48 w-full max-w-[26rem] lg:h-56" />

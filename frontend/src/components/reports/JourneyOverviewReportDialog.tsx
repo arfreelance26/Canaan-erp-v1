@@ -89,7 +89,7 @@ export function JourneyOverviewReportDialog({ onClose, trip }: { onClose: () => 
       {!picked ? (
         <div className="flex flex-col gap-4">
           <p className="text-sm text-text-secondary">
-            Type or pick any trip of the journey. The report follows the Outstation trip and its Return Trips from booking to profit,
+            Type or pick any trip of the journey. The report follows the Outstation trip and its Return Loads from booking to profit,
             with every empty run.
           </p>
           <form
@@ -115,7 +115,7 @@ export function JourneyOverviewReportDialog({ onClose, trip }: { onClose: () => 
             {hits === null ? (
               <p className="py-6 text-center text-sm text-text-tertiary">Loading journeys…</p>
             ) : hits.length === 0 ? (
-              <p className="py-6 text-center text-sm text-text-tertiary">No journeys match. Only Outstation trips and their Return Trips make a journey.</p>
+              <p className="py-6 text-center text-sm text-text-tertiary">No journeys match. Only Outstation trips and their Return Loads make a journey.</p>
             ) : hits.map((h) => (
               <button key={h.id} type="button" onClick={() => void open(h.trip_id)}
                 className="flex items-center gap-3 rounded-xl border border-separator-border bg-background-primary-default p-3 text-left transition hover:border-accent-border hover:bg-accent-surface">
@@ -126,7 +126,7 @@ export function JourneyOverviewReportDialog({ onClose, trip }: { onClose: () => 
                   <span className="flex flex-wrap items-center gap-2">
                     <span className="text-body-semibold text-text-primary">{h.trip_id}</span>
                     <span className="rounded-full bg-fill-2 px-2 py-0.5 text-caption-2-semibold text-text-secondary">
-                      {h.trips.length > 1 ? `${h.trips.length} trips` : "No Return Trip"}
+                      {h.trips.length > 1 ? `${h.trips.length} trips` : "No Return Load"}
                     </span>
                     {h.trips.length > 1 && <span className="text-caption-1-regular text-text-tertiary">{h.trips.slice(1).join(", ")}</span>}
                   </span>
@@ -200,7 +200,7 @@ function Summary({ jo }: { jo: JourneyOverview }) {
           {jo.head.trip_id} · {[jo.trips[0]?.trip.origin, ...jo.trips.map((t) => t.trip.destination)].join(" → ")}
         </p>
         <p className="text-caption-1-regular text-text-secondary">
-          {[jo.head.is_journey ? `Outstation + ${jo.trips.length - 1} Return Trip${jo.trips.length > 2 ? "s" : ""}` : "Outstation, no Return Trip",
+          {[jo.head.is_journey ? `Outstation + ${jo.trips.length - 1} Return Load${jo.trips.length > 2 ? "s" : ""}` : "Outstation, no Return Load",
             jo.names.truck, jo.drivers.join(", ")].filter(Boolean).join(" · ")}
         </p>
       </div>
@@ -217,7 +217,7 @@ function Summary({ jo }: { jo: JourneyOverview }) {
       </div>
       <p className="text-caption-2-regular text-text-tertiary">
         The PDF shows the route as it was run (loaded and empty), where the hire went, the odometer, planned against run,
-        each trip&apos;s paperwork and the journey&apos;s profit part by part: the same figures as Journey Profitability.
+        each trip&apos;s paperwork and the journey&apos;s profit part by part: the same figures as its Journey row on Profitability.
       </p>
     </div>
   );

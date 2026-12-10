@@ -31,6 +31,14 @@ def _log(db: Session, entry: models.CfsYardEntry, event: str, user: TokenUser, d
                                    detail=detail, actor_name=user.name, actor_role=user.role))
 
 
+def _pincode(value: str | None) -> str | None:
+    """A 6-digit PIN code, None when blank."""
+    value = "".join((value or "").split())
+    if value and not (value.isdigit() and len(value) == 6):
+        raise HTTPException(400, "PIN code is 6 digits, e.g. 628101.")
+    return value or None
+
+
 def _address(value: str | None) -> str | None:
     """Trimmed address, None when blank (max 500 characters)."""
     value = (value or "").strip()
@@ -174,7 +182,8 @@ def create_entry(
     ).first():
         raise HTTPException(400, f"'{name}' already exists.")
     lat, lon = _pin(payload.lat, payload.lon)
-    record = models.CfsYardEntry(kind=payload.kind, name=name, address=_address(payload.address), lat=lat, lon=lon,
+    record = models.CfsYardEntry(kind=payload.kind, name=name, address=_address(payload.address),
+                                 pincode=_pincode(payload.pincode), lat=lat, lon=lon,
                                  pin_label=_pin_label(lat, lon, current_user))
     db.add(record)
     db.flush()
@@ -198,7 +207,7 @@ def update_entry(
     approval = _approved_edit(db, entry_id, current_user)
     if current_user.role != "Admin" and approval is None:
         raise HTTPException(403, "Editing a CFS or yard needs Admin's approval first. Send an edit request.")
-    old_name, old_address, old_pin = record.name, record.address, _as_floats(record)
+    old_name, old_address, old_pin, old_pincode = record.name, record.address, _as_floats(record), record.pincode
     if payload.client_version is not None and record.version != payload.client_version:
         raise HTTPException(
             409,
@@ -219,6 +228,8 @@ def update_entry(
         record.name = name
     if payload.address is not None:
         record.address = _address(payload.address)
+    if payload.pincode is not None:
+        record.pincode = _pincode(payload.pincode)
     if {"lat", "lon"} & payload.model_fields_set:
         record.lat, record.lon = _pin(payload.lat, payload.lon)
     if _as_floats(record) != old_pin or (record.lat is not None and not record.pin_label):
@@ -231,6 +242,8 @@ def update_entry(
         changes.append(f"Renamed from {old_name}")
     if record.address != old_address:
         changes.append("Address added" if not old_address else "Address removed" if not record.address else "Address changed")
+    if record.pincode != old_pincode:
+        changes.append(f"PIN code {record.pincode}" if record.pincode else "PIN code removed")
     if _as_floats(record) != old_pin:
         changes.append("Location set" if old_pin[0] is None else "Location removed" if record.lat is None else "Location moved")
     _log(db, record, "Edited", current_user, "; ".join(changes) or None)

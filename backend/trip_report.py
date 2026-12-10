@@ -31,9 +31,10 @@ from sqlalchemy.orm import Session, selectinload
 import models
 from maintenance_report import TOTAL_FILL, WARN, _band, _d, _iso, _link, _pairs, _period_label, _title
 from pl_export import DATE, IST, KM, MONEY, Sheet, _fill
+from categories import EXPORT_OUTSTATION, IMPORT_OUTSTATION, LABELS
 
-CATEGORIES = [("OUTSTATION", "Outstation"), ("LOCAL", "Local"), ("SHIFTING", "Shifting"),
-              ("LOCAL CFS", "Local CFS"), ("RETURN TRIP", "Return Trip")]
+CATEGORIES = [(IMPORT_OUTSTATION, LABELS[IMPORT_OUTSTATION]), (EXPORT_OUTSTATION, LABELS[EXPORT_OUTSTATION]), ("OUTSTATION", "Outstation"), ("LOCAL", "Local"), ("SHIFTING", "Shifting"),
+              ("LOCAL CFS", "Local CFS"), ("RETURN TRIP", "Return Load (After Import)")]
 CAT_LABEL = dict(CATEGORIES)
 CURRENT = {"Started", "Loaded", "On-Transit", "Reached", "Unloaded"}
 CARDS = ("All", "Assigned", "Current", "Completed", "Invoiced", "Waived Invoice", "Cancelled")

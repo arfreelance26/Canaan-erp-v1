@@ -20,6 +20,7 @@ import { formatDateTime } from "@/lib/format-date";
 import { showError, showSuccess } from "@/lib/feedback";
 import { cn } from "@/lib/utils";
 import { hasRole } from "@/lib/roles";
+import { ResourceReportButton } from "@/components/reports/ResourceReportButton";
 
 const EditRequestDialog = dynamic(() => import("@/components/attendance/EditRequestDialog").then((m) => m.EditRequestDialog));
 
@@ -161,16 +162,19 @@ export default function OurFacilitiesPage() {
             <p className="mt-0.5 text-sm text-text-secondary">The CFS and yards trips pick from, in one place</p>
           </div>
         </div>
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={openHistory}
-            className="flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border-button-default bg-background-primary-default px-4 text-body-semibold text-text-primary shadow-sm transition duration-300 hover:bg-fill-2"
-          >
-            <History className="h-4 w-4" />
-            Edit History
-          </button>
-        )}
+        <div className="flex shrink-0 flex-wrap items-center gap-3">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={openHistory}
+              className="flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border-button-default bg-background-primary-default px-4 text-body-semibold text-text-primary shadow-sm transition duration-300 hover:bg-fill-2"
+            >
+              <History className="h-4 w-4" />
+              Edit History
+            </button>
+          )}
+          <ResourceReportButton kind="facilities" title="Our Facilities Report" filename="Our_Facilities.xlsx" />
+        </div>
       </div>
 
       <div data-tour="facilities-tabs">

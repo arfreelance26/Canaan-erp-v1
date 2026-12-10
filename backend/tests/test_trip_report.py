@@ -51,7 +51,7 @@ def test_category_sheets_add_up(api, world, db):
     assert sum(c["totals"]["hire"] for c in rep["by_category"]) == tt["hire"]
     assert sum(c["totals"]["trips"] for c in rep["by_category"]) == tt["trips"]
     names = [s["name"] for s in out["sheets"]]
-    assert names == ["Summary", "Outstation", "Local", "Return Trip", "By Customer"]   # no empty category sheets
+    assert names == ["Summary", "Outstation", "Local", "Return Load (After Import)", "By Customer"]   # no empty category sheets
     assert any(r["trip_id"] == a["trip_id"] for r in cats["OUTSTATION"]["rows"])
 
 
@@ -60,7 +60,7 @@ def test_filters_follow_the_page(api, world, db):
     r = _trip(api, world, db, "RETURN TRIP", 10_000, 1_000)
     only_return = _preview(api, trip_category="RETURN TRIP")
     assert [c["code"] for c in only_return["report"]["by_category"]] == ["RETURN TRIP"]
-    assert [s["name"] for s in only_return["sheets"]] == ["Summary", "Return Trip", "By Customer"]
+    assert [s["name"] for s in only_return["sheets"]] == ["Summary", "Return Load (After Import)", "By Customer"]
     found = _preview(api, search=o["trip_id"])["report"]
     assert found["totals"]["trips"] == 1 and found["totals"]["hire"] == 30_000
     assigned = _preview(api, card="Assigned")["report"]

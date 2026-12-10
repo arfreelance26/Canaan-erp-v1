@@ -17,6 +17,8 @@ from duplicate_checks import check_trip_duplicates
 from websocket_manager import emit
 from routers.deletion_approvals import auto_reject_stale_requests
 from read_memo import whole_call
+import categories
+from categories import JOURNEY_CATS, is_outstation, legs, takes_return
 
 router = APIRouter(prefix="/trips", tags=["Trips"])
 
@@ -79,7 +81,10 @@ def _check_route_link(db: Session, trip: "models.Trip"):
         trip.customer_destination_id = None
 
 
-RETURN_AFTER = ("OUTSTATION", "RETURN TRIP")
+RETURN_AFTER = (*JOURNEY_CATS, "RETURN TRIP")   # an Export trip comes back on its own: never
+# Nothing is ever linked AFTER an Export trip (it comes back on its own). But an
+# Export trip, like an Import one, is linked after the truck's last Import trip
+# when that had no Return Load: its pickup is where that trip's empty run ends.
 
 
 def _live_trips(db: Session):
@@ -99,43 +104,169 @@ def _check_places(trip: "models.Trip"):
             setattr(trip, f"{end}_lon", None)
 
 
+# A 20 FT truck carries one 20 FT container or open load - not a 40 FT container
+# or two 20 FT ones (they need a 40 FT bed). Decided 2026-12-08.
+TOO_BIG_FOR_20FT = ("40 FT CONTAINER", "2 X 20 FEET CONTAINERS")
+
+
+def _check_truck_fits(db: Session, trip: "models.Trip") -> None:
+    """The container must fit the truck (its Truck Type in Our Fleet). Checked on a
+    new trip, and on an edit that changes the truck or the container."""
+    if trip.container_specification not in TOO_BIG_FOR_20FT or not trip.vehicle_id:
+        return
+    truck = db.query(models.Truck).filter(models.Truck.truck_id == trip.vehicle_id).first()
+    if truck and (truck.truck_type or "").strip().upper().startswith("20"):
+        raise HTTPException(422, f"{truck.registration_number or trip.vehicle_id} is a {truck.truck_type} truck: it carries a "
+                                 f"20 FT container or open load, not {trip.container_specification.title().replace('Ft', 'FT')}. "
+                                 f"Pick a 40 FT truck - or, if this truck really is 40 FT, fix its Truck Type on Our Fleet.")
+
+
+def _check_cargo(trip: "models.Trip") -> None:
+    """An Import trip's cargo is IMPORT or OPEN LOAD (2026-12-09). Checked on a new
+    trip, and on an edit that changes the category or the cargo."""
+    if not categories.cargo_allowed(trip.trip_category, trip.cargo_classification):
+        allowed = " or ".join(x.title() for x in categories.CARGO_ONLY[(trip.trip_category or "").upper()])
+        raise HTTPException(422, f"An {categories.LABELS.get(trip.trip_category, trip.trip_category)} carries {allowed} cargo, "
+                                 f"not {(trip.cargo_classification or 'none').title()}. Pick {allowed} as the Cargo Classification.")
+
+
+def _own_fleet(db: Session, trip: "models.Trip") -> None:
+    """A trip on one of our trucks (Our Fleet) is an Own Fleet trip - set, not asked
+    (2026-12-08: two were marked Third-Party Transporter on our own trucks)."""
+    if trip.vehicle_id and db.query(models.Truck.id).filter(models.Truck.truck_id == trip.vehicle_id).first():
+        trip.movement_category = "Own Fleet"
+
+
 def _check_return_link(db: Session, trip: "models.Trip", user: Optional[TokenUser] = None):
     """The trip this one comes after (same truck), and the empty run between:
-    a Return Trip after the last Outstation trip (or the Return Trip before it,
-    a chain); an Outstation trip after an Outstation trip with no Return Trip -
-    saving it records that "no Return Trip" was confirmed on the old trip. Each
-    trip has at most one trip linked after it. Other categories carry no link."""
-    if trip.trip_category not in ("RETURN TRIP", "OUTSTATION"):
+    a Return Load after the last Outstation trip (or the Return Load before it,
+    a chain); an Outstation trip after an Outstation trip with no Return Load -
+    saving it records that "no Return Load" was confirmed on the old trip. Each
+    trip has at most one trip linked after it. Any other trip may link after the
+    Return Load that left a journey open (open_journey): it closes the journey -
+    its empty run (that drop -> this pickup) goes on the journey's km."""
+    prev = _live_trips(db).filter(models.Trip.id == trip.return_of_trip_id).first() if trip.return_of_trip_id else None
+    import journey
+    closing = (trip.trip_category != "RETURN TRIP" and prev is not None and prev.trip_category == "RETURN TRIP"
+               and journey.root(db, prev) is not None)
+    # Any trip (Local / Local CFS / Shifting too, 2026-12-08) may follow an Import
+    # trip with no Return Load: "no Return Load" is confirmed, as for an Outstation one.
+    after_import = trip.trip_category != "RETURN TRIP" and prev is not None and takes_return(prev.trip_category)
+    if trip.trip_category != "RETURN TRIP" and not is_outstation(trip.trip_category) and not closing and not after_import:
         trip.return_of_trip_id = None
     if not trip.return_of_trip_id:
         trip.return_of_trip_id = None
         trip.empty_km_before = trip.empty_km_source = trip.empty_km_by = None
         return
-    prev = _live_trips(db).filter(models.Trip.id == trip.return_of_trip_id).first()
     if prev is None or prev.id == trip.id:
-        raise HTTPException(422, "The trip this Return Trip comes back after wasn't found. Attach it again.")
+        raise HTTPException(422, "The trip this Return Load comes back after wasn't found. Attach it again.")
     if (prev.vehicle_id or "") != (trip.vehicle_id or ""):
-        raise HTTPException(422, f"{prev.trip_id} was run by another truck. A Return Trip attaches to its own truck's trip.")
-    allowed = RETURN_AFTER if trip.trip_category == "RETURN TRIP" else ("OUTSTATION",)
+        raise HTTPException(422, f"{prev.trip_id} was run by another truck. A Return Load attaches to its own truck's trip.")
+    if closing and trip.empty_km_before is None and not _same_place(prev.destination, trip.origin):
+        raise HTTPException(422, f"Say how many km the truck ran empty from {prev.destination or prev.trip_id} to this "
+                                 f"trip's pickup (Route Information) - it closes {prev.trip_id}'s journey.")
+    allowed = RETURN_AFTER if trip.trip_category == "RETURN TRIP" else ("RETURN TRIP",) if closing else JOURNEY_CATS
     if (prev.trip_category or "") not in allowed:
-        raise HTTPException(422, f"{prev.trip_id} is not an Outstation trip." if trip.trip_category == "OUTSTATION"
-                            else f"{prev.trip_id} is not an Outstation or Return Trip.")
+        raise HTTPException(422, f"{prev.trip_id} is not an Outstation trip that a trip can follow (an Import trip)."
+                            if trip.trip_category != "RETURN TRIP" else f"{prev.trip_id} is not an Outstation or Return Load.")
     taken = _live_trips(db).filter(models.Trip.return_of_trip_id == prev.id)
     if trip.id is not None:
         taken = taken.filter(models.Trip.id != trip.id)
     other = taken.first()
-    if other is not None and trip.trip_category == "RETURN TRIP" and other.trip_category == "OUTSTATION":
+    if other is not None and trip.trip_category == "RETURN TRIP" and other.trip_category != "RETURN TRIP":
         # A Return Trip booked late: it replaces the "no Return Trip" answer given
         # when the next Outstation trip was booked (often a guess, booked ahead).
         _replace_no_return(db, trip, prev, other, user)
     elif other is not None:
         if other.trip_category == "RETURN TRIP":
-            raise HTTPException(422, f"{prev.trip_id} already has a Return Trip ({other.trip_id}).")
-        raise HTTPException(422, f"{prev.trip_id} was confirmed as having no Return Trip when {other.trip_id} was booked "
+            raise HTTPException(422, f"{prev.trip_id} already has a Return Load ({other.trip_id}).")
+        raise HTTPException(422, f"{prev.trip_id} was confirmed as having no Return Load when {other.trip_id} was booked "
                                  f"(by {prev.no_return_confirmed_by or 'someone'}).")
-    if trip.trip_category == "OUTSTATION" and not prev.no_return_confirmed_by:
+    if trip.trip_category != "RETURN TRIP" and not closing and not prev.no_return_confirmed_by:
         prev.no_return_confirmed_by = ((user.name if user else None) or "someone")[:120]
         prev.no_return_confirmed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _last_trip(db: Session, vehicle_id: str, scheduled_date=None, exclude_id: Optional[int] = None):
+    """The truck's latest trip (up to the date), by trip_km.trip_day, or None."""
+    rows = _live_trips(db).filter(models.Trip.vehicle_id == (vehicle_id or "").strip())
+    if exclude_id is not None:
+        rows = rows.filter(models.Trip.id != exclude_id)
+    dated = [(d, t.id, t) for t in rows.all()
+             if (d := trip_km.trip_day(t)) is not None and not (scheduled_date and d > scheduled_date)]
+    return max(dated, key=lambda x: (x[0], x[1]))[2] if dated else None
+
+
+def _at_base(place: Optional[str], base: Optional[str]) -> bool:
+    """Back where the journey started: the same place, or a place in that town
+    ("TUTICORIN HARBOUR ESTATE" is back at "TUTICORIN")."""
+    norm = lambda s: " ".join((s or "").replace(",", " ").split()).lower()
+    a, b = norm(place), norm(base)
+    return bool(a) and bool(b) and (a == b or f" {b} " in f" {a} " or f" {a} " in f" {b} ")
+
+
+def open_journey(db: Session, vehicle_id: str, scheduled_date=None, exclude_id: Optional[int] = None) -> Optional[dict]:
+    """A journey left hanging (2026-12-07): the truck's last trip is a Return Load
+    that ended away from where its journey started, with nothing linked after it.
+    The truck's next trip must close it (link after that Return Load). None if closed."""
+    import journey
+    last = _last_trip(db, vehicle_id, scheduled_date, exclude_id)
+    if last is None or (last.trip_category != "RETURN TRIP" and not takes_return(last.trip_category)):
+        return None
+    nxt = _live_trips(db).filter(models.Trip.return_of_trip_id == last.id)
+    if exclude_id is not None:
+        nxt = nxt.filter(models.Trip.id != exclude_id)
+    if nxt.first() is not None:
+        return None
+    if takes_return(last.trip_category):
+        # An Import trip with nothing after it (2026-12-08): no Return Load booked
+        # and the way back not confirmed - the next trip must say so.
+        if not (last.destination or "").strip() or _at_base(last.destination, last.origin):
+            return None
+        return {"last": last, "head": last, "no_return": True}
+    head = journey.root(db, last)
+    if head is None or not (head.origin or "").strip() or _at_base(last.destination, head.origin):
+        return None
+    return {"last": last, "head": head, "no_return": False}
+
+
+def _check_open_journey(db: Session, trip: "models.Trip") -> None:
+    """A new trip on a truck whose journey is still open must close it - and so
+    must a trip moved onto that truck (2026-12-08; other edits aren't checked)."""
+    if trip.trip_category == "RETURN TRIP" or not trip.vehicle_id:
+        return
+    with db.no_autoflush:          # an edited trip isn't its new truck's "last trip"
+        oj = open_journey(db, trip.vehicle_id, trip_km.trip_day(trip), exclude_id=trip.id)
+    # Picking up right where that Return Load dropped: no run to account for.
+    if oj and trip.return_of_trip_id != oj["last"].id and not _same_place(oj["last"].destination, trip.origin):
+        last, head = oj["last"], oj["head"]
+        if oj["no_return"]:
+            raise HTTPException(422, f"{last.trip_id} (this truck's last trip) has no Return Load. Book its Return Load "
+                                     f"first, or confirm the truck came back empty: link this trip after {last.trip_id}.")
+        raise HTTPException(422, f"{head.trip_id}'s journey is still open: its Return Load {last.trip_id} ended at "
+                                 f"{last.destination or '?'}, not back at {head.origin}. Close it on this trip: "
+                                 f"link it after {last.trip_id} and say how the truck got to this pickup.")
+
+
+def _note_journey_grew(db: Session, trip: "models.Trip", old_link: Optional[int], user: Optional[TokenUser]) -> None:
+    """A trip newly linked into a journey (a Return Load, or the trip closing it)
+    after the journey's Outstation sheet was saved: that sheet's km were worked
+    out without it - its "Journey changed" warning offers to update End KM."""
+    import journey
+    new = trip.return_of_trip_id
+    if not new or new == old_link:
+        return
+    prev = db.get(models.Trip, new)
+    if prev is None:
+        return
+    head = prev if takes_return(prev.trip_category) else journey.root(db, prev)
+    if head is None or head.id == trip.id or not _sheet_in(head):
+        return
+    db.add(models.TripEditEvent(
+        trip_id=head.id, event="Trip Updated",
+        actor_name=((user.name if user else None) or "someone")[:100], actor_role=user.role if user else None,
+        remark=f"{journey.CHANGED} {trip.trip_id or 'a trip'} was linked after {prev.trip_id} after this sheet was saved. "
+               f"Check {head.trip_id}'s End KM."[:300]))
 
 
 def _sheet_in(trip: "models.Trip") -> bool:
@@ -149,34 +280,34 @@ def _sheet_in(trip: "models.Trip") -> bool:
 
 def _replace_no_return(db: Session, trip: "models.Trip", prev: "models.Trip", nxt: "models.Trip",
                        user: Optional[TokenUser]) -> None:
-    """A Return Trip attached to prev, which was marked "no Return Trip" when nxt
+    """A Return Load attached to prev, which was marked "no Return Load" when nxt
     (an Outstation trip) was booked after it: nxt is unhooked (it simply becomes
     the truck's next trip; the journey's run to its pickup is measured from the
-    Return Trip's drop) and the "no" is cleared. Once prev's sheet is in (saved
-    as "no Return Trip"), only Admin may, and its End KM is flagged to check."""
+    Return Load's drop) and the "no" is cleared. Once prev's sheet is in (saved
+    as "no Return Load"), only Admin may, and its End KM is flagged to check."""
     import journey
     sheet_in = _sheet_in(prev)
     if sheet_in and (user is None or user.role != "Admin"):
-        raise HTTPException(403, f"{prev.trip_id} was marked as having no Return Trip when {nxt.trip_id} was booked, "
-                                 f"and its trip sheet is already in. Only an Admin can attach a Return Trip to it now.")
+        raise HTTPException(403, f"{prev.trip_id} was marked as having no Return Load when {nxt.trip_id} was booked, "
+                                 f"and its trip sheet is already in. Only an Admin can attach a Return Load to it now.")
     nxt.return_of_trip_id = None
     nxt.empty_km_before = nxt.empty_km_source = nxt.empty_km_by = None
     prev.no_return_confirmed_by = prev.no_return_confirmed_at = None
     who = ((user.name if user else None) or "someone")[:100]
     role = user.role if user else None
-    code = trip.trip_id or "a Return Trip"
+    code = trip.trip_id or "a Return Load"
     db.add(models.TripEditEvent(
         trip_id=nxt.id, event="Trip Updated", actor_name=who, actor_role=role,
-        remark=f"No longer straight after {prev.trip_id}: its Return Trip {code} was booked."[:300]))
+        remark=f"No longer straight after {prev.trip_id}: its Return Load {code} was booked."[:300]))
     if sheet_in:
         db.add(models.TripEditEvent(
             trip_id=prev.id, event="Trip Updated", actor_name=who, actor_role=role,
-            remark=(f"{journey.CHANGED} Return Trip {code} was attached (it was marked 'no Return Trip'). "
+            remark=(f"{journey.CHANGED} Return Load {code} was attached (it was marked 'no Return Load'). "
                     f"Check {prev.trip_id}'s End KM.")[:300]))
     else:
         db.add(models.TripEditEvent(
             trip_id=prev.id, event="Trip Updated", actor_name=who, actor_role=role,
-            remark=f"Return Trip {code} attached; the 'no Return Trip' answer was replaced."[:300]))
+            remark=f"Return Load {code} attached; the 'no Return Load' answer was replaced."[:300]))
 
 
 def _plain(v):
@@ -541,7 +672,7 @@ def get_customer_profitability(
             cid, name, is_custom = f"custom:{custom_name.upper()}", custom_name, True
         elif row.customer_id is not None:
             cid, name, is_custom = str(row.customer_id), row.customer_name or "—", False
-        else:  # e.g. a return trip with no customer on it
+        else:  # e.g. a return load with no customer on it
             cid, name, is_custom = "none", "No customer recorded", True
         is_flagged = bool(row.flagged_for_recheck)
         hire = float(row.hire_amount or 0) - float(row.transport_commission_amount or 0)
@@ -1220,7 +1351,12 @@ def create_trip(
     _check_custom_customer(trip)
     _check_route_link(db, trip)
     _check_places(trip)
+    _own_fleet(db, trip)
+    _check_truck_fits(db, trip)
+    _check_cargo(trip)
     _check_return_link(db, trip, current_user)
+    _note_journey_grew(db, trip, None, current_user)
+    _check_open_journey(db, trip)
     _stamp_empty_km(trip, None, current_user)
     db.add(trip)
     db.commit()
@@ -1629,16 +1765,49 @@ def pending_audit_rows(db: Session) -> list[dict]:
     } for t in trips]
 
 
+@router.get("/last-trip")
+def last_trip(
+    vehicle_id: str = Query(..., min_length=1, max_length=20),
+    trip_id: Optional[int] = Query(None, description="The trip being edited (left out)"),
+    db: Session = Depends(get_db),
+):
+    """Assign Trip, the picked truck's card: its latest trip (by trip date) - from,
+    to, driver and distance. Deleted and cancelled trips don't count. None if none."""
+    rows = _live_trips(db).filter(models.Trip.vehicle_id == vehicle_id.strip())
+    if trip_id is not None:
+        rows = rows.filter(models.Trip.id != trip_id)
+    dated = [(trip_km.trip_day(t), t.id, t) for t in rows.all()]
+    dated = [r for r in dated if r[0] is not None]
+    if not dated:
+        return None
+    d, _, t = max(dated, key=lambda x: (x[0], x[1]))
+    driver = db.query(models.Driver.name).filter(models.Driver.driver_id == t.driver_id).scalar() if t.driver_id else None
+    # The trip's Approx KM, else its route's km (saved one way; never a paid map lookup here)
+    base = trip_km._one_way_km(db, t, allow_geo=False)
+    own = base["km"] if base else None
+    sheet = t.sheet
+    return {"trip_db_id": t.id, "trip_code": t.trip_id, "category": t.trip_category, "date": d.isoformat(),
+            "origin": t.origin, "destination": t.destination, "driver_name": driver or t.driver_id,
+            # Approx KM as people see it: an Export trip's one-way km x 2 (the round trip)
+            "approx_km": own * legs(t.trip_category) if own else None, "round_trip": legs(t.trip_category) == 2,
+            "km_from": base["detail"] if base else None,
+            # A Return Load's km are on its Import trip's sheet (the whole journey)
+            "after_trip": db.query(models.Trip.trip_id).filter(models.Trip.id == t.return_of_trip_id).scalar()
+                          if t.return_of_trip_id else None,
+            "sheet_km": float(sheet.total_km) if sheet is not None and sheet.total_km else None,
+            "status": t.status}
+
+
 @router.get("/return-candidate")
 def return_candidate(
     vehicle_id: str = Query(..., min_length=1, max_length=20),
-    trip_id: Optional[int] = Query(None, description="The Return Trip being edited (left out)"),
+    trip_id: Optional[int] = Query(None, description="The Return Load being edited (left out)"),
     scheduled_date: Optional[date_type] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Assign Trip, a Return Trip: the trip it may come back after - the truck's
+    """Assign Trip, a Return Load: the trip it may come back after - the truck's
     last trip (up to the scheduled date) when that is an Outstation trip or a
-    Return Trip (a chain) and has no Return Trip yet. None otherwise."""
+    Return Load (a chain) and has no Return Load yet. None otherwise."""
     rows = _live_trips(db).filter(models.Trip.vehicle_id == vehicle_id.strip())
     if trip_id is not None:
         rows = rows.filter(models.Trip.id != trip_id)
@@ -1658,23 +1827,32 @@ def return_candidate(
 
 
 def _option(db: Session, t: "models.Trip", d, trip_id: Optional[int], scheduled_date, outs: list) -> dict:
-    """One trip a Return Trip may come back after: what's linked after it (a Return
-    Trip: taken; an Outstation trip booked as "no Return Trip": replaceable), and a
+    """One trip a Return Load may come back after: what's linked after it (a Return
+    Trip: taken; an Outstation trip booked as "no Return Load": replaceable), and a
     date warning. outs: the truck's Outstation trips, (date, id, code)."""
     taken = _live_trips(db).filter(models.Trip.return_of_trip_id == t.id)
     if trip_id is not None:
         taken = taken.filter(models.Trip.id != trip_id)
     other = taken.first()
-    replaces = other if other is not None and other.trip_category == "OUTSTATION" else None
+    replaces = other if other is not None and other.trip_category != "RETURN TRIP" else None
     sheet_in = _sheet_in(t)
     warning = None
     if scheduled_date and d and scheduled_date < d:
-        warning = f"This Return Trip is dated before {t.trip_id} ({d:%d %b %Y})."
+        warning = f"This Return Load is dated before {t.trip_id} ({d:%d %b %Y})."
     elif scheduled_date and d:
         nxt = next(((od, oc) for od, oid, oc in sorted(outs) if (od, oid) > (d, t.id)), None)
         if nxt and scheduled_date > nxt[0]:
             warning = f"{nxt[1]} runs between them ({nxt[0]:%d %b %Y}). Is this the right trip?"
+    head = None
+    if t.trip_category == "RETURN TRIP":
+        import journey
+        head = journey.root(db, t)
+    # A Return Load that left its journey open: the next trip closes it.
+    j_open = bool(head is not None and other is None and (head.origin or "").strip()
+                  and not _at_base(t.destination, head.origin))
     return {"trip_db_id": t.id, "trip_code": t.trip_id, "category": t.trip_category,
+            "journey_head": head.trip_id if head is not None else None,
+            "journey_base": head.origin if head is not None else None, "journey_open": j_open,
             "origin": t.origin, "destination": t.destination, "date": d.isoformat() if d else None,
             "approx_km": float(t.approx_km) if t.approx_km else None,
             "can_attach": other is None or replaces is not None,
@@ -1682,14 +1860,22 @@ def _option(db: Session, t: "models.Trip", d, trip_id: Optional[int], scheduled_
             "sheet_in": sheet_in, "admin_only": replaces is not None and sheet_in, "warning": warning}
 
 
+def _shown_km(trip) -> str:
+    """Approx KM as people see it: an Export trip's one-way km x 2 (the round trip)."""
+    if not trip.approx_km:
+        return ""
+    v = float(trip.approx_km) * legs(trip.trip_category)
+    return f"{v:g}" + (" (round trip)" if legs(trip.trip_category) == 2 else "")
+
+
 @router.get("/return-options")
 def return_options(
     vehicle_id: str = Query(..., min_length=1, max_length=20),
-    trip_id: Optional[int] = Query(None, description="The Return Trip being edited (left out)"),
+    trip_id: Optional[int] = Query(None, description="The Return Load being edited (left out)"),
     scheduled_date: Optional[date_type] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Assign Trip, a Return Trip: the truck's recent Outstation trips and Return
+    """Assign Trip, a Return Load: the truck's recent Outstation trips and Return
     Trips it may come back after (newest first; ones that already have a Return
     Trip left out), each with a date warning. The one just before the date is
     marked suggested."""
@@ -1699,7 +1885,7 @@ def return_options(
         rows = rows.filter(models.Trip.id != trip_id)
     dated = sorted(((trip_km.trip_day(t), t.id, t) for t in rows.all() if trip_km.trip_day(t)),
                    key=lambda x: (x[0], x[1]), reverse=True)
-    outs = [(d, i, t.trip_id) for d, i, t in dated if t.trip_category == "OUTSTATION"]
+    outs = [(d, i, t.trip_id) for d, i, t in dated if is_outstation(t.trip_category)]
     sug = return_candidate(vehicle_id, trip_id, scheduled_date, db)
     out = []
     for d, _, t in dated:
@@ -1731,7 +1917,7 @@ def _same_place(a: Optional[str], b: Optional[str]) -> bool:
              dependencies=[Depends(require_roles("Commercial Manager", "Assistant Commercial Manager"))])
 def empty_run_km(payload: EmptyRunIn, db: Session = Depends(get_db),
                  current_user: TokenUser = Depends(get_current_user)):
-    """Assign Trip, an attached Return Trip: the empty run from the trip before
+    """Assign Trip, an attached Return Load: the empty run from the trip before
     it's drop (its Destination, or its route's pin) to this trip's pickup (its
     Origin, or the picked route's pin), measured on the map. The same place is
     0 km with no lookup."""
@@ -1780,7 +1966,11 @@ def after_outstation_km(payload: AfterOutstationIn, db: Session = Depends(get_db
     prev = _live_trips(db).filter(models.Trip.id == payload.from_trip_id).first()
     if prev is None:
         raise HTTPException(404, "Trip not found")
-    start, drop, pickup = (prev.origin or "").strip(), (prev.destination or "").strip(), payload.origin.strip()
+    # After a Return Load (closing its journey): "back to base" is where the journey started.
+    import journey
+    home = journey.root(db, prev) if prev.trip_category == "RETURN TRIP" else None
+    org = home if home is not None else prev
+    start, drop, pickup = (org.origin or "").strip(), (prev.destination or "").strip(), payload.origin.strip()
     if not pickup:
         raise HTTPException(422, "Fill in the Origin Location first.")
     if not start or not drop:
@@ -1789,8 +1979,10 @@ def after_outstation_km(payload: AfterOutstationIn, db: Session = Depends(get_db
     pin = lambda lat, lon: (float(lat), float(lon)) if lat is not None and lon is not None else None
     prev_route = db.get(models.CustomerDestination, prev.customer_destination_id) if prev.customer_destination_id else None
     route = db.get(models.CustomerDestination, payload.customer_destination_id) if payload.customer_destination_id else None
-    start_at = (start, prev.origin_state or (prev_route.origin_state if prev_route else None),
-                pin(prev.origin_lat, prev.origin_lon) or (pin(prev_route.origin_lat, prev_route.origin_lon) if prev_route else None))
+    org_route = prev_route if org is prev else (db.get(models.CustomerDestination, org.customer_destination_id)
+                                                 if org.customer_destination_id else None)
+    start_at = (start, org.origin_state or (org_route.origin_state if org_route else None),
+                pin(org.origin_lat, org.origin_lon) or (pin(org_route.origin_lat, org_route.origin_lon) if org_route else None))
     drop_at = (drop, prev.destination_state or (prev_route.destination_state if prev_route else None),
                pin(prev.destination_lat, prev.destination_lon) or (pin(prev_route.destination_lat, prev_route.destination_lon) if prev_route else None))
     pick_at = (pickup, payload.origin_state or (route.origin_state if route else None),
@@ -1802,7 +1994,7 @@ def after_outstation_km(payload: AfterOutstationIn, db: Session = Depends(get_db
 
     try:
         with geo_usage.as_user(current_user):
-            own = float(prev.approx_km) if prev.approx_km else None
+            own = float(prev.approx_km) if prev.approx_km and org is prev else None
             back_km, back_sure = (own, True) if own else measure(drop_at, start_at)
             if _same_place(start, pickup):
                 return {**base, "case": "back", "km": back_km, "back_km": back_km, "sure": back_sure}
@@ -1831,8 +2023,8 @@ def journey_impact(trip_id: int, db: Session = Depends(get_db)):
 @router.get("/{trip_id}/linked")
 def linked_trips(trip_id: int, db: Session = Depends(get_db)):
     """Trip Sheet: the trips linked after this one on the Assign Trip form, in
-    order - its Return Trip (and the Return Trips chained after it), or the
-    next Outstation trip booked after confirming it had no Return Trip."""
+    order - its Return Load (and the Return Loads chained after it), or the
+    next Outstation trip booked after confirming it had no Return Load."""
     trip = _live_trips(db).filter(models.Trip.id == trip_id).first()
     if trip is None:
         raise HTTPException(404, "Trip not found")
@@ -1849,7 +2041,7 @@ def linked_trips(trip_id: int, db: Session = Depends(get_db)):
                       "approx_km": float(nxt.approx_km) if nxt.approx_km is not None else None})
         cur = nxt
     import journey
-    plan = journey.planned(db, trip, allow_geo=True) if trip.trip_category == "OUTSTATION" else None
+    plan = journey.planned(db, trip, allow_geo=True) if takes_return(trip.trip_category) else None
     head = journey.root(db, trip) if trip.trip_category == "RETURN TRIP" else None
     return {"after": after, "no_return_confirmed_by": trip.no_return_confirmed_by,
             "no_return_confirmed_at": trip.no_return_confirmed_at,
@@ -1869,10 +2061,12 @@ def linked_trips(trip_id: int, db: Session = Depends(get_db)):
 def _journey_changed(db: Session, trip, plan) -> dict | None:
     import journey
     s = trip.sheet
-    if trip.trip_category != "OUTSTATION" or s is None or not s.total_km or not plan or not plan.get("km"):
+    if not takes_return(trip.trip_category) or s is None or not s.total_km or not plan or not plan.get("km"):
         return None
     saved, now = float(s.total_km), float(plan["km"])
-    if abs(saved - now) / now <= 0.15 or not journey.changed_after_sheet(db, trip):
+    # Something really changed after the sheet was saved: any real difference counts
+    # (was 15% - a Return Load adding 23 km to a 724 km journey went unnoticed).
+    if abs(saved - now) < 10 or not journey.changed_after_sheet(db, trip):
         return None
     return {"saved_km": saved, "planned_km": now}
 
@@ -1988,6 +2182,9 @@ def update_trip(
         )
     km_before = (trip.approx_km, trip.approx_km_source, trip.approx_km_by)
     empty_before = (trip.empty_km_before, trip.empty_km_source, trip.empty_km_by)
+    link_before = trip.return_of_trip_id
+    spec_before = trip.container_specification
+    cargo_before = (trip.trip_category, trip.cargo_classification)
     import journey
     journey_hit = (journey.impact(db, trip) if "return_of_trip_id" in update_data
                    and update_data["return_of_trip_id"] != trip.return_of_trip_id else None)
@@ -2005,7 +2202,15 @@ def update_trip(
     _check_custom_customer(trip)
     _check_route_link(db, trip)
     _check_places(trip)
+    _own_fleet(db, trip)
+    if vehicle_changing or ("container_specification" in update_data and update_data["container_specification"] != spec_before):
+        _check_truck_fits(db, trip)
+    if (trip.trip_category, trip.cargo_classification) != cargo_before:
+        _check_cargo(trip)
     _check_return_link(db, trip, current_user)
+    _note_journey_grew(db, trip, link_before, current_user)
+    if vehicle_changing:
+        _check_open_journey(db, trip)
     _stamp_empty_km(trip, empty_before, current_user)
     journey.log_change(db, trip, "was detached from its journey", journey_hit, current_user)
     # Keep the trip sheet's mirrored copies in sync with the booking (see
@@ -2047,6 +2252,10 @@ def update_trip_status(
         import journey
         journey.log_change(db, trip, "was cancelled", journey.impact(db, trip), current_user)
     trip.status = payload.status
+    if payload.status == "Cancelled":
+        # In-trip expenses already entered: sent for verification, tagged "Cancelled trip".
+        from routers.maintenance_requests import auto_send_on_cancel
+        auto_send_on_cancel(db, trip)
     db.commit()
     db.refresh(trip)
     emit("trip_updated", {"trip_id": trip.trip_id, "id": trip.id, "status": payload.status})
@@ -2372,7 +2581,7 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
             title=f"KM Variance — {trip.trip_id}",
             message=json.dumps({
                 "actualKm": str(data["total_km"] or ""),
-                "approxKm": str(trip.approx_km or ""),
+                "approxKm": _shown_km(trip),
                 "kmRemark": payload.km_variance_remark,
             }),
             trip_id_str=trip.trip_id,
@@ -2387,7 +2596,7 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
             "trip_id_str": trip.trip_id,
             "booking_ref": trip.booking_reference_no or "",
             "actual_km": str(data["total_km"] or ""),
-            "approx_km": str(trip.approx_km or ""),
+            "approx_km": _shown_km(trip),
             "km_remark": payload.km_variance_remark,
         })
 
@@ -2436,6 +2645,9 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
                     models.FuelLog.truck_id == truck.id,
                     models.FuelLog.logged_by == marker,
                 ).first()
+                # Mileage check (fuel_check.py): Admins alerted for a new fill, or one
+                # whose odometer / litres changed - not on every re-save of the sheet.
+                changed = existing_log is None or (int(existing_log.odometer or 0), float(existing_log.litres or 0)) != (odometer_val, litres)
                 if existing_log:
                     existing_log.date = log_date
                     existing_log.odometer = odometer_val
@@ -2462,6 +2674,13 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
                         entered_by_name=current_user.name,
                         source=f"Trip Sheet-{trip.trip_id}",
                     ))
+                db.flush()
+                saved_log = existing_log or db.query(models.FuelLog).filter(
+                    models.FuelLog.truck_id == truck.id, models.FuelLog.logged_by == marker).first()
+                if saved_log is not None:
+                    import fuel_check
+                    fuel_check.apply(db, saved_log, entry.get("mileageReason") or (existing_log.mileage_reason if existing_log else None),
+                                     current_user.name, notify=changed)
             # Remove stale entries (e.g. user deleted one)
             stale = db.query(models.FuelLog).filter(
                 models.FuelLog.truck_id == truck.id,
@@ -3034,8 +3253,13 @@ def receive_trip_sheet(
     trip.trip_sheet_received_at = datetime.now(timezone.utc)
     trip.trip_sheet_received_by = current_user.name
     _log_sheet_event(db, trip_id, "Sheet Received", current_user)
+    # In-trip expenses never answered go for verification now (as "no expenses").
+    from routers.maintenance_requests import auto_send_on_sheet_received
+    in_trip_sent = auto_send_on_sheet_received(db, trip)
     db.commit()
     db.refresh(trip)
+    if in_trip_sent:
+        emit("trip_updated", {"id": trip.id})
     emit("sheet_received", {
         "trip_db_id": trip_id,
         "trip_id_str": trip.trip_id,

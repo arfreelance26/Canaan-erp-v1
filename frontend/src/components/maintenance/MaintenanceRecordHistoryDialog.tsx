@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PerRepair, byText, invoiceDateText, money } from "@/components/maintenance/RepairLines";
+import { PerRepair, byText, invoiceDatesText, money } from "@/components/maintenance/RepairLines";
 import { createPortal } from "react-dom";
-import { RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiCloseLine as X, RiAlertLine as AlertTriangle, RiAttachment2 as Paperclip, RiTimeLine as Clock, RiRouteLine as RouteIcon, RiEyeLine as Eye, RiArrowLeftLine as Back } from "@remixicon/react";
+import { RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiCloseLine as X, RiAlertLine as AlertTriangle, RiAttachment2 as Paperclip, RiTimeLine as Clock, RiRouteLine as RouteIcon, RiEyeLine as Eye, RiArrowLeftLine as Back, RiFileTextLine as RecordIcon } from "@remixicon/react";
 import { TripCategoryTag } from "@/components/trips/TripCategoryTag";
 import { MaintenanceProofsDialog } from "./MaintenanceProofsDialog";
 import { MaintenanceRecordFormDialog } from "./MaintenanceRecordFormDialog";
@@ -16,24 +16,23 @@ import type { MaintenanceRecord } from "@/types/truck-maintenance";
 import type { Truck } from "@/types/truck";
 import { formatDate } from "@/lib/format-date";
 import { useAuth } from "@/context/AuthContext";
-import { editApprovalsApi, maintenanceApi, maintenanceRecordChanges, maintenanceRequestsApi } from "@/lib/api";
+import { editApprovalsApi, maintenanceApi, maintenanceJobsApi, maintenanceRecordChanges, maintenanceRequestsApi, type MaintenanceJob } from "@/lib/api";
 import type { MaintenanceRequest } from "@/types/maintenance-request";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { showSuccess, showError, confirm } from "@/lib/feedback";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
-import { hasRole } from "@/lib/roles";
+import dynamic from "next/dynamic";
+const MaintenanceRecordSheet = dynamic(() => import("./MaintenanceRecordSheet").then((m) => m.MaintenanceRecordSheet));
 type MaintenanceRecordHistoryDialogProps = {
   open: boolean;
   onClose: () => void;
   truck: Truck | null;
   records: MaintenanceRecord[];
   onDelete?: (recordId: string) => void;
-  /** Called with the saved record after a direct edit (Admin, or a sent-back fix). */
+  /** Called with the saved record after an Admin edit. */
   onUpdate?: (record: MaintenanceRecord) => void;
-  /** This truck's trips whose in-trip repairs were sent back: Maintenance fixes them straight away. */
-  sentBackTrips?: string[];
 };
 
 const DATA_COLUMNS = [
@@ -170,13 +169,25 @@ function DeletionReasonDialog({
 // Main dialog
 // ---------------------------------------------------------------------------
 
-export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, onDelete, onUpdate, sentBackTrips = [] }: MaintenanceRecordHistoryDialogProps) {
+export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, onDelete, onUpdate }: MaintenanceRecordHistoryDialogProps) {
   const { user } = useAuth();
   const isAdmin = user?.softwareDesignation === "Admin";
-  // An in-trip repair of a sent-back set: Maintenance edits it straight away, no Edit Request
-  // (the set is verified again once marked complete; the server checks this too).
-  const canFix = (r: MaintenanceRecord) =>
-    !isAdmin && hasRole(user?.softwareDesignation, "Maintenance") && !!r.inTrip && !!r.tripIdStr && sentBackTrips.includes(r.tripIdStr);
+  // Maintenance History (2026-12-09): records are entered through the Maintenance Hub
+  // (Assign → Active → Resolved, In Trip Maintenance); here they're read-only, and only
+  // Admin may edit or delete one. Sent-back in-trip expenses are fixed on In Trip Maintenance.
+  // A record that came from the Hub opens its full Maintenance Record (logo, daily log, proofs).
+  const [hubJob, setHubJob] = useState<MaintenanceJob | null>(null);
+  const [openingHub, setOpeningHub] = useState<string | null>(null);
+  async function openHubRecord(record: MaintenanceRecord) {
+    setOpeningHub(record.id);
+    try {
+      setHubJob(await maintenanceJobsApi.forRecord(record.id));
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Couldn't open the maintenance record.");
+    } finally {
+      setOpeningHub(null);
+    }
+  }
 
   // Same date range + View (Excel/PDF) as every other page — the range filters
   // the table below and the export identically.
@@ -276,7 +287,7 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
     if (!truck || !editingRecord || savingEdit) return;
     setSavingEdit(true);
     try {
-      if (isAdmin || canFix(editingRecord)) {
+      if (isAdmin) {
         const saved = await maintenanceApi.updateRecord(editingRecord.id, updated);
         onUpdate?.({ ...saved, proofCount: proofCounts[editingRecord.id] ?? editingRecord.proofCount });
         showSuccess(isAdmin ? "Maintenance record updated."
@@ -528,7 +539,7 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
                       <PerRepair lines={record.repairLines ?? []} render={(l) => l.invoiceNumber} />
                     </td>
                     <td className="px-4 py-2.5 tabular-nums text-text-secondary">
-                      <PerRepair lines={record.repairLines ?? []} render={invoiceDateText} />
+                      <PerRepair lines={record.repairLines ?? []} render={invoiceDatesText} />
                     </td>
                     <td className="px-4 py-2.5 text-text-secondary">
                       {record.description || <span className="italic text-text-tertiary">—</span>}
@@ -549,7 +560,7 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
                       {(record.repairLines?.length ?? 0) > 1 && (
                         <ul className="mt-1 flex flex-col gap-0.5 text-caption-2-medium font-normal text-text-tertiary">
                           {record.repairLines!.map((l, i) => (
-                            <li key={i} className="whitespace-nowrap">{l.repairType} · {money(l.cost)}</li>
+                            <li key={i} className="whitespace-nowrap">{l.repairType}{l.maintenanceType ? ` (${l.maintenanceType})` : ""} · {money(l.cost)}</li>
                           ))}
                         </ul>
                       )}
@@ -570,24 +581,38 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
                     </td>
                     <td className="px-2 py-2.5">
                       <div className="flex items-center justify-end gap-0.5">
-                      <button
-                        type="button"
-                        title={isAdmin ? "Edit" : canFix(record) ? "Fix (sent back): saved straight away" : "Request edit"}
-                        onClick={() => setEditingRecord(record)}
-                        className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-accent-surface-strong hover:text-accent-text ${
-                          canFix(record) ? "bg-danger-surface text-danger-text ring-1 ring-danger-border" : "text-text-tertiary"}`}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title={isAdmin ? "Delete" : "Request deletion"}
-                        disabled={deletingId === record.id}
-                        onClick={() => isAdmin ? handleAdminDelete(record) : setReasonRecord(record)}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg text-text-tertiary hover:bg-danger-surface-strong hover:text-danger-text transition-colors disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {record.source === "Maintenance Hub" && (
+                        <button
+                          type="button"
+                          title="View Maintenance Record"
+                          disabled={openingHub === record.id}
+                          onClick={() => void openHubRecord(record)}
+                          className="flex items-center gap-1 whitespace-nowrap rounded-lg border border-accent-border bg-accent-surface px-2 py-1 text-caption-2-semibold text-accent-text transition-colors hover:bg-accent-surface-strong disabled:opacity-50"
+                        >
+                          <RecordIcon className="h-3.5 w-3.5" /> {openingHub === record.id ? "Opening…" : "View Maintenance Record"}
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            title="Edit"
+                            onClick={() => setEditingRecord(record)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg text-text-tertiary transition-colors hover:bg-accent-surface-strong hover:text-accent-text"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete"
+                            disabled={deletingId === record.id}
+                            onClick={() => handleAdminDelete(record)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg text-text-tertiary hover:bg-danger-surface-strong hover:text-danger-text transition-colors disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
                       </div>
                     </td>
                   </tr>
@@ -623,8 +648,10 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
         truck={truck}
         saving={savingEdit}
         editRecord={editingRecord}
-        requireReason={!isAdmin && !(editingRecord && canFix(editingRecord))}
+        requireReason={!isAdmin}
       />
+
+      <MaintenanceRecordSheet job={hubJob} readOnly onClose={() => setHubJob(null)} />
 
       {reasonRecord && (
         <DeletionReasonDialog

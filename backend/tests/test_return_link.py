@@ -40,7 +40,7 @@ def test_attach_and_chain(api, world):
     r2 = _return(api, world, out, origin="MADURAI", destination="TUTICORIN")
     res = api.put(f"/trips/{r2['id']}", json={"trip_id": r2["trip_id"], "booking_reference_no": r2["booking_reference_no"],
                                               "return_of_trip_id": out["id"]}, expect=422)
-    assert "already has a Return Trip" in str(res)
+    assert "already has a Return Load" in str(res)
     ok = api.put(f"/trips/{r2['id']}", json={"trip_id": r2["trip_id"], "booking_reference_no": r2["booking_reference_no"],
                                              "return_of_trip_id": r1["id"], "empty_km_before": 0, "empty_km_source": "same"})
     assert ok["return_of_trip_code"] == r1["trip_id"] and float(ok["empty_km_before"]) == 0
@@ -55,10 +55,11 @@ def test_only_return_trips_and_the_same_truck(api, world):
                                              "return_of_trip_id": other["id"]}, expect=422)
     assert "another truck" in str(res)
     api.patch(f"/trips/{r['id']}/status", json={"status": "Completed"})
-    # Not a Return Trip: the link and the empty run are dropped.
+    # A Local trip may follow an Outstation trip with no Return Load (2026-12-08):
+    # linked, its empty run kept.
     t = create_trip(api, world, trip_category="LOCAL", driver_id=out["driver_id"], vehicle_id=out["vehicle_id"],
                     return_of_trip_id=out["id"], empty_km_before=30, empty_km_source="typed")
-    assert t["return_of_trip_id"] is None and t["empty_km_before"] is None
+    assert t["return_of_trip_id"] == out["id"] and float(t["empty_km_before"]) == 30
 
 
 def test_typed_empty_run_says_who(api, world):

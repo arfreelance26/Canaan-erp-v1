@@ -32,8 +32,14 @@ export type KmVarianceNotif = {
 /** "Notify me when this is due again" on a maintenance record (backend/maintenance_reminders.py). */
 export type MaintenanceAlertNotif = {
   serverId: number;
-  kind: "due" | "soon";
+  /** "note": the 6 PM reminder — Active Maintenance records without today's note.
+   *  "fuel": a diesel fill saved well below the truck's normal mileage (backend fuel_check.py; Admins). */
+  kind: "due" | "soon" | "note" | "fuel";
+  /** "fuel" only: the fill and the reason it was saved with. */
+  detail?: string;
   title: string;
+  /** "note" only: "MNT-0003 (TN69BF6822)"… */
+  records?: string[];
   registration: string;
   maintenanceType: string;
   remindAt: number;
@@ -63,12 +69,18 @@ export function reverificationAlertHref(driverId: string): string {
   return `/resources/driver-record${driverId ? `?search=${encodeURIComponent(driverId)}` : ""}`;
 }
 
-export const MAINTENANCE_ALERT_TYPES = ["maintenance_due", "maintenance_due_soon"];
+export const FUEL_ALERT_TYPE = "fuel_mileage_alert";
+export const MAINTENANCE_ALERT_TYPES = ["maintenance_due", "maintenance_due_soon", "maintenance_note_missing", FUEL_ALERT_TYPE];
+
+/** Where clicking a diesel fill alert goes: Fuel History, searched to the truck. */
+export function fuelAlertHref(registration: string): string {
+  return `/maintenance/fuel-history${registration ? `?search=${encodeURIComponent(registration)}` : ""}`;
+}
 
 /** Where clicking a maintenance alert goes — Commercial Managers can't open Truck Maintenance. */
 export function maintenanceAlertHref(role: string | undefined, registration: string): string {
   return hasRole(role, ["Admin", "Maintenance"])
-    ? `/maintenance/trucks?search=${encodeURIComponent(registration)}`
+    ? `/maintenance/history?search=${encodeURIComponent(registration)}`
     : "/resources/fleet";
 }
 
@@ -195,12 +207,18 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
           setReverificationAlerts((p) => sameOr(p, reverification));
 
           const maint: MaintenanceAlertNotif[] = maintRows.map((r) => {
-            let m: { registration?: string; maintenance_type?: string; remind_at?: number; odometer?: number } = {};
+            let m: { registration?: string; maintenance_type?: string; remind_at?: number; odometer?: number; records?: string[];
+              litres?: number; distance?: number; date?: string; reason?: string; by?: string } = {};
             try { m = JSON.parse(r.message || "{}"); } catch {}
+            const fuel = r.eventType === FUEL_ALERT_TYPE;
             return {
               serverId: r.id,
-              kind: r.eventType === "maintenance_due" ? "due" : "soon",
+              kind: fuel ? "fuel" : r.eventType === "maintenance_due" ? "due" : r.eventType === "maintenance_note_missing" ? "note" : "soon",
+              detail: fuel
+                ? `${Number(m.litres ?? 0).toLocaleString("en-IN")} L for ${Number(m.distance ?? 0).toLocaleString("en-IN")} km${m.date ? ` on ${m.date.split("-").reverse().join("-")}` : ""} · saved by ${m.by || "someone"}${m.reason ? `: "${m.reason}"` : " with no reason"}`
+                : undefined,
               title: r.title,
+              records: m.records ?? [],
               registration: m.registration ?? "",
               maintenanceType: m.maintenance_type ?? "",
               remindAt: Number(m.remind_at ?? 0),
@@ -211,7 +229,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
           if (seenMaintenance) {
             for (const a of maint) {
               if (!seenMaintenance.has(a.serverId)) {
-                showToast(a.title, a.kind === "due" ? "warning" : "info", a.kind === "due" ? "Maintenance due" : "Maintenance due soon");
+                showToast(a.title, a.kind === "soon" ? "info" : "warning",
+                  a.kind === "due" ? "Maintenance due" : a.kind === "note" ? "Daily notes missing" : a.kind === "fuel" ? "Diesel fill below normal" : "Maintenance due soon");
               }
             }
           }

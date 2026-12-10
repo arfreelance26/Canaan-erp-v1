@@ -123,14 +123,19 @@ def test_a_trip_lists_its_sheet_expenses(api, world):
     assert round(sum(lines.values()), 2) == leg["trip_expenses"] and leg["hire_gross"] == 30000
 
 
-def test_the_km_between_sheets_go_to_the_journey_after_them(api, world):
+def test_the_km_between_sheets_go_to_the_journey_after_them(api, world, db):
     """Tuticorin -> Coimbatore, then the truck's next trip starts 55 km on, at
     Tiruppur: those 55 km (on no sheet) are the run to the next journey's pickup,
     charged to it - as Profitability does (decided 2026-11-28); the totals tie."""
     a = fresh_trip(api, world, trip_category="OUTSTATION", origin="TUTICORIN", destination="COIMBATORE", approx_km=373)
     complete_and_close(api, a)
-    b = create_trip(api, world, trip_category="OUTSTATION", driver_id=a["driver_id"], vehicle_id=a["vehicle_id"],
-                    origin="TIRUPPUR", destination="MADURAI", approx_km=172)
+    # Old data, booked before the "no Return Load?" rule (2026-12-08): not linked.
+    b = fresh_trip(api, world, trip_category="OUTSTATION", origin="TIRUPPUR", destination="MADURAI", approx_km=172)
+    import models
+    tb = db.get(models.Trip, b["id"])
+    tb.vehicle_id, tb.driver_id = a["vehicle_id"], a["driver_id"]
+    db.commit()
+    b = {**b, "vehicle_id": a["vehicle_id"], "driver_id": a["driver_id"]}
     complete_and_close(api, b)
     _sheet(api, a, start=10000, end=10373)
     _sheet(api, b, start=10428, end=10600)
@@ -205,7 +210,7 @@ def test_the_journey_excel_matches_the_page(api, world):
     assert x.status_code == 200 and x.content[:2] == b"PK"
     # The Summary's comparison and truck tables add up to the page's journeys.
     tb = {x["title"]: x for x in rep["tables"]}
-    types = tb["WITH RETURN TRIPS AGAINST WITHOUT"]["rows"]
+    types = tb["WITH RETURN LOADS AGAINST WITHOUT"]["rows"]
     counted = [j for j in page["journeys"] if not j["excluded_from_totals"]]
     assert sum(r[1] for r in types) == len(counted)
     assert sum(r[2] for r in tb["BY TRUCK"]["rows"]) == len(counted)

@@ -113,7 +113,7 @@ function pointsToCheck(j: JourneyOverview, parts: Part[]): Point[] {
   const sh = j.trips[0]?.fields.sheet;
   const bal = sh?.driver_balance != null ? f(sh.driver_balance) : 0;
   if (bal < 0) out.push({ tone: "info", title: "Driver settlement", text: `The driver holds ${rs(-bal)} more than earned.` });
-  if (!j.head.is_journey) out.push({ tone: "grey", title: "No Return Trip", text: `The truck came back empty${j.head.no_return_confirmed_by ? ` (confirmed by ${j.head.no_return_confirmed_by})` : ""}: the run back is part of this journey.` });
+  if (!j.head.is_journey) out.push({ tone: "grey", title: "No Return Load", text: `The truck came back empty${j.head.no_return_confirmed_by ? ` (confirmed by ${j.head.no_return_confirmed_by})` : ""}: the run back is part of this journey.` });
   return out;
 }
 
@@ -160,7 +160,7 @@ export async function buildJourneyOverviewPdf(j: JourneyOverview, docs: (Overvie
   fill(C.brand2); pdf.rect(0, HERO - 10, W, 12.2, "F");
   T("JOURNEY OVERVIEW REPORT", M, 16, { size: 7.5, bold: true, color: C.brandSoft });
   T(`${code} ${j.head.is_journey ? "journey" : "trip"}`, M, 29, { size: 26, bold: true, color: C.white });
-  const kind = j.head.is_journey ? `Outstation + ${j.trips.length - 1} Return Trip${j.trips.length > 2 ? "s" : ""}` : "Outstation, no Return Trip";
+  const kind = j.head.is_journey ? `Outstation + ${j.trips.length - 1} Return Load${j.trips.length > 2 ? "s" : ""}` : "Outstation, no Return Load";
   T([kind, j.names.truck, j.drivers.join(", ") || "Driver not set"].filter(Boolean).join("   |   "), M, 36.5, { size: 9.5, bold: true, color: C.white, w: FULL });
   // trip chips
   let cx = M;
@@ -369,7 +369,7 @@ export async function buildJourneyOverviewPdf(j: JourneyOverview, docs: (Overvie
       const t = j.trips[p.tripIndex];
       T(p.label, M + 15, y0 + 6, { size: 10, bold: true, color: c });
       const lw = k.width(p.label, 10, true);
-      chip(M + 17 + lw, y0 + 5.6, t?.trip.category === "RETURN TRIP" ? "Return Trip" : "Outstation", [c, mix(c, 0.85)], 6);
+      chip(M + 17 + lw, y0 + 5.6, t?.trip.category === "RETURN TRIP" ? "Return Load" : "Outstation", [c, mix(c, 0.85)], 6);
       T(`${p.from}  ->  ${p.to}`, M + 15, y0 + 11.5, { size: 8.5, bold: true, color: C.ink, w: 92 });
       T([p.leg?.customer_name || t?.names.customer, p.leg?.trip_date ? `completed ${dmy(p.leg.trip_date)}` : ""].filter(Boolean).join("   |   "),
         M + 15, y0 + 16.5, { size: 6.8, color: C.muted, w: 92 });
@@ -539,7 +539,7 @@ export async function buildJourneyOverviewPdf(j: JourneyOverview, docs: (Overvie
     fill(c); pdf.roundedRect(M, at.y, 2, 12, 1, 1, "F");
     T(t.trip.trip_id, M + 5, at.y + 7.8, { size: 12, bold: true, color: c });
     const lw = k.width(t.trip.trip_id, 12, true);
-    T(`${t.trip.category === "RETURN TRIP" ? "Return Trip" : "Outstation"}   |   ${t.trip.origin} -> ${t.trip.destination}`, M + 8 + lw, at.y + 7.6, { size: 8.5, bold: true, color: C.ink, w: FULL - lw - 50 });
+    T(`${t.trip.category === "RETURN TRIP" ? "Return Load" : "Outstation"}   |   ${t.trip.origin} -> ${t.trip.destination}`, M + 8 + lw, at.y + 7.6, { size: 8.5, bold: true, color: C.ink, w: FULL - lw - 50 });
     T(t.names.customer || "-", W - M - 4, at.y + 7.6, { size: 7.5, color: C.body, align: "right", w: 48 });
     at.y += 15;
     const fp = leg?.final_profit ?? null;
@@ -673,7 +673,7 @@ export async function buildJourneyOverviewPdf(j: JourneyOverview, docs: (Overvie
     });
     stroke(C.faint, 0.3); pdf.line(mid, at.y - parts.length * 7 - 1, mid, at.y);
     at.y += 3;
-    note(`Counted on ${dmy(m.day)} in ${m.mode} mode, the day the Outstation trip was completed: the same figures as Journey Profitability. Each trip carries the running cost of its own km; the empty runs (on the sheet beyond the trips' km, and between sheets) are their own lines.`);
+    note(`Counted on ${dmy(m.day)} in ${m.mode} mode, the day the Outstation trip was completed: the same figures as its Journey row on Profitability. Each trip carries the running cost of its own km; the empty runs (on the sheet beyond the trips' km, and between sheets) are their own lines.`);
     if (m.excluded_from_totals) note("A trip of this journey is under audit review, so Profitability leaves it out of the totals.", C.warn);
   }
 

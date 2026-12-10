@@ -78,6 +78,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { tripCustomerName } from "@/lib/trip-data";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const TripSheetDialog = dynamic(() => import("@/components/trips/TripSheetDialog").then((m) => m.TripSheetDialog));
@@ -527,7 +528,7 @@ export default function TripReconciliationPage() {
         (t.containerNumber1 ?? "").toLowerCase().includes(q) ||
         (t.containerNumber2 ?? "").toLowerCase().includes(q) ||
         (t.cargoReference ?? "").toLowerCase().includes(q) ||
-        (customerById.get(t.customerId)?.name ?? "").toLowerCase().includes(q)
+        tripCustomerName(t, customerById.get(t.customerId)).toLowerCase().includes(q)
       );
     })
     .sort((a, b) => {
@@ -1047,7 +1048,7 @@ export default function TripReconciliationPage() {
                       {trip.tripCategory && <TripCategoryTag category={trip.tripCategory} className="mt-1 block" />}
                     </td>
                     <td className="px-4 py-2 text-text-secondary text-xs">{trip.bookingReferenceNo}</td>
-                    <td className="px-4 py-2 text-text-secondary">{(customer?.name ?? trip.shipperConsignee) || "—"}</td>
+                    <td className="px-4 py-2 text-text-secondary">{tripCustomerName(trip, customer) || "—"}</td>
                     <td className="px-4 py-2 font-medium text-accent-text">
                       {sheet ? fmt(n(sheet.hireAmount)) : <span className="text-text-tertiary">—</span>}
                     </td>
@@ -1321,7 +1322,7 @@ export default function TripReconciliationPage() {
                             <td className="px-3 py-2 text-text-tertiary text-xs">{i + 1}</td>
                             <td className="px-3 py-2 font-medium text-text-primary whitespace-nowrap">{t.tripId ?? t.id}</td>
                             <td className="px-3 py-2 text-text-primary whitespace-nowrap">{t.bookingReferenceNo ?? "—"}</td>
-                            <td className="px-3 py-2 text-text-primary whitespace-nowrap max-w-[130px] truncate">{customer?.name ?? t.shipperConsignee ?? "—"}</td>
+                            <td className="px-3 py-2 text-text-primary whitespace-nowrap max-w-[130px] truncate">{tripCustomerName(t, customer) || "—"}</td>
                             <td className="px-3 py-2 text-text-secondary whitespace-nowrap max-w-[140px] truncate">{[t.origin, t.destination].filter(Boolean).join(" → ") || "—"}</td>
                             <td className="px-3 py-2 text-text-primary whitespace-nowrap">{t.containerNumber ?? "—"}</td>
                             <td className="px-3 py-2 text-text-primary whitespace-nowrap">{t.driverName ?? "—"}</td>

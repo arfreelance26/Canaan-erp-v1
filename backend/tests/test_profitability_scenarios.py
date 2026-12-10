@@ -169,8 +169,9 @@ def test_quiet_month_trips_stay_steady_and_the_truck_shows_the_real_cost(fleet, 
     rc = e["money"]["reconcile"]
     assert approx(rc["emi"], 1_500 * 60_000 / normal - 60_000)
     assert approx(rc["maintenance"], 1_500 * 1_000 / normal - 12_000)
-    assert approx(rc["other"], 10_000 - 500)                         # the 0-km trip
-    assert approx(rc["trips_final"] + rc["emi"] + rc["maintenance"] + rc["documents"] + rc["other"], net)
+    assert approx(rc["unjudged"], 10_000 - 500) and rc["unjudged_trips"] == 1   # the 0-km trip, its own line
+    assert approx(rc["other"], 0)
+    assert approx(rc["trips_final"] + rc["emi"] + rc["maintenance"] + rc["documents"] + rc["unjudged"] + rc["other"], net)
     # The trip under audit review is listed but in no total.
     assert [t for t in _trips(r, A, counted=False) if t.get("excluded_from_totals")]
     zero = [t for t in _trips(r, A) if float(t["total_km"]) == 0][0]

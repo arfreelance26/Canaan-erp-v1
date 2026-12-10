@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func
 from sqlalchemy.dialects.mysql import insert as mysql_insert
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, load_only, selectinload
 
 import models
 import work_report
@@ -33,7 +33,8 @@ LOW_ACTIVITY_PCT = 40           # active for under this share of marked hours
 MILEAGE_DROP_PCT = 15           # km/L this far below the truck's normal
 LONG_TRIP_EXTRA_DAYS = 2        # running this many days past the route's normal
 WAITING_DAYS = 3                # queue items older than this are called out
-EXPIRING_DAYS = 7
+EXPIRING_DAYS = 7               # (no longer used for documents: they follow DOC_WINDOWS, as the pop-up)
+LONG_ACTIVE_DAYS = 14           # a Maintenance Hub record active this long is called out
 REPEAT_REPAIR_DAYS = 30
 NOTIFY_EVENT = "daily_summary"
 
@@ -247,6 +248,31 @@ def _fuel(db: Session, day: date):
         reg = regs.get(log.truck_id, "A truck")
         lines.append(_line(f"**Worst mileage:** {reg}, {_n(log.mileage):.1f} km/L (normally {normal:.1f})", "/maintenance/fuel-history"))
         attention.append(_line(f"**{reg}** did {_n(log.mileage):.1f} km/L against its normal {normal:.1f}. Worth checking.", "/maintenance/fuel-history"))
+    # Fills saved below the truck's normal (fuel_check.py): the person typing was
+    # asked to check; the reason they gave is shown here.
+    import fuel_check
+    flagged = db.query(F).filter(F.date == day, F.mileage_flag.in_(("check", "alert"))).order_by(F.mileage_pct).all()
+    if flagged:
+        much = [f for f in flagged if f.mileage_flag == "alert"]
+        lines.append(_line(f"**Fills below normal mileage:** {len(flagged)}"
+                           + (f" ({len(much)} much worse or a likely typo)" if much else ""), "/maintenance/fuel-history"))
+        for f in much[:5]:
+            reg = regs.get(f.truck_id, "A truck")
+            how = (f"{abs(_n(f.mileage_pct)):.0f}% worse than its normal {_n(f.mileage_normal):.1f}" if f.mileage_pct is not None
+                   and _n(f.mileage_pct) < 0 else "looks like a typo or a missed fill")
+            attention.append(_line(f"**{reg}** diesel fill at {_n(f.mileage):.1f} km/L, {how}. Saved by {f.mileage_flag_by or f.entered_by_name or 'someone'}"
+                                   + (f": \"{f.mileage_reason}\"" if f.mileage_reason else " with no reason") + ".", "/maintenance/fuel-history"))
+    # A steady leak: a truck's last 5 fills together over 5% below its normal -
+    # said on the day a new fill keeps it there.
+    for tid in sorted({t for (t,) in db.query(F.truck_id).filter(F.date == day).distinct().all()}):
+        s = fuel_check.streak(db, tid)
+        if not s or s["last_date"] != day:
+            continue
+        price = _n(db.query(F.price_per_litre).filter(F.truck_id == tid, F.date == day).order_by(F.id.desc()).limit(1).scalar())
+        cost = f" (about {_money(s['extra_litres'] * price)})" if price else ""
+        attention.append(_line(f"**{regs.get(tid, 'A truck')}**: its last {fuel_check.STREAK_FILLS} fills ran {abs(s['pct']):.0f}% below normal "
+                               f"({s['kmpl']:.2f} vs {s['normal']:.2f} km/L) - about {_qty(s['extra_litres'])} L extra diesel{cost}.",
+                               "/maintenance/fuel-history"))
     return lines, attention, {"Diesel litres": round(litres), "AdBlue litres": round(ad_l)}
 
 
@@ -296,37 +322,159 @@ def _maintenance(db: Session, day: date):
                               "Repairs waiting for a cost": len(scheduled)}
 
 
+# Truck documents' keys in compliance_records.DOCS → the pop-up's DOC_WINDOWS keys.
+_WINDOW_KEY = {"pollution_cert": "pollution"}
+_TRUCK_DOC_COLUMNS = ("id", "truck_id", "registration_number", "docs_not_applicable", "sold_date", "deleted_at")
+
+
+def _live_trucks(db: Session):
+    """Trucks still in the fleet, without their photos and document files."""
+    T = models.Truck
+    cols = [getattr(T, c) for c in _TRUCK_DOC_COLUMNS] + [getattr(T, spec["date"]) for spec in DOCS.values()]
+    return db.query(T).options(load_only(*cols)).filter(T.deleted_at.is_(None), T.sold_date.is_(None)).all()
+
+
 def _documents(db: Session, day: date, today: date):
-    trucks = db.query(models.Truck).filter(models.Truck.deleted_at.is_(None), models.Truck.sold_date.is_(None)).all()
+    """Truck documents and driving licences, each inside its own window — the
+    client's (routers/notifications.DOC_WINDOWS: Local Permit 60, FC / Insurance /
+    National Permit 10, PUC 7, the rest 30), the same as the daily pop-up —
+    and Document Movement (who holds which papers, what's late)."""
+    from routers.notifications import DOC_WINDOW_DAYS, DOC_WINDOWS
+    trucks = _live_trucks(db)
     expired, soon = [], []
     for t in trucks:
-        for spec in DOCS.values():
+        for key, spec in DOCS.items():
             d = getattr(t, spec["date"], None)
-            if not d:
+            if not d or t.doc_not_applicable(key):
                 continue
+            window = DOC_WINDOWS.get(_WINDOW_KEY.get(key, key), DOC_WINDOW_DAYS)
             if d < today:
                 expired.append((d, t, spec["label"]))
-            elif d <= today + timedelta(days=EXPIRING_DAYS):
+            elif d <= today + timedelta(days=window):
                 soon.append((d, t, spec["label"]))
+    D = models.Driver
+    lic_expired, lic_soon = [], []
+    for drv in db.query(D).options(load_only(D.id, D.name, D.license_expiry_date)).filter(D.deleted_at.is_(None), D.license_expiry_date.isnot(None)):
+        d = drv.license_expiry_date
+        if d < today:
+            lic_expired.append((d, drv.name))
+        elif d <= today + timedelta(days=DOC_WINDOWS.get("license", DOC_WINDOW_DAYS)):
+            lic_soon.append((d, drv.name))
     lines, attention = [], []
+    href = "/maintenance/truck-compliance-record"
     if expired or soon:
-        lines.append(_line(f"**Expired:** {len(expired)}", "/maintenance/truck-compliance-record"))
-        lines.append(_line(f"**Expiring in {EXPIRING_DAYS} days:** {len(soon)}", "/maintenance/truck-compliance-record"))
+        lines.append(_line(f"**Truck documents expired:** {len(expired)}", href))
+        lines.append(_line(f"**Truck documents expiring soon:** {len(soon)} (each in its own window: Local Permit 60 days, "
+                           f"FC, Insurance and National Permit 10, PUC 7, the rest {DOC_WINDOW_DAYS})", href))
         if soon:
             d, t, label = min(soon, key=lambda x: x[0])
-            lines.append(_line(f"**Next to expire:** {t.registration_number} {label}, {d.strftime('%a %d %b')}", "/maintenance/truck-compliance-record"))
+            lines.append(_line(f"**Next to expire:** {t.registration_number} {label}, {d.strftime('%a %d %b')}", href))
+    if lic_expired or lic_soon:
+        lines.append(_line(f"**Driving licences:** {len(lic_expired)} expired, {len(lic_soon)} expiring in {DOC_WINDOW_DAYS} days", "/resources/drivers"))
     # A truck with an expired document that was out on a trip yesterday.
     on_road = {v for (v,) in db.query(models.Trip.vehicle_id).filter(
         models.Trip.deleted_at.is_(None), models.Trip.vehicle_id.isnot(None),
         (models.Trip.scheduled_date == day) | models.Trip.status.in_(ACTIVE_TRIP_STATUSES - {"Assigned"}))}
     for d, t, label in sorted(expired, key=lambda x: x[0], reverse=True):
         if t.truck_id in on_road:
-            attention.append(_line(f"**{t.registration_number}'s {label} expired on {d.strftime('%d-%m-%Y')}**, but the truck was out on a trip.", "/maintenance/truck-compliance-record"))
-    newly = [x for x in expired if x[0] == day]
-    for d, t, label in newly:
+            attention.append(_line(f"**{t.registration_number}'s {label} expired on {d.strftime('%d-%m-%Y')}**, but the truck was out on a trip.", href))
+    for d, t, label in [x for x in expired if x[0] == day]:
         if t.truck_id not in on_road:
-            attention.append(_line(f"**{t.registration_number}'s {label} expired yesterday.**", "/maintenance/truck-compliance-record"))
-    return lines, attention, {"Documents expired": len(expired), "Documents expiring soon": len(soon)}
+            attention.append(_line(f"**{t.registration_number}'s {label} expired yesterday.**", href))
+    for d, name in [x for x in lic_expired if x[0] == day]:
+        attention.append(_line(f"**{name}'s driving licence expired yesterday.**", "/resources/drivers"))
+
+    # Document Movement: papers handed from one person to another.
+    M = models.DocumentMovement
+    start, end = _bounds(day)
+    live = db.query(M).options(selectinload(M.items)).filter(M.deleted_at.is_(None))
+    sent = live.filter(M.sent_date == day).count()
+    back = live.filter(M.returned_at >= start, M.returned_at < end).count()
+    out = live.filter(M.status.in_(("sent", "received", "returning"))).all()
+    late = sorted((m for m in out if m.needs_return and m.expected_return and m.status in ("sent", "received")
+                   and m.expected_return < today), key=lambda m: m.expected_return)
+    move_href = "/connect/document-movement"
+    if sent or back or out:
+        lines.append(_line(f"**Document movement:** {sent} handed over, {back} returned yesterday; {len(out)} out now", move_href))
+    for m in late:
+        docs = ", ".join(i.name for i in m.items) or "documents"
+        attention.append(_line(f"**DM-{m.id:04d} ({docs}) is {_days((today - m.expected_return).days)} late** going back from "
+                               f"{m.receiver_name} to {m.sender_name}.", move_href))
+    return lines, attention, {"Documents expired": len(expired) + len(lic_expired),
+                              "Documents expiring soon": len(soon) + len(lic_soon),
+                              "Documents out now": len(out), "Documents late going back": len(late)}
+
+
+def _hub(db: Session, day: date, today: date):
+    """Maintenance Hub: yesterday's steps (assigned → started → closed → bill →
+    sent → decided), what's open now, and in-trip repairs."""
+    J, R, T = models.MaintenanceJob, models.MaintenanceRequest, models.Trip
+    start, end = _bounds(day)
+    regs = dict(db.query(models.Truck.id, models.Truck.registration_number).all())
+    jobs = (db.query(J).options(selectinload(J.logs), selectinload(J.request))
+            .filter(J.deleted_at.is_(None)).all())
+
+    def on(dt) -> bool:
+        return dt is not None and start <= dt < end
+
+    def code(j) -> str:
+        return f"MNT-{(j.code_no or j.id):04d}"
+
+    steps = [("assigned", sum(on(j.created_at) for j in jobs)), ("started", sum(on(j.started_at) for j in jobs)),
+             ("closed", sum(on(j.closed_at) for j in jobs)), ("billed", sum(on(j.bill_at) for j in jobs)),
+             ("sent for approval", sum(on(j.sent_at) for j in jobs)),
+             ("approved", sum(1 for j in jobs if j.request and j.request.status == "Approved" and on(j.request.decided_at))),
+             ("rejected", sum(1 for j in jobs if j.request and j.request.status == "Rejected" and on(j.request.decided_at)))]
+    assigned = [j for j in jobs if j.status == "Assigned"]
+    active = [j for j in jobs if j.status == "Active"]
+    resolved = [j for j in jobs if j.status == "Resolved"]
+    bills = [j for j in resolved if j.bill_pending or not j.bill_at]
+    waiting = [j for j in resolved if j.sent_at and j.request and j.request.status == "Pending"]
+    rejected = [j for j in resolved if j.request and j.request.status == "Rejected"]
+    lines, attention = [], []
+    done = [f"{n} {label}" for label, n in steps if n]
+    if done:
+        lines.append(_line(f"**Yesterday:** {', '.join(done)}", "/maintenance/active"))
+    if jobs:
+        lines.append(_line(f"**Open now:** {len(assigned)} assigned, {len(active)} active, {len(bills)} bills to enter, "
+                           f"{len(waiting)} waiting for approval", "/maintenance/assign"))
+    # Active work without yesterday's note (only records already started by then).
+    no_note = [j for j in active if (j.start_date or j.record_date) <= day
+               and (not j.notes_from or j.notes_from <= day) and not any(l.log_date == day for l in j.logs)]
+    if no_note:
+        names = ", ".join(f"{code(j)} ({regs.get(j.truck_id, '—')})" for j in no_note[:4])
+        attention.append(_line(f"**{_plural(len(no_note), 'active maintenance record')} had no daily note yesterday:** "
+                               f"{names}{'…' if len(no_note) > 4 else ''}", "/maintenance/active"))
+    for j in active:
+        days = (today - (j.start_date or j.record_date)).days
+        if days > LONG_ACTIVE_DAYS:
+            attention.append(_line(f"**{code(j)} on {regs.get(j.truck_id, 'a truck')} has been in progress {_days(days)}.**", "/maintenance/active"))
+    late_bills = [j for j in bills if j.closed_at and (today - j.closed_at.replace(tzinfo=timezone.utc).astimezone(IST).date()).days > WAITING_DAYS]
+    if late_bills:
+        attention.append(_line(f"**{_plural(len(late_bills), 'bill')} still to enter** more than {WAITING_DAYS} days after the work closed: "
+                               + ", ".join(code(j) for j in late_bills[:4]) + ("…" if len(late_bills) > 4 else ""), "/maintenance/resolved"))
+    for j in rejected:
+        attention.append(_line(f"**{code(j)} on {regs.get(j.truck_id, 'a truck')} was rejected** and waits to be fixed: "
+                               f"{j.request.reject_reason or 'no reason given'}", "/maintenance/resolved"))
+
+    # In Trip Maintenance.
+    added = db.query(func.count(R.id)).filter(R.kind == "IN-TRIP REPAIR", R.created_at >= start, R.created_at < end).scalar() or 0
+    verified = db.query(func.count(T.id)).filter(T.in_trip_state == "verified", T.in_trip_decided_at >= start, T.in_trip_decided_at < end).scalar() or 0
+    to_verify = db.query(T).filter(T.deleted_at.is_(None), T.in_trip_state == "complete").all()
+    sent_back = db.query(T).filter(T.deleted_at.is_(None), T.in_trip_state == "returned").all()
+    if added or verified or to_verify or sent_back:
+        lines.append(_line(f"**In-trip repairs:** {added} added, {verified} trips verified yesterday; {len(to_verify)} waiting for verification",
+                           "/maintenance/in-trip"))
+    for t in sent_back:
+        attention.append(_line(f"**{t.trip_id}'s in-trip expenses were sent back** and wait for Maintenance: "
+                               f"{t.in_trip_return_reason or 'no reason given'}", "/maintenance/in-trip"))
+    slow = [t for t in to_verify if t.in_trip_completed_at
+            and (today - t.in_trip_completed_at.replace(tzinfo=timezone.utc).astimezone(IST).date()).days > WAITING_DAYS]
+    if slow:
+        attention.append(_line(f"**{_plural(len(slow), 'trip')}' in-trip expenses** have waited more than {WAITING_DAYS} days for verification.",
+                               "/trips/verification"))
+    return lines, attention, {"Hub records active": len(active), "Hub bills to enter": len(bills),
+                              "In-trip sets waiting for verification": len(to_verify)}
 
 
 def _attendance(db: Session, day: date):
@@ -464,7 +612,7 @@ def _today(db: Session, today: date):
     start, end = _bounds(today)
     scheduled = db.query(func.count(T.id)).filter(T.deleted_at.is_(None), T.scheduled_date == today, T.status != "Cancelled").scalar() or 0
     expiring = []
-    for t in db.query(models.Truck).filter(models.Truck.deleted_at.is_(None), models.Truck.sold_date.is_(None)):
+    for t in _live_trucks(db):
         expiring += [f"{t.registration_number}'s {s['label']}" for s in DOCS.values() if getattr(t, s["date"], None) == today]
     leave = [lv.applicant_name for lv in db.query(models.LeaveRequest).filter(
         models.LeaveRequest.status == "Approved", models.LeaveRequest.from_date <= today, models.LeaveRequest.to_date >= today)]
@@ -489,7 +637,7 @@ def _today(db: Session, today: date):
 
 SECTIONS = (
     ("trips", "Trips", "🚛"), ("invoices", "Invoices", "🧾"), ("fuel", "Fuel & AdBlue", "⛽"),
-    ("maintenance", "Maintenance & Tyres", "🔧"), ("documents", "Documents", "📄"), ("attendance", "Attendance", "👥"),
+    ("maintenance", "Maintenance & Tyres", "🔧"), ("hub", "Maintenance Hub", "🛠️"), ("documents", "Documents", "📄"), ("attendance", "Attendance", "👥"),
     ("payments", "Payments", "💸"), ("approvals", "Approvals", "✅"), ("audit", "Audit", "🔍"), ("work", "Staff Work", "📋"),
 )
 
@@ -504,6 +652,7 @@ def build(db: Session, day: date, now: datetime | None = None, previous: dict | 
         "invoices": _invoices(db, day, today, previous),
         "fuel": _fuel(db, day),
         "maintenance": _maintenance(db, day),
+        "hub": _hub(db, day, today),
         "documents": _documents(db, day, today),
         "attendance": _attendance(db, day),
         "payments": _payments(db, day),

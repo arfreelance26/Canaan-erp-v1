@@ -1,5 +1,5 @@
 """Journey Overview Report (Reports Center, and Journey Profitability's journey
-window): one journey - an Outstation trip and the Return Trips attached to it -
+window): one journey - an Outstation trip and the Return Loads attached to it -
 from booking to profit, as one designed PDF (frontend/src/lib/journey-overview-pdf.ts).
 
 Everything comes from what already exists, so the report says what the pages say:
@@ -11,8 +11,8 @@ Everything comes from what already exists, so the report says what the pages say
   - the plan: journey.planned (the km the sheet should cover, leg by leg);
   - the truck's sheets just before and after the journey (the odometer).
 
-An Outstation trip with no Return Trip is a journey of one (its run back to base
-is part of its story). Any other trip (Local, Return Trip on its own) has no journey.
+An Outstation trip with no Return Load is a journey of one (its run back to base
+is part of its story). Any other trip (Local, Return Load on its own) has no journey.
 """
 from __future__ import annotations
 
@@ -22,13 +22,14 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 import journey
+from categories import JOURNEY_CATS, takes_return
 import models
 import trip_overview
 
 
 def head_of(db: Session, trip: models.Trip) -> models.Trip | None:
     """The journey a trip belongs to: its Outstation trip (None: not on a journey)."""
-    if trip.trip_category == "OUTSTATION":
+    if takes_return(trip.trip_category):
         return trip
     if trip.trip_category == "RETURN TRIP":
         return journey.root(db, trip)
@@ -45,7 +46,7 @@ def search(db: Session, q: str, limit: int = 12) -> list[dict]:
     """Journeys to pick from: any of their trips by trip ID, booking or container
     no (latest first when empty). One row per journey."""
     q = (q or "").strip()
-    base = trip_overview._live(db).filter(models.Trip.trip_category.in_(["OUTSTATION", "RETURN TRIP"]))
+    base = trip_overview._live(db).filter(models.Trip.trip_category.in_([*JOURNEY_CATS, "RETURN TRIP"]))
     if q:
         like = f"%{q}%"
         conds = [models.Trip.trip_id.ilike(like), models.Trip.booking_reference_no.ilike(like),

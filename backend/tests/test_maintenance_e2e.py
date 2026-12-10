@@ -201,7 +201,7 @@ def test_in_trip_repair_recorded_straight_away(api, api_as, w):
 
 def test_in_trip_trip_checks(api, api_as, w, db):
     mech = api_as("Maintenance")
-    in_trip(mech, w, expect=400)                                                        # trip still Assigned
+    # An Assigned trip is accepted since 2026-12-09 (test_maintenance_in_trip.test_assigned_trip_accepted).
     mech.post("/maintenance-requests", json=body(w), params={"kind": IN_TRIP}, expect=400)   # no trip
     other = create_trip(api, w, vehicle_id=w.truck2["truck_id"], driver_id=w.driver2["driver_id"])
     started(api, w, other)
@@ -295,20 +295,14 @@ def test_set_blocked_while_a_repair_waits_for_cost(api, api_as, w):
     assert mech.put(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-complete")["status"] == "complete"
 
 
-def test_in_trip_reject_and_resubmit(api, api_as, w):
+def test_in_trip_reject_is_not_resent_from_my_requests(api, api_as, w):
     mech = api_as("Maintenance")
     started(api, w)
     req = in_trip(mech, w)
     api.put(f"/maintenance-requests/{req['id']}/reject", json={"reason": "Wrong amount"})
     assert status(api, w.trip)["status"] == "unchecked"
-    again = mech.put(f"/maintenance-requests/{req['id']}/resubmit", json=body(w, cost=3500))
-    assert again["status"] == "Approved" and again["record_id"]                         # recorded again
-    assert float(records(api, w)[str(again["record_id"])]["cost"]) == 3500
-    # Resubmitting into a trip already marked complete is refused.
-    api.put(f"/maintenance-requests/{req['id']}/reject", json={"reason": "Again"})
-    in_trip(mech, w)
-    mech.put(f"/maintenance-requests/trips/{w.trip['id']}/in-trip-complete")
-    mech.put(f"/maintenance-requests/{req['id']}/resubmit", json=body(w), expect=409)
+    # Fixed on In Trip Maintenance now (2026-12-09), never resent from My Requests.
+    mech.put(f"/maintenance-requests/{req['id']}/resubmit", json=body(w, cost=3500), expect=409)
 
 
 # ── 8. Trip sheet: old "Major Repairs" stay put on re-save ──────────────────

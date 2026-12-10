@@ -614,7 +614,8 @@ class Trip(Base):
     # Booking Information
     booking_reference_no = Column(String(50), unique=True, nullable=False)
     booking_created_date = Column(Date, nullable=False)
-    trip_category = Column(Enum("LOCAL", "LOCAL CFS", "OUTSTATION", "SHIFTING", "RETURN TRIP"))
+    trip_category = Column(Enum("LOCAL", "LOCAL CFS", "OUTSTATION", "IMPORT TRIP (OUTSTATION)", "EXPORT TRIP (OUTSTATION)",
+                                 "SHIFTING", "RETURN TRIP"))
     movement_category = Column(Enum("Own Fleet", "Third-Party Transporter"))
     # Customer Information
     customer_id = Column(Integer, ForeignKey("customers.id"))
@@ -1249,6 +1250,7 @@ class MaintenanceRecord(Base):
             "maintenance_location": self.maintenance_location, "maintenance_by_type": self.maintenance_by_type,
             "vendor_id": self.vendor_id, "maintenance_by": self.maintenance_by,
             "invoice_number": self.invoice_number, "invoice_date": self.invoice_date,
+            "bill_received_date": None,
         }]
 
 
@@ -1261,6 +1263,9 @@ class MaintenanceRecordItem(Base):
     record_id = Column(Integer, ForeignKey("maintenance_records.id", ondelete="CASCADE"), nullable=False, index=True)
     position = Column(Integer, nullable=False, default=0)
     repair_type = Column(String(200), nullable=False)
+    # Its own Maintenance Type when it differs from the record's (Maintenance
+    # Hub's repairs found during the work, 2026-12-09); None = the record's.
+    maintenance_type = Column(String(100), nullable=True)
     cost = Column(Numeric(10, 2), nullable=False, default=0)
     maintenance_location = Column(String(200), nullable=True)
     maintenance_by_type = Column(String(12), nullable=True)   # "Vendor" | "Individual"
@@ -1268,6 +1273,8 @@ class MaintenanceRecordItem(Base):
     maintenance_by = Column(String(200), nullable=True)       # name snapshot
     invoice_number = Column(String(100), nullable=True)
     invoice_date = Column(Date, nullable=True)
+    # The day the bill reached us (Maintenance Hub's Enter Bill Details, 2026-12-09).
+    bill_received_date = Column(Date, nullable=True)
 
     record = relationship("MaintenanceRecord", back_populates="items")
 
@@ -1389,6 +1396,15 @@ class FuelLog(Base):
     source = Column(String(200), nullable=True)
     version = Column(Integer, default=1, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    # Mileage check (fuel_check.py, 2026-12-09): "check" (over 5% worse than the
+    # truck's normal), "alert" (over 15% worse, or a likely typo), "better" (over
+    # 15% better: a partial or missed fill?) or None; the %
+    # and normal it was judged against, the reason given when saved, and by whom.
+    mileage_flag = Column(String(10), nullable=True)
+    mileage_pct = Column(Numeric(6, 1), nullable=True)
+    mileage_normal = Column(Numeric(6, 2), nullable=True)
+    mileage_reason = Column(String(300), nullable=True)
+    mileage_flag_by = Column(String(100), nullable=True)
 
     truck = relationship("Truck", back_populates="fuel_logs")
 
@@ -1830,6 +1846,230 @@ class RepairTypeEditEvent(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
+class MaintenanceJob(Base):
+    """Maintenance Hub (2026-12-08): a maintenance job created on Assign
+    Maintenance ("Create Maintenance Record"). Starts as Assigned; Active,
+    Resolved and History come later. Separate from MaintenanceRecord (Truck
+    Maintenance): nothing here reaches P&L or the truck's record yet."""
+    __tablename__ = "maintenance_jobs"
+    __table_args__ = (UniqueConstraint("code_no", name="uq_maintenance_jobs_code_no"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    # The Record ID's number (MNT-0007 = 7). Its own column, not the row id:
+    # it continues from the highest one in use, so it survives deletions,
+    # restarts and restores, and two saves at once can't share one (unique).
+    code_no = Column(Integer, nullable=True)
+    truck_id = Column(Integer, ForeignKey("trucks.id", ondelete="CASCADE"), nullable=False, index=True)
+    record_date = Column(Date, nullable=False)              # Maintenance Record Date (the day it was made)
+    start_date = Column(Date, nullable=True)                # Maintenance Start Date (off the form since 2026-12-08)
+    odometer = Column(Integer, nullable=False)              # during the repair
+    maintenance_type = Column(String(200), nullable=False)
+    repair_type = Column(String(1000), nullable=True)       # "A, B, C"
+    compliant = Column(Text, nullable=True)
+    remarks = Column(Text, nullable=False)
+    remind_at_odometer = Column(Integer, nullable=True)
+    status = Column(String(20), nullable=False, default="Assigned", index=True)   # Assigned → Active
+    # "Mark as Started" on Assign Maintenance (moves it to Active Maintenance)
+    started_at = Column(DateTime, nullable=True)
+    started_by = Column(String(200), nullable=True)
+    # "Close Maintenance" on Active Maintenance (→ Resolved; the actual costs go
+    # to Maintenance Approvals as a request, like the old Update Maintenance Record)
+    end_date = Column(Date, nullable=True)
+    end_odometer = Column(Integer, nullable=True)            # when it left the workshop
+    closing_remark = Column(Text, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    closed_by = Column(String(200), nullable=True)
+    request_id = Column(Integer, ForeignKey("maintenance_requests.id", ondelete="SET NULL"), nullable=True)
+    # Resolved Maintenance → View Maintenance Record → "Send for Approval"
+    # (2026-12-09): closing no longer sends it by itself.
+    sent_at = Column(DateTime, nullable=True)
+    sent_by = Column(String(200), nullable=True)
+    # Resolved but the bill (actual costs) not entered yet — Resolved → Waiting for Bill (2026-12-09).
+    bill_pending = Column(Boolean, nullable=False, default=False, server_default="0")
+    bill_at = Column(DateTime, nullable=True)
+    bill_by = Column(String(200), nullable=True)
+    # Reopened after a rejection (back to Active): daily notes are needed again from notes_from.
+    reopened_at = Column(DateTime, nullable=True)
+    reopened_by = Column(String(200), nullable=True)
+    notes_from = Column(Date, nullable=True)
+    created_by = Column(String(200))
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_by = Column(String(200), nullable=True)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    # Delete marks it, doesn't remove it: the Record ID is never reused.
+    deleted_at = Column(DateTime, nullable=True, index=True)
+    deleted_by = Column(String(200), nullable=True)
+
+    truck = relationship("Truck")
+    request = relationship("MaintenanceRequest")
+    lines = relationship("MaintenanceJobLine", back_populates="job", cascade="all, delete-orphan",
+                         order_by="MaintenanceJobLine.position")
+    logs = relationship("MaintenanceJobLog", back_populates="job", cascade="all, delete-orphan",
+                        order_by="MaintenanceJobLog.log_date")
+    proofs = relationship("MaintenanceJobProof", back_populates="job", cascade="all, delete-orphan",
+                          order_by="MaintenanceJobProof.id")
+
+
+class MaintenanceJobProof(Base):
+    """Proof of Payment on a Maintenance Hub record (2026-12-09): picked at
+    Close Maintenance or on View Maintenance Record, kept here, and copied onto
+    the Maintenance Approvals request when it's sent for approval."""
+    __tablename__ = "maintenance_job_proofs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    job_id = Column(Integer, ForeignKey("maintenance_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(8), nullable=False)          # "image" | "pdf"
+    file_name = Column(String(255), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    data = deferred(Column(LargeBinary(length=26214400), nullable=False))
+    uploaded_by_name = Column(String(100), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    job = relationship("MaintenanceJob", back_populates="proofs")
+
+
+class MaintenanceJobLog(Base):
+    """Active Maintenance's daily note (2026-12-08): one per record per day,
+    every day (Sundays too) from the Start Date while the record is Active."""
+    __tablename__ = "maintenance_job_logs"
+    __table_args__ = (UniqueConstraint("job_id", "log_date", name="uq_maintenance_job_logs_day"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    job_id = Column(Integer, ForeignKey("maintenance_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    log_date = Column(Date, nullable=False)                  # the day it's about (IST)
+    note = Column(Text, nullable=False)
+    late = Column(Boolean, nullable=False, default=False)    # written after that day
+    written_by = Column(String(200))
+    written_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    edited_by = Column(String(200), nullable=True)
+    edited_at = Column(DateTime, nullable=True)
+
+    job = relationship("MaintenanceJob", back_populates="logs")
+
+
+class DocumentMovement(Base):
+    """Connect → Document Movement (2026-12-09): documents handed from one
+    person to another (e.g. the RC to the Yard Coordinator for the RTO).
+    sent → received (receiver confirms) → returning (receiver hands back) →
+    returned (sender confirms). Not coming back: sent → kept."""
+    __tablename__ = "document_movements"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    sender_id = Column(Integer, nullable=True, index=True)        # staff.id
+    sender_name = Column(String(100), nullable=False)
+    receiver_id = Column(Integer, nullable=False, index=True)     # staff.id
+    receiver_name = Column(String(100), nullable=False)
+    truck_id = Column(Integer, nullable=True)                     # optional: whose papers
+    truck_reg = Column(String(30), nullable=True)
+    reason = Column(Text, nullable=False)
+    sent_date = Column(Date, nullable=False)
+    needs_return = Column(Boolean, nullable=False, default=True)
+    expected_return = Column(Date, nullable=True)
+    status = Column(String(20), nullable=False, default="sent", index=True)
+    received_at = Column(DateTime, nullable=True)
+    handed_back_at = Column(DateTime, nullable=True)
+    hand_back_note = Column(Text, nullable=True)
+    returned_at = Column(DateTime, nullable=True)
+    returned_by_name = Column(String(100), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime, nullable=True)
+    deleted_at = Column(DateTime, nullable=True)
+
+    items = relationship("DocumentMovementItem", cascade="all, delete-orphan", order_by="DocumentMovementItem.id")
+
+
+class DocumentMovementEditEvent(Base):
+    """Document Movement → Edit History (2026-12-09): every action on a
+    movement — who, when and what changed. Kept after a delete (no FK)."""
+    __tablename__ = "document_movement_edit_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    movement_id = Column(Integer, nullable=False, index=True)
+    record = Column(String(20), nullable=False)               # DM-0001
+    truck = Column(String(30), nullable=True)
+    event = Column(String(80), nullable=False)
+    details = Column(Text, nullable=True)
+    actor_name = Column(String(100), nullable=True)
+    actor_role = Column(String(60), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False, index=True)
+
+
+class DocumentMovementItem(Base):
+    __tablename__ = "document_movement_items"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    movement_id = Column(Integer, ForeignKey("document_movements.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(80), nullable=False)            # RC, Insurance, … or typed
+    doc_number = Column(String(80), nullable=False)      # the document's own ID
+
+
+class MaintenanceHubEditEvent(Base):
+    """Maintenance Hub → Edit History (2026-12-09): every action on Assign,
+    Active, Resolved and In Trip Maintenance — who, when, on which record and
+    what changed. Kept when the record or trip is deleted (no foreign keys)."""
+    __tablename__ = "maintenance_hub_edit_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    page = Column(String(20), nullable=False, index=True)     # assign / active / resolved / in-trip
+    record = Column(String(40), nullable=True)                # MNT-0002 or TRP-2924
+    job_id = Column(Integer, nullable=True, index=True)
+    trip_id = Column(Integer, nullable=True, index=True)
+    truck = Column(String(40), nullable=True)                 # registration
+    event = Column(String(80), nullable=False)
+    details = Column(Text, nullable=True)                     # what changed, one change per line
+    actor_name = Column(String(100), nullable=True)
+    actor_role = Column(String(60), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False, index=True)
+
+
+class MaintenanceJobLine(Base):
+    """One repair on a MaintenanceJob: its quoted cost, where and who."""
+    __tablename__ = "maintenance_job_lines"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    job_id = Column(Integer, ForeignKey("maintenance_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    position = Column(Integer, nullable=False, default=0)
+    repair_type = Column(String(200), nullable=False)
+    quoted_cost = Column(Numeric(12, 2), nullable=True)     # None = not known yet
+    # Filled in at Close Maintenance:
+    actual_cost = Column(Numeric(12, 2), nullable=True)
+    not_done = Column(Boolean, nullable=False, default=False)          # quoted, but not needed
+    added_at_close = Column(Boolean, nullable=False, default=False)    # found during the work, no quote
+    # Missed out at close, added with the bill on Enter Bill Details (2026-12-09);
+    # also added_at_close (an additional repair everywhere else).
+    added_at_bill = Column(Boolean, nullable=False, default=False, server_default="0")
+    # A repair found during the work can be under another Maintenance Type
+    # (2026-12-09); None = the record's own type.
+    maintenance_type = Column(String(100), nullable=True)
+    over_reason = Column(Text, nullable=True)                          # why over 10% above the quote
+    invoice_number = Column(String(100), nullable=True)
+    invoice_date = Column(Date, nullable=True)
+    # Enter Bill Details (2026-12-09): the day the bill reached us.
+    bill_received_date = Column(Date, nullable=True)
+    maintenance_location = Column(String(200), nullable=True)
+    maintenance_by_type = Column(String(12), nullable=True)  # Vendor / Individual
+    vendor_id = Column(Integer, ForeignKey("vendors.id", ondelete="SET NULL"), nullable=True)
+    maintenance_by = Column(String(200), nullable=True)      # vendor name snapshot or the individual
+
+    job = relationship("MaintenanceJob", back_populates="lines")
+
+
+class RememberedEntry(Base):
+    """A value someone typed into a "remembered" box (2026-12-08: Maintenance
+    Location on Create Maintenance Record). One list per box, shared by
+    everyone: it drops down as they type, and anyone can remove an entry."""
+    __tablename__ = "remembered_entries"
+    __table_args__ = (UniqueConstraint("list_name", "value", name="uq_remembered_list_value"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    list_name = Column(String(50), nullable=False, index=True)
+    value = Column(String(200), nullable=False)
+    created_by = Column(String(200))
+    last_used_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    # Newest first: each use takes the next number (timestamps tie within a second).
+    seq = Column(Integer, nullable=False, default=0, index=True)
+
+
 class VendorCategory(Base):
     __tablename__ = "vendor_categories"
 
@@ -1944,6 +2184,8 @@ class CfsYardEntry(Base):
     name = Column(String(200), nullable=False)
     address = Column(String(500), nullable=True)      # Our Facilities: optional street address
     lat = Column(Numeric(9, 6), nullable=True)         # Our Facilities: optional map pin (both or neither)
+    # Optional PIN code: the facility shows up when a PIN is typed in a place box (places.search_pin).
+    pincode = Column(String(10), nullable=True)
     # What the map calls the pinned spot (Geoapify, looked up once when the pin is set).
     pin_label = Column(String(300), nullable=True)
     lon = Column(Numeric(9, 6), nullable=True)

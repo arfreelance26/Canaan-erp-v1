@@ -143,7 +143,7 @@ def _driver_record(db: Session, search: str, today: date, role: str = "", opts: 
                           ("Pending audit", "num"), ("Under review", "num")], rows_all,
                          total=["TOTAL", "", len(every), net_all, ac["Verified"], ac["Pending audit"], ac["Under Review"]])],
         "notes": ["The Driver Based Record page: trips Accounts has verified, with a trip sheet, by trip date.",
-                  "Net payable per trip = regular pay − (advance − driver expenses), the Salary Record's rule; a Return Trip without "
+                  "Net payable per trip = regular pay − (advance − driver expenses), the Salary Record's rule; a Return Load without "
                   "batta pays no batta (amber) but its advance is still taken off.",
                   "Audit = the Auditor's badge: Verified, Under Review (flagged), Returned (corrected, back to the Auditor), "
                   "Re-Verification, or Pending audit."],

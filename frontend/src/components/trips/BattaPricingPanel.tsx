@@ -233,7 +233,7 @@ export function BattaPricingPanel({
               <BattaLine amount={ready.defaultRate} how="Default Batta for this trip type and container" currentBatta={currentBatta} onUse={onUse} card />
             ) : ready.mode !== "percent" ? (
               <p className="rounded-xl border border-dashed border-separator-border px-3 py-2.5 text-caption-1-medium text-text-tertiary">
-                {ready.mode === "return" ? "Return Trips aren't given a batta from the price."
+                {ready.mode === "return" ? "Return Loads aren't given a batta from the price."
                   : ready.mode === "custom" ? "This trip's batta is Custom, so the price doesn't set it."
                   : "No Default Batta rate for this trip type and container."}
               </p>

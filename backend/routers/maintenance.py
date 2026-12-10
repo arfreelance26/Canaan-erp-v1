@@ -18,6 +18,7 @@ from websocket_manager import emit
 from routers.deletion_approvals import auto_reject_stale_requests
 from security import get_current_user, TokenUser, require_roles
 from read_memo import per_pass
+from activity_tracker import today_ist
 
 router = APIRouter(tags=["Maintenance"])
 
@@ -235,6 +236,13 @@ def _clean_items(db: Session, items: list[dict], *, need_cost: bool = True) -> l
                 raise HTTPException(400, f"Enter the cost for {name}.")
         elif Decimal(str(cost)) < 0:
             raise HTTPException(400, f"The cost for {name} can't be negative.")
+        received, invoiced = item.get("bill_received_date"), item.get("invoice_date")
+        received = date.fromisoformat(received) if isinstance(received, str) and received else received or None
+        invoiced = date.fromisoformat(invoiced) if isinstance(invoiced, str) and invoiced else invoiced or None
+        if received and received > today_ist():
+            raise HTTPException(400, f"{name}: the Bill Received Date can't be in the future.")
+        if received and invoiced and received < invoiced:
+            raise HTTPException(400, f"{name}: the bill can't be received before its Invoice Date.")
         cleaned.append(_apply_maintenance_by(db, {**item, "repair_type": name[:200]}))
     return cleaned
 
@@ -466,9 +474,9 @@ def update_maintenance_record(record_id: int, payload: schemas.MaintenanceRecord
     record = db.query(models.MaintenanceRecord).with_for_update().filter(models.MaintenanceRecord.id == record_id).first()
     if not record:
         raise HTTPException(404, "Maintenance record not found")
-    # Maintenance fixes an in-trip repair of a sent-back set straight away (it's verified again after).
-    from routers.maintenance_requests import sent_back_fix
-    if current_user.role != "Admin" and current_user.id is not None and not sent_back_fix(db, record, current_user):
+    # Sent-back in-trip expenses are fixed on In Trip Maintenance → Fix In-Trip Expenses
+    # (2026-12-09), which replaces them with a history; no direct edit for Maintenance.
+    if current_user.role != "Admin" and current_user.id is not None:
         raise HTTPException(403, "Only admins can edit maintenance records directly. Please raise an Edit Request.")
     if payload.client_version is not None and record.version != payload.client_version:
         raise HTTPException(
@@ -738,8 +746,12 @@ def create_fuel_log(payload: schemas.FuelLogCreate, db: Session = Depends(get_db
         if float(payload.litres) > 0:
             mileage = float(distance) / float(payload.litres)
             
-    log = models.FuelLog(**payload.model_dump(exclude={"entered_by_name", "source"}), distance=distance, mileage=mileage, entered_by_name=current_user.name, source="Manual Log")
+    log = models.FuelLog(**payload.model_dump(exclude={"entered_by_name", "source", "mileage_reason"}), distance=distance, mileage=mileage, entered_by_name=current_user.name, source="Manual Log")
     db.add(log)
+    db.flush()
+    # Worse than the truck's normal: marked with the reason; much worse - Admins alerted.
+    import fuel_check
+    fuel_check.apply(db, log, payload.mileage_reason, current_user.name)
     db.commit()
     db.refresh(log)
     db.add(models.FuelLogEditEvent(
@@ -879,7 +891,8 @@ def update_fuel_log(log_id: int, payload: schemas.FuelLogUpdate, db: Session = D
     if duplicate:
         raise HTTPException(400, "Duplicate entry: A fuel log with the same date, quantity, and odometer already exists.")
 
-    for field, value in payload.model_dump(exclude_unset=True, exclude={"client_version", "source"}).items():
+    readings_before = (int(log.odometer or 0), float(log.litres or 0))
+    for field, value in payload.model_dump(exclude_unset=True, exclude={"client_version", "source", "mileage_reason"}).items():
         setattr(log, field, value)
     log.entered_by_name = current_user.name
     log.version = (log.version or 1) + 1
@@ -908,6 +921,12 @@ def update_fuel_log(log_id: int, payload: schemas.FuelLogUpdate, db: Session = D
             row.distance = dist
             row.mileage = (dist / float(row.litres)) if float(row.litres) > 0 and dist > 0 else 0
 
+    # The mileage check again; Admins are alerted only when the odometer or
+    # litres changed (re-saving the same fill doesn't alert twice).
+    import fuel_check
+    changed = (int(log.odometer or 0), float(log.litres or 0)) != readings_before
+    fuel_check.apply(db, log, payload.mileage_reason if payload.mileage_reason is not None else log.mileage_reason,
+                     current_user.name, notify=changed)
     db.commit()
     db.refresh(log)
     emit("fuel_updated", {})

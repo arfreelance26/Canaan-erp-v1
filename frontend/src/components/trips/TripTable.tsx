@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { RiPencilLine as Edit2, RiDeleteBinLine as Trash2, RiForbidLine as Ban, RiFileTextLine as FileText } from "@remixicon/react";
 import type { Trip } from "@/types/trip";
 import type { Driver } from "@/types/driver";
@@ -14,6 +14,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { RouteLine } from "@/components/trips/RouteLine";
 import { TripCategoryTag } from "@/components/trips/TripCategoryTag";
 import { getRouteStep, ROUTE_STEPS } from "@/lib/trip-stage";
+import { tripCustomerName } from "@/lib/trip-data";
 const PAGE_SIZE = 10;
 
 // Trip lifecycle → color/label for the row tint + status badge, in the
@@ -42,9 +43,11 @@ type TripTableProps = {
   onCloseTrip?: (trip: Trip) => void;
   closedTripIds?: Set<string>;
   emptyStateMessage?: string;
+  /** A page's own buttons, after the built-in ones (In Trip Maintenance → Enter In-Trip Expenses). */
+  extraActions?: (trip: Trip) => ReactNode;
 };
 
-export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkStarted, onMarkCompleted, onCancel, onDelete, onDeleteRequest, onCloseTrip, closedTripIds, emptyStateMessage }: TripTableProps) {
+export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkStarted, onMarkCompleted, onCancel, onDelete, onDeleteRequest, onCloseTrip, closedTripIds, emptyStateMessage, extraActions }: TripTableProps) {
   const [page, setPage] = useState(1);
 
   if (trips.length === 0) {
@@ -61,7 +64,7 @@ export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkSta
   const safePage = Math.min(page, totalPages);
   const paginatedTrips = trips.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
-  const hasActions = !!(onEdit || onMarkStarted || onMarkCompleted || onCancel || onDelete || onDeleteRequest || onCloseTrip);
+  const hasActions = !!(onEdit || onMarkStarted || onMarkCompleted || onCancel || onDelete || onDeleteRequest || onCloseTrip || extraActions);
 
   return (
     <>
@@ -111,7 +114,7 @@ export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkSta
                     {trip.tripCategory && <TripCategoryTag category={trip.tripCategory} className="mt-1 block" />}
                   </td>
                   <td className="px-4 py-3 text-text-secondary text-xs">{trip.bookingReferenceNo}</td>
-                  <td className="px-4 py-3 text-text-secondary">{(customer?.name ?? trip.shipperConsignee) || "—"}</td>
+                  <td className="px-4 py-3 text-text-secondary">{tripCustomerName(trip, customer) || "—"}</td>
                   <td className="px-4 py-3 text-text-secondary">
                     {trip.origin} <span className="text-text-tertiary">→</span> {trip.destination}
                   </td>
@@ -214,6 +217,7 @@ export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkSta
                             </button>
                           )
                         )}
+                        {extraActions?.(trip)}
                       </div>
                     </td>
                   )}

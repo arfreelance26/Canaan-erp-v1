@@ -1,4 +1,5 @@
 "use client";
+import { cargoLabel } from "@/lib/trip-data";
 
 import { useEffect, useState, useMemo } from "react";
 import { RiDownloadLine as Download, RiBookOpenLine as BookOpen } from "@remixicon/react";
@@ -435,7 +436,7 @@ export function AdvanceRecordDialog({ open, onClose, driver, trips, trucks, onSh
                     <td className="px-3 py-2.5 font-mono text-text-primary">{row.containerNo}</td>
                     <td className="px-3 py-2.5 text-text-secondary">{fmtDate(row.bookingDate)}</td>
                     <td className="px-3 py-2.5 text-text-secondary">{row.tripCategory}</td>
-                    <td className="px-3 py-2.5 text-text-secondary">{row.cargoClassification}</td>
+                    <td className="px-3 py-2.5 text-text-secondary">{cargoLabel(row.cargoClassification)}</td>
                     <td className="px-3 py-2.5 text-text-primary max-w-[130px] truncate">{row.origin}</td>
                     <td className="px-3 py-2.5 text-text-primary max-w-[130px] truncate">{row.destination}</td>
                     <td className="px-3 py-2.5 text-right text-text-primary">

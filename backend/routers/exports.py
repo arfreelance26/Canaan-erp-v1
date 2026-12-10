@@ -223,7 +223,7 @@ def export_maintenance_records(
     # One row per repair (a record can hold several, each with its own cost,
     # place, vendor and invoice); the record's own total sits on each row.
     headers = ["Truck ID", "Registration Number", "Start Date", "End Date", "Maintenance Type", "Repair Type",
-               "Compliant", "Location", "Maintenance By", "Invoice Number", "Invoice Date", "Remarks", "Odometer", "User Modified", "Source",
+               "Compliant", "Location", "Maintenance By", "Invoice Number", "Invoice Date", "Bill Received Date", "Remarks", "Odometer", "User Modified", "Source",
                "Repair Cost", "Record Total", "Proof of Payment Files"]
     data = []
     for r in records:
@@ -233,7 +233,7 @@ def export_maintenance_records(
                 continue
             data.append([r.truck.truck_id, r.truck.registration_number, r.date, r.maintenance_end_date, r.maintenance_type,
                          get("repair_type"), r.compliant, get("maintenance_location"), get("maintenance_by"), get("invoice_number"),
-                         get("invoice_date"), r.description, r.odometer, r.entered_by_name, r.source, get("cost"), r.cost,
+                         get("invoice_date"), get("bill_received_date"), r.description, r.odometer, r.entered_by_name, r.source, get("cost"), r.cost,
                          int(proof_counts.get(r.id, 0))])
     truck_part = f"_{records[0].truck.registration_number}" if truck_id and records else ""
     if vendor_id:
@@ -500,7 +500,8 @@ def _resource_opts(kind, current_user, from_date, to_date, year, resource_type, 
     # stage / category: the trip pages' pills and Trip Category (trip_pages_report.py); user_id:
     # Trip Reconciliation shows a Trip Sheet Register their own edit requests, as the page does.
     return {"start": start, "end": end, "year": year, "rtype": resource_type or "",
-            "stage": stage or "", "category": trip_category or "", "user_id": current_user.id}
+            "stage": stage or "", "category": trip_category or "", "user_id": current_user.id,
+            "user_name": current_user.name}
 
 
 @router.get("/resource-report")
@@ -657,5 +658,5 @@ def journey_overview_report(
     import journey_overview
     head = journey_overview.find(db, trip)
     if head is None:
-        raise HTTPException(404, f"{trip.strip()} isn't on a journey: only an Outstation trip and its Return Trips are.")
+        raise HTTPException(404, f"{trip.strip()} isn't on a journey: only an Outstation trip and its Return Loads are.")
     return journey_overview.collect(db, head, current_user)

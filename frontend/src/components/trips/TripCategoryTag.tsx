@@ -1,13 +1,15 @@
 import type { TripCategory } from "@/types/trip";
 
-/** The five trip categories, with their labels and tag colours — Trip History's
+/** The trip categories, with their labels and tag colours — Trip History's
  *  filter and route tag, and the Trip Category column on Driver / Vehicle Based Record. */
 export const TRIP_CATEGORIES: { value: TripCategory; label: string; tag: string }[] = [
-  { value: "OUTSTATION",  label: "Outstation",  tag: "bg-accent-surface text-accent-text" },
+  { value: "IMPORT TRIP (OUTSTATION)", label: "Import Trip (Outstation)", tag: "bg-accent-surface text-accent-text" },
+  { value: "EXPORT TRIP (OUTSTATION)", label: "Export Trip (Outstation)", tag: "bg-accent-surface text-accent-text" },
+  { value: "OUTSTATION",  label: "Outstation",  tag: "bg-accent-surface text-accent-text" },   // old trips
   { value: "LOCAL",       label: "Local",       tag: "bg-teal-surface text-teal-text" },
   { value: "SHIFTING",    label: "Shifting",    tag: "bg-fill-2 text-text-secondary" },
   { value: "LOCAL CFS",   label: "Local CFS",   tag: "bg-purple-surface text-purple-text" },
-  { value: "RETURN TRIP", label: "Return Trip", tag: "bg-warning-surface text-warning-text" },
+  { value: "RETURN TRIP", label: "Return Load (After Import)", tag: "bg-warning-surface text-warning-text" },
 ];
 
 /** "OUTSTATION" → "Outstation": for report titles and the like. */

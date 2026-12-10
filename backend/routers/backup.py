@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
-from sqlalchemy import LargeBinary, Text
+from sqlalchemy import LargeBinary, Text, select
 from sqlalchemy.orm import Session
 
 import models
@@ -27,77 +27,43 @@ router = APIRouter(prefix="/backup", tags=["Backup"])
 
 ADMIN_ONLY = Depends(require_roles())  # Admin always passes in require_roles()
 
-# Every model in the order we want them to appear (dependency-safe for SQL restore)
-ALL_MODELS = [
-    models.Branch,
-    models.BranchCleanerBattaFeeHistory,
-    models.BranchWorkshopBattaFeeHistory,
-    models.Truck,
-    models.TruckOdometerCorrection,
-    models.Driver,
-    models.Staff,
-    models.Customer,
-    models.CustomerOrigin,
-    models.CustomerDestination,
-    models.CustomerPricing,
-    models.FinalCustomerPricing,
-    models.Vendor,
-    models.SacCode,
-    models.TripExpenseRate,
-    models.RepairType,
-    models.MaintenanceCategory,
-    models.MaintenanceCategoryRepair,
-    models.TruckRunConfig,
-    models.TyreLayoutCostConfig,
-    models.ComplianceUpdateHistory,
-    models.TruckComplianceRecord,
-    models.TyreRangeConfig,
-    models.DriverAssignment,
-    models.Trip,
-    models.TripClosure,
-    models.TripSheet,
-    models.TripInvoice,
-    models.DriverAttendance,
-    models.DriverAttendanceRemark,
-    models.DriverAttendanceLateEntryLog,
-    models.StaffAttendance,
-    models.LeaveRequest,
-    models.MaintenanceRecord,
-    models.MaintenanceRequest,
-    models.FuelLog,
-    models.FuelBaseConfig,
-    models.AdBlueManufacturer,
-    models.AdBlueLog,
-    models.TyreInventory,
-    models.TyreFitmentRecord,
-    models.EmiRecord,
-    models.RecurringPayment,
-    models.EditApprovalRequest,
-    models.CompensationTransaction,
-    models.Notification,
-    models.NotificationRead,
-    models.AuditLog,
-    models.TripRecheckEvent,
-    models.RunningCostConfig,
-    models.RunningCostTyreEntry,
-    models.RunningCostLayoutEntry,
-    models.RunningCostTruckMetrics,
-    models.RunningCostTruckCostPerKm,
-]
+# Every table the app has, in foreign-key order (parents first) so the SQL file
+# restores cleanly. Built from the models, so a new table is backed up on its own.
+# (Until 2026-12-07 this was a hand-kept list of 55 models that had fallen behind:
+# Edit History, chat, notes, Default Batta, holidays... were never backed up.)
+def all_tables():
+    return list(models.Base.metadata.sorted_tables)
+
+
+# Binary columns that are a record's own content, not an uploaded file: they go
+# into the SQL backup (as hex). Chat message bodies are stored encrypted here.
+CONTENT_BINARY = {("chat_messages", "ciphertext")}
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _exportable_columns(model):
-    """Return column names that are safe for spreadsheet / SQL export (skip BLOBs)."""
-    return [c for c in model.__table__.columns if not isinstance(c.type, LargeBinary)]
+def _is_binary(col) -> bool:
+    return isinstance(col.type, LargeBinary)
 
 
-def _blob_columns(model):
-    """Return the LargeBinary (file) column names on a model."""
-    return [c.name for c in model.__table__.columns if isinstance(c.type, LargeBinary)]
+def _exportable_columns(table):
+    """Columns for the spreadsheet: everything but binary (files / encrypted bodies)."""
+    return [c for c in table.columns if not _is_binary(c)]
+
+
+def _sql_columns(table):
+    """Columns for the SQL file: everything but uploaded files. A file column that
+    can't be empty is kept with an empty value (the file itself is in the files ZIP),
+    so the row still restores."""
+    return [c for c in table.columns
+            if not _is_binary(c) or (table.name, c.name) in CONTENT_BINARY or not c.nullable]
+
+
+def _file_columns(table):
+    """Binary columns holding uploaded files (what the files ZIP carries)."""
+    return [c.name for c in table.columns if _is_binary(c) and (table.name, c.name) not in CONTENT_BINARY]
 
 
 # Blob column → the column that stores its original filename (mirror of files.py FILENAME_COL).
@@ -123,20 +89,10 @@ BLOB_FILENAME_COL: dict[str, str] = {
     "proof_data":                        "proof_file_name",  # tyre_inventory (Proof of Payment/Invoice)
 }
 
-# Models that hold uploaded file blobs, with the folder name used inside the ZIP.
-BLOB_MODELS = [
-    (models.Truck,    "trucks"),
-    (models.Driver,   "drivers"),
-    (models.Staff,    "staff"),
-    (models.Customer, "customers"),
-    # Proof of Payment files on maintenance records. Files ZIP only — not in the
-    # SQL/Excel dumps, which skip file bytes (and `data` is NOT NULL, so a
-    # bytes-less INSERT couldn't be restored anyway).
-    (models.MaintenanceProof, "maintenance_proofs"),
-    (models.TruckComplianceRecord, "truck_compliance_records"),
-    (models.TyreInventory, "tyre_inventory"),
-    (models.MaintenanceRequestProof, "maintenance_request_proofs"),
-]
+# Tables that hold uploaded files (folder name in the ZIP = table name):
+# every table with a file column, found from the models.
+def file_tables():
+    return [t for t in all_tables() if _file_columns(t)]
 
 
 def _safe_filename(name: str) -> str:
@@ -160,6 +116,8 @@ def _serialize_sql(value: Any) -> str:
     """Return a SQL-literal string for a Python value."""
     if value is None:
         return "NULL"
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "X'" + bytes(value).hex() + "'" if len(value) else "''"
     if isinstance(value, bool):
         return "1" if value else "0"
     if isinstance(value, (int, float)):
@@ -189,17 +147,23 @@ def build_excel_bytes(db: Session) -> bytes:
     wb = Workbook()
     wb.remove(wb.active)
 
-    for model in ALL_MODELS:
-        table_name = model.__tablename__
-        columns = _exportable_columns(model)
-        col_names = [c.name for c in columns]
+    used: set[str] = set()
+    for table in all_tables():
+        table_name = table.name
+        columns = _exportable_columns(table)
         headers = [c.name.replace("_", " ").title() for c in columns]
 
-        rows_raw = db.query(model).all()
-        rows = [[_serialize_xlsx(getattr(obj, col)) for col in col_names] for obj in rows_raw]
+        rows_raw = db.execute(select(*columns)).all()
+        rows = [[_serialize_xlsx(v) for v in r] for r in rows_raw]
 
-        # Sheet name: max 31 chars, no forbidden chars
+        # Sheet name: max 31 chars, no forbidden chars, never twice (long names cut to the same 31)
         safe_name = "".join(ch for ch in table_name if ch not in ':\\/?*[]')[:31]
+        n = 2
+        while safe_name.lower() in used:
+            tail = f"~{n}"
+            safe_name = safe_name[:31 - len(tail)] + tail
+            n += 1
+        used.add(safe_name.lower())
         ws = wb.create_sheet(title=safe_name)
         ws.append(headers)
         for row in rows:
@@ -245,12 +209,14 @@ def build_sql_bytes(db: Session) -> bytes:
     lines.append("SET NAMES utf8mb4;")
     lines.append("")
 
-    for model in ALL_MODELS:
-        table_name = model.__tablename__
-        columns = _exportable_columns(model)
+    for table in all_tables():
+        table_name = table.name
+        columns = _sql_columns(table)
         col_names = [c.name for c in columns]
+        keep = [(table_name, c.name) in CONTENT_BINARY for c in columns]
+        blank = [_is_binary(c) and not k for c, k in zip(columns, keep)]
 
-        rows_raw = db.query(model).all()
+        rows_raw = db.execute(select(*columns)).all()
         if not rows_raw:
             lines.append(f"-- Table `{table_name}`: (empty)")
             lines.append("")
@@ -259,8 +225,8 @@ def build_sql_bytes(db: Session) -> bytes:
         lines.append(f"-- Table: {table_name} ({len(rows_raw)} rows)")
         col_list = ", ".join(f"`{c}`" for c in col_names)
 
-        for obj in rows_raw:
-            values = ", ".join(_serialize_sql(getattr(obj, col)) for col in col_names)
+        for r in rows_raw:
+            values = ", ".join("''" if blank[i] else _serialize_sql(v) for i, v in enumerate(r))
             lines.append(f"INSERT INTO `{table_name}` ({col_list}) VALUES ({values});")
 
         lines.append("")
@@ -297,18 +263,24 @@ def build_files_zip_bytes(db: Session) -> bytes:
     manifest = ["entity,record_id,field,filename,bytes"]
 
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for model, entity in BLOB_MODELS:
-            blob_cols = _blob_columns(model)
-            if not blob_cols:
-                continue
-            for record in db.query(model).all():
-                pk = getattr(record, "id", None)
+        for table in file_tables():
+            entity = table.name
+            blob_cols = _file_columns(table)
+            names = {col: BLOB_FILENAME_COL.get(col) for col in blob_cols}
+            for col, nc in list(names.items()):
+                if nc is None or nc not in table.columns.keys():
+                    names[col] = None
+            key = list(table.primary_key.columns)[0]     # id (trip_id on party_halt_recoveries)
+            wanted = [key.label("_pk"), *[table.c[c] for c in blob_cols],
+                      *[table.c[n] for n in {n for n in names.values() if n}]]
+            for record in db.execute(select(*wanted)).mappings():
+                pk = record["_pk"]
                 for col in blob_cols:
-                    data = getattr(record, col, None)
+                    data = record[col]
                     if not data:
                         continue  # no file stored in this column for this record
-                    name_col = BLOB_FILENAME_COL.get(col)
-                    original = (getattr(record, name_col, None) if name_col else None) or f"{col}.bin"
+                    name_col = names[col]
+                    original = (record[name_col] if name_col else None) or f"{col}.bin"
                     safe = _safe_filename(original)
                     # Prefix with the blob column so two fields sharing a filename never collide.
                     arcname = f"{entity}/{pk}/{col}__{safe}"

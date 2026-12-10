@@ -5,6 +5,7 @@ import { setVisibleInterval } from "@/lib/visible-interval";
 import { useState, useRef, useEffect, useCallback, memo } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { RiGasStationLine as FuelIcon, RiFileTransferLine as DocMoveIcon } from "@remixicon/react";
 import { RiHome5Line as Home, RiArrowRightSLine as ChevronRight, RiNotification3Line as Bell, RiArrowDownSLine as ChevronDown, RiCalendarScheduleLine as CalendarClock, RiUserLine as User, RiAlertLine as AlertTriangle, RiMessage3Line as MessageSquare, RiMenuLine as Menu, RiToolsLine as Wrench, RiArrowGoBackLine as RotateCcw, RiSunFoggyLine as Sunrise, RiCloseLine as XIcon } from "@remixicon/react";
 import { EXTRA_PAGE_LABELS, sidebarSections } from "@/lib/nav-config";
 import { cn } from "@/lib/utils";
@@ -15,12 +16,12 @@ import { CalculatorButton } from "./CalculatorButton";
 import { AlertsButton } from "./AlertsButton";
 import { UniversalSearch } from "./UniversalSearch";
 import { PrivacyNoticeButton } from "./PrivacyNoticeButton";
-import { attendanceApi, editApprovalsApi, deletionApprovalsApi, maintenanceRequestsApi, notificationsApi, type ResentInTripSet, type SentBackSet } from "@/lib/api";
+import { attendanceApi, documentMovementsApi, editApprovalsApi, deletionApprovalsApi, maintenanceRequestsApi, notificationsApi, type DocumentMovementAction, type ResentInTripSet, type SentBackSet } from "@/lib/api";
 import { SCHEDULED_REMIND_DAYS, type MaintenanceRequest } from "@/types/maintenance-request";
 import type { LeaveRequest } from "@/types/leave-request";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { formatDate } from "@/lib/format-date";
-import { useNotifications, maintenanceAlertHref, reverificationAlertHref } from "@/context/NotificationContext";
+import { useNotifications, fuelAlertHref, maintenanceAlertHref, reverificationAlertHref } from "@/context/NotificationContext";
 import { useOpenShift } from "@/hooks/useOpenShift";
 import { CloseShiftBeforeLogoutDialog } from "./CloseShiftBeforeLogoutDialog";
 // import { useChat } from "@/context/ChatContext"; // Next phase
@@ -153,6 +154,8 @@ const BELL_KEY = {
   km: (a: Alerted) => (a.serverId != null ? `km-${a.serverId}` : `km-${a.tripDbId}-${a.alertedAt}`),
   leave: (r: Keyed) => `leave-${r.id}`,
   mine: (n: { key: string }) => `mine-${n.key}`,
+  // Per step, so the next step (got it → hand back → confirm) shows again.
+  docMove: (m: { id: number; action: string }) => `docmove-${m.id}-${m.action}`,
 };
 
 /** The × on a bell row (shows on hover; always on phones). */
@@ -230,7 +233,7 @@ type MaintenanceRequestNotif = {
   registration: string;
   maintenanceType: string;
   cost: number;
-  source: "Web" | "Trip Sheet";
+  source: "Web" | "Trip Sheet" | "Maintenance Hub";
   createdAt: string;
   /** An in-trip repair recorded straight away: a notice to check, not to approve. */
   inTrip?: boolean;
@@ -297,6 +300,8 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
   // In-trip repair sets sent back to fix (Admin / Maintenance): stays until marked complete again.
   const [sentBackSets, setSentBackSets] = useState<SentBackSet[]>([]);
   const [resentSets, setResentSets] = useState<ResentInTripSet[]>([]);   // Accounts + Admin
+  // Document Movement: documents waiting for this person (confirm, confirm the return, late).
+  const [docMoves, setDocMoves] = useState<DocumentMovementAction[]>([]);
   // Items this person removed from the bell (BELL_KEY), saved on the server.
   const [bellHidden, setBellHidden] = useState<Set<string>>(() => new Set());
 
@@ -386,7 +391,9 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
           id: r.id, submittedByName: r.submittedByName, registration: r.registrationNumber || r.truckIdStr,
           maintenanceType: r.maintenanceType, cost: r.cost, source: r.source, createdAt: r.createdAt,
         })),
-        ...sets.map((set) => ({
+        // "No expenses" sets (most come automatically at Sheet Received) aren't bell-worthy:
+        // they wait on Maintenance Approvals → In-Trip Expenses and in Trip Verification.
+        ...sets.filter((set) => !set.noExpenses).map((set) => ({
           id: `set-${set.tripId}`, submittedByName: set.completedBy ?? "", registration: set.registrationNumber || set.vehicleId,
           maintenanceType: `${set.repairCount} in-trip repair${set.repairCount === 1 ? "" : "s"}`, cost: set.totalCost,
           source: "Web" as const, createdAt: set.completedAt ?? "", inTrip: true, tripIdStr: set.tripIdStr,
@@ -485,6 +492,17 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
     loadMyWaitingJobs();
     return setVisibleInterval(loadMyWaitingJobs, 60_000);
   }, [loadMyWaitingJobs]);
+
+  const canMoveDocs = user != null && user.softwareDesignation !== "Auditor";
+  const loadDocMoves = useCallback(() => {
+    if (!canMoveDocs) { setDocMoves([]); return; }
+    documentMovementsApi.myActions().then((v) => setDocMoves((p) => sameOr(p, v))).catch(() => {});
+  }, [canMoveDocs]);
+  useEffect(() => {
+    loadDocMoves();
+    return setVisibleInterval(loadDocMoves, 60_000);
+  }, [loadDocMoves]);
+  useWebSocketEvent("document_movement_updated", () => loadDocMoves());
 
   const canFixSentBack = isAdmin || isMaintenance;
   const loadSentBack = useCallback(() => {
@@ -767,6 +785,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
   const bellMaintRequests = maintRequestNotifs.filter((n) => shown(BELL_KEY.maintReq(n)));
   const bellWaitingJobs = myWaitingJobs.filter((j) => shown(BELL_KEY.sched(j)));
   const bellSentBack = sentBackSets.filter((x) => shown(BELL_KEY.sentBack(x)));
+  const bellDocMoves = docMoves.filter((m) => shown(BELL_KEY.docMove(m)));
   const bellResent = resentSets.filter((x) => shown(BELL_KEY.resent(x)));
   const bellSummary = summaryAlerts.filter((a) => shown(BELL_KEY.summary(a)));
   const bellReverify = reverificationAlerts.filter((a) => shown(BELL_KEY.reverify(a)));
@@ -775,6 +794,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
     ...bellNotices.map(BELL_KEY.notice),
     ...((isAdmin || isFleetManager) ? recentEditRequestNotifs.map(BELL_KEY.edit) : []),
     ...bellMaintRequests.map(BELL_KEY.maintReq), ...bellWaitingJobs.map(BELL_KEY.sched), ...bellSentBack.map(BELL_KEY.sentBack),
+    ...bellDocMoves.map(BELL_KEY.docMove),
     ...bellResent.map(BELL_KEY.resent),
     ...(isAdmin ? recentDeletionRequestNotifs.map(BELL_KEY.deletion) : []),
     ...bellSummary.map(BELL_KEY.summary), ...bellReverify.map(BELL_KEY.reverify), ...bellMaintAlerts.map(BELL_KEY.maintAlert),
@@ -938,6 +958,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
               bellSummary.length +
               bellMaintRequests.length +
               bellWaitingJobs.length +
+              bellDocMoves.length +
               bellSentBack.length +
               bellResent.length +
               (isAdmin ? recentLeaveRequests.length + recentDeletionRequestNotifs.length : 0) +
@@ -979,6 +1000,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                     bellSummary.length +
                     bellMaintRequests.length +
                     bellWaitingJobs.length +
+                    bellDocMoves.length +
                     bellSentBack.length +
                     bellResent.length +
                     (isAdmin ? recentLeaveRequests.length + recentEditRequestNotifs.length + recentDeletionRequestNotifs.length : 0) +
@@ -1003,7 +1025,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
               </div>
 
               {/* Body */}
-              {!isAdmin && !isFleetManager && !isFinanceManager && !isStaff && !isMaintenance && recentMyDecidedRequests.length === 0 && bellReverify.length === 0 && bellWaitingJobs.length === 0 && bellNotices.length === 0 ? (
+              {!isAdmin && !isFleetManager && !isFinanceManager && !isStaff && !isMaintenance && recentMyDecidedRequests.length === 0 && bellReverify.length === 0 && bellWaitingJobs.length === 0 && bellDocMoves.length === 0 && bellNotices.length === 0 ? (
                 <EmptyState size="compact" illustration="inbox-empty" title="No notifications yet" description="Role-specific alerts coming soon" />
               ) : (
                 <div className="max-h-[420px] overflow-y-auto">
@@ -1133,7 +1155,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                           <li key={`maint-req-${n.id}`} className="group/row relative">
                             <button
                               type="button"
-                              onClick={() => { setIsNotifOpen(false); router.push("/attendance/maintenance-approvals"); }}
+                              onClick={() => { setIsNotifOpen(false); router.push(n.inTrip ? "/maintenance/in-trip" : "/attendance/maintenance-approvals"); }}
                               className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-accent-surface-strong/60"
                             >
                               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-surface-strong">
@@ -1168,6 +1190,43 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                     </div>
                   )}
 
+                  {/* ── Document Movement — documents waiting for this person. ── */}
+                  {bellDocMoves.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between pr-4">
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-accent-text">Document movement</p>
+                        <span className="pt-2"><BellClear onClick={() => hideFromBell(bellDocMoves.map(BELL_KEY.docMove))} /></span>
+                      </div>
+                      <ul className="divide-y divide-separator-border">
+                        {bellDocMoves.slice(0, NOTIF_ROW_CAP).map((m) => (
+                          <li key={BELL_KEY.docMove(m)} className="group/row relative">
+                            <button
+                              type="button"
+                              onClick={() => { setIsNotifOpen(false); router.push("/connect/document-movement"); }}
+                              className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-accent-surface-strong/60"
+                            >
+                              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${m.late ? "bg-danger-surface-strong" : "bg-accent-surface-strong"}`}>
+                                <DocMoveIcon className={`h-3.5 w-3.5 ${m.late ? "text-danger-text" : "text-accent-text"}`} />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[12px] font-semibold text-text-primary">
+                                  {m.action === "receive" ? `${m.sender_name} gave you documents: confirm you got them`
+                                    : m.action === "confirm_return" ? `${m.receiver_name} handed documents back: confirm you have them`
+                                    : "Documents are late going back"}
+                                </p>
+                                <p className="truncate text-[11px] text-text-secondary">
+                                  <span className="font-semibold">{m.code}</span> · {m.items.map((i) => i.name).join(", ")}
+                                  {m.late && m.action === "late" ? ` · return to ${m.sender_name}` : ""}
+                                </p>
+                              </div>
+                            </button>
+                            <BellRemove onClick={() => hideFromBell([BELL_KEY.docMove(m)])} />
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
                   {/* ── Waiting for a cost — the user's own scheduled maintenance
                       jobs, a week or more without their cost. ── */}
                   {bellWaitingJobs.length > 0 && (
@@ -1181,7 +1240,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                           <li key={`sched-${j.id}`} className="group/row relative">
                             <button
                               type="button"
-                              onClick={() => { setIsNotifOpen(false); router.push(`/maintenance/trucks?search=${encodeURIComponent(j.registrationNumber || j.truckIdStr)}`); }}
+                              onClick={() => { setIsNotifOpen(false); router.push(`/maintenance/history?search=${encodeURIComponent(j.registrationNumber || j.truckIdStr)}`); }}
                               className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-teal-surface-strong/60"
                             >
                               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-teal-surface-strong">
@@ -1203,11 +1262,11 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                       <div className="border-t border-separator-border px-4 py-2.5">
                         <button
                           type="button"
-                          onClick={() => { setIsNotifOpen(false); router.push("/maintenance/trucks"); }}
+                          onClick={() => { setIsNotifOpen(false); router.push("/maintenance/history"); }}
                           className="text-caption-1-medium text-teal-text transition-colors hover:text-teal-text-strong"
                         >
                           {bellWaitingJobs.length > NOTIF_ROW_CAP
-                            ? `+${bellWaitingJobs.length - NOTIF_ROW_CAP} more — open Truck Maintenance →`
+                            ? `+${bellWaitingJobs.length - NOTIF_ROW_CAP} more — open Maintenance History →`
                             : "Add costs in Scheduled Records →"}
                         </button>
                       </div>
@@ -1275,7 +1334,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                           <li key={`sentback-${s.tripId}`} className="group/row relative">
                             <button
                               type="button"
-                              onClick={() => { setIsNotifOpen(false); router.push(`/maintenance/trucks?search=${encodeURIComponent(s.registrationNumber || s.truckId)}`); }}
+                              onClick={() => { setIsNotifOpen(false); router.push(`/maintenance/in-trip?tab=rejected&search=${encodeURIComponent(s.tripCode)}`); }}
                               className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-danger-surface-strong/60"
                             >
                               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-danger-surface-strong">
@@ -1283,7 +1342,9 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                               </div>
                               <div className="min-w-0 flex-1">
                                 <p className="text-[12px] font-semibold text-text-primary">
-                                  Fix <span className="text-danger-text">{s.tripCode}</span>&apos;s {s.repairCount} in-trip repair{s.repairCount === 1 ? "" : "s"}
+                                  {s.repairCount > 0
+                                    ? <>Fix <span className="text-danger-text">{s.tripCode}</span>&apos;s {s.repairCount} in-trip repair{s.repairCount === 1 ? "" : "s"}</>
+                                    : <>Enter <span className="text-danger-text">{s.tripCode}</span>&apos;s in-trip expenses</>}
                                 </p>
                                 <p className="truncate text-[11px] text-text-secondary">
                                   <span className="font-semibold">{s.registrationNumber || s.truckId}</span>
@@ -1301,10 +1362,10 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                         <div className="border-t border-separator-border px-4 py-2.5">
                           <button
                             type="button"
-                            onClick={() => { setIsNotifOpen(false); router.push("/maintenance/trucks"); }}
+                            onClick={() => { setIsNotifOpen(false); router.push("/maintenance/in-trip?tab=rejected"); }}
                             className="text-caption-1-medium text-danger-text transition-colors hover:text-danger-text-strong"
                           >
-                            +{bellSentBack.length - NOTIF_ROW_CAP} more — open Truck Maintenance →
+                            +{bellSentBack.length - NOTIF_ROW_CAP} more — open In Trip Maintenance →
                           </button>
                         </div>
                       )}
@@ -1462,12 +1523,73 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                     return (
                     <div>
                       <div className="flex items-center justify-between pr-4">
-                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-danger-text">Maintenance Alerts</p>
+                        <p className="px-4 pt-3 pb-1 text-caption-2-semibold text-danger-text">{bellMaintAlerts.every((a) => a.kind === "fuel") ? "Diesel Alerts" : bellMaintAlerts.some((a) => a.kind === "fuel") ? "Maintenance & Diesel Alerts" : "Maintenance Alerts"}</p>
                         <span className="pt-2"><BellClear onClick={() => hideFromBell(bellMaintAlerts.map(BELL_KEY.maintAlert))} /></span>
                       </div>
                       <ul className="divide-y divide-separator-border">
                         {shown.map((alert) => {
                           const due = alert.kind === "due";
+                          // A diesel fill saved well below the truck's normal mileage (backend fuel_check.py).
+                          if (alert.kind === "fuel") {
+                            return (
+                            <li key={`maint-${alert.serverId}`} className="group/row relative">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  dismissMaintenanceAlert(alert.serverId);
+                                  setIsNotifOpen(false);
+                                  router.push(fuelAlertHref(alert.registration));
+                                }}
+                                className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-danger-surface-strong/60"
+                              >
+                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-danger-surface-strong">
+                                  <FuelIcon className="h-3.5 w-3.5 text-danger-text" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-[12px] font-semibold text-text-primary">{alert.title}</p>
+                                  <p className="text-[11px] text-text-secondary">{alert.detail}</p>
+                                </div>
+                                <span className="shrink-0 text-right text-[10px] text-text-tertiary">
+                                  {timeAgo(alert.alertedAt)}
+                                  <br />
+                                  {fmtIST(alert.alertedAt)}
+                                </span>
+                              </button>
+                              <BellRemove onClick={() => hideFromBell([BELL_KEY.maintAlert(alert)])} />
+                            </li>
+                            );
+                          }
+                          // 6 PM reminder: Active Maintenance records without today's note.
+                          if (alert.kind === "note") {
+                            return (
+                            <li key={`maint-${alert.serverId}`} className="group/row relative">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  dismissMaintenanceAlert(alert.serverId);
+                                  setIsNotifOpen(false);
+                                  router.push("/maintenance/active");
+                                }}
+                                className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-warning-surface-strong/60"
+                              >
+                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-warning-surface-strong">
+                                  <Wrench className="h-3.5 w-3.5 text-warning-text" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-[12px] font-semibold text-text-primary">{alert.title}</p>
+                                  <p className="truncate text-[11px] text-text-secondary">{(alert.records ?? []).join(", ")}</p>
+                                  <p className="text-[11px] text-text-tertiary">Write today&apos;s note on Active Maintenance.</p>
+                                </div>
+                                <span className="shrink-0 text-right text-[10px] text-text-tertiary">
+                                  {timeAgo(alert.alertedAt)}
+                                  <br />
+                                  {fmtIST(alert.alertedAt)}
+                                </span>
+                              </button>
+                              <BellRemove onClick={() => hideFromBell([BELL_KEY.maintAlert(alert)])} />
+                            </li>
+                            );
+                          }
                           return (
                           <li key={`maint-${alert.serverId}`} className="group/row relative">
                             <button
@@ -1800,6 +1922,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
                    recentMyDecidedRequests.length === 0 &&
                    bellMaintRequests.length === 0 &&
                    bellWaitingJobs.length === 0 &&
+                   bellDocMoves.length === 0 &&
                    bellSentBack.length === 0 &&
                    bellResent.length === 0 &&
                    (isStaff || isFinanceManager || isMaintenance || (isFleetManager && recentEditRequestNotifs.length === 0) || (isAdmin && recentLeaveRequests.length === 0 && recentEditRequestNotifs.length === 0 && recentDeletionRequestNotifs.length === 0)) && (

@@ -8,7 +8,10 @@ import { EmiFormDialog, DRAFT_KEY as EMI_DRAFT_KEY } from "@/components/finance/
 import { clearFormDraft } from "@/hooks/useFormDraft";
 import { financeApi, type EmiRecordEditEventRow } from "@/lib/api";
 import type { EmiRecord } from "@/types/finance";
-import { confirmDelete, showSuccess, showError } from "@/lib/feedback";
+import { confirmDelete, showSuccess, showError, showInfo } from "@/lib/feedback";
+
+// The server's message for an EMI entry deleted while this page was open (finance.py EMI_GONE).
+const GONE = "deleted by someone else";
 import { useAutoRefresh } from "@/hooks/useAutoRefresh";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
@@ -166,7 +169,15 @@ export default function EmiTrackingPage() {
       setRecords((prev) => prev.filter((record) => record.id !== id));
       showSuccess("EMI entry deleted successfully.");
     } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : "Failed to delete EMI entry.");
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes(GONE)) {
+        // Already gone: take it off the list and reload it.
+        setRecords((prev) => prev.filter((record) => record.id !== id));
+        setRefreshKey((k) => k + 1);
+        showInfo("Someone else already deleted this EMI entry. The list has been refreshed.", "Already deleted");
+        return;
+      }
+      showError(msg || "Failed to delete EMI entry.");
     }
   }
 
@@ -185,7 +196,15 @@ export default function EmiTrackingPage() {
       }
       setDialogOpen(false);
     } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : "Failed to save EMI entry.");
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes(GONE)) {
+        setRecords((prev) => prev.filter((existing) => existing.id !== record.id));
+        setRefreshKey((k) => k + 1);
+        setDialogOpen(false);
+        showError(msg, "EMI entry no longer exists");
+        return;
+      }
+      showError(msg || "Failed to save EMI entry.");
     }
   }
 

@@ -29,8 +29,8 @@ export const TRIP_FORM_GROUPS: FieldGroup[] = [
     ["origin_state", "Origin State"], ["origin", "Origin Location"],
     ["destination_state", "Destination State"], ["destination", "Destination Location"],
     ["approx_km", "Approximate KM"], ["approx_trip_distance", "Approx Trip Distance"],
-    ["return_of_trip_id", "Return Trip of"], ["empty_km_before", "Empty run before this trip (km)"],
-    ["no_return_confirmed_by", "No Return Trip confirmed by"],
+    ["return_of_trip_id", "Return Load of"], ["empty_km_before", "Empty run before this trip (km)"],
+    ["no_return_confirmed_by", "No Return Load confirmed by"],
   ] },
   { title: "Shipping Information", fields: [
     ["shipping_line", "Shipping Line"], ["vessel_name", "Vessel Name"],
@@ -130,7 +130,7 @@ for (const g of [...TRIP_FORM_GROUPS, ...CLOSE_TRIP_GROUPS, ...TRIP_SHEET_GROUPS
   for (const [k, l] of g.fields) ALL[k] = ALL[k] ?? l;
 const EXTRA: Record<string, string> = {
   status: "Status", diesel_entries: "Diesel entries", major_repairs: "Major Repairs (old)",
-  km_basis: "Return Trip after this one?", payment_mode: "Payment Mode (old)",
+  km_basis: "Return Load after this one?", payment_mode: "Payment Mode (old)",
   customer_destination_id: "Route", use_custom_route: "Custom route", use_custom_customer: "Custom customer",
   use_yard_cfs: "Yard / CFS", origin_lat: "Origin pin", origin_lon: "Origin pin", destination_lat: "Destination pin",
   destination_lon: "Destination pin", transport_method: "Transport Method",

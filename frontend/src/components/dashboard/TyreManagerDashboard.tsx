@@ -24,7 +24,7 @@ import { PagedTbody } from "@/components/ui/PagedTbody";
 const QUICK_LINKS = [
   { label: "Tyre Management",   href: "/maintenance/tyre-management",  icon: CircleDot, color: "bg-accent-surface text-accent-text border-accent-border" },
   { label: "Tyre Inventory",    href: "/maintenance/tyre-inventory",   icon: Boxes,     color: "bg-purple-surface text-purple-text border-purple-border" },
-  { label: "Truck Maintenance", href: "/maintenance/trucks",           icon: Wrench,    color: "bg-warning-surface text-warning-text border-warning-border" },
+  { label: "Maintenance History", href: "/maintenance/history",          icon: Wrench,    color: "bg-warning-surface text-warning-text border-warning-border" },
 ];
 
 const PANEL_TONE = {

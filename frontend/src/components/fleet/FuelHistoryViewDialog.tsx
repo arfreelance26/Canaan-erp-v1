@@ -15,6 +15,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { PagedTbody } from "@/components/ui/PagedTbody";
 import { DatePickerInput } from "@/components/ui/DatePickerInput";
+import { askMileageReason, FillMileageNote, mileageCheck } from "@/components/fleet/FillMileageNote";
+import { cn } from "@/lib/utils";
 // ---------------------------------------------------------------------------
 // Edit fuel log dialog
 // Admin  → saves directly via PUT; changes apply immediately
@@ -32,12 +34,17 @@ function EditFuelLogDialog({
   isAdmin,
   onClose,
   onSaved,
+  others,
+  avgKmpl,
 }: {
   log: FuelLog;
   truck: Truck;
   isAdmin: boolean;
   onClose: () => void;
   onSaved: (patch?: EditedPatch) => void;
+  /** The truck's other fills (not this one) and average km/L: the mileage check. */
+  others: FuelLog[];
+  avgKmpl: number;
 }) {
   const [date, setDate]           = useState(log.date);
   const [odometer, setOdometer]   = useState(log.odometer);
@@ -53,6 +60,14 @@ function EditFuelLogDialog({
   async function handleSave() {
     if (!date || !odometer || !litres || !pricePerL) return;
     if (!isAdmin && !reason.trim()) return;
+    // Worse than the truck's normal: say why, or go back and fix it (fuel_check.py).
+    const check = mileageCheck(others.map((l) => ({ odo: Number(l.odometer), litres: Number(l.litres) })).filter((f) => f.odo > 0),
+      Number(odometer) || 0, Number(litres) || 0, avgKmpl);
+    let mileageReason: string | null = null;
+    if (check) {
+      mileageReason = await askMileageReason([{ label: "This fill", check }]);
+      if (mileageReason === null) return;
+    }
     setSaving(true);
     try {
       if (isAdmin) {
@@ -64,6 +79,7 @@ function EditFuelLogDialog({
           totalCost: computedTotal,
           fuelStation: station.trim() || null,
           version: log.version,
+          mileageReason,
         });
         showSuccess("Fuel log updated.");
         onSaved({
@@ -89,6 +105,7 @@ function EditFuelLogDialog({
             price_per_litre: Number(pricePerL),
             total_cost: Number(computedTotal),
             fuel_station: station.trim() || null,
+            ...(mileageReason ? { mileage_reason: mileageReason } : {}),
           },
         });
         showSuccess("Edit request submitted. Awaiting Admin approval.");
@@ -158,6 +175,9 @@ function EditFuelLogDialog({
               <input type="text" value={station} onChange={e => setStation(e.target.value)} placeholder="Optional" className={inputCls} />
             </div>
           </div>
+
+          <FillMileageNote odo={Number(odometer) || 0} litres={Number(litres) || 0} avg={avgKmpl}
+            points={others.map((l) => ({ odo: Number(l.odometer), litres: Number(l.litres) })).filter((f) => f.odo > 0)} />
 
           {/* Computed total preview */}
           <div className="rounded-lg border border-accent-border bg-accent-surface px-4 py-2.5 text-sm text-accent-text-strong">
@@ -523,9 +543,24 @@ export function FuelHistoryViewDialog({ open, onClose, truck }: FuelHistoryViewD
                             <td className="px-6 py-4 text-right">
                               {Number(log.mileage) > 0 ? (
                                 isPlausible(Number(log.mileage)) ? (
+                                  log.mileageFlag ? (
+                                    // Saved off the truck's normal (backend fuel_check.py), with its reason.
+                                    <span className="inline-flex flex-col items-end gap-0.5"
+                                      title={`${log.mileagePct != null ? `${Math.abs(log.mileagePct).toFixed(1)}% ${log.mileageFlag === "better" ? "better" : "worse"} than this truck's normal ${log.mileageNormal?.toFixed(2) ?? "?"} km/L when saved. ` : ""}Saved by ${log.mileageFlagBy || "someone"}${log.mileageReason ? `: "${log.mileageReason}"` : " with no reason"}.`}>
+                                      <span className="font-semibold text-text-primary">{Number(log.mileage).toFixed(2)} km/L</span>
+                                      <span className={cn("rounded-full px-2 py-0.5 text-caption-2-semibold",
+                                        log.mileageFlag === "alert" ? "bg-danger-surface text-danger-text"
+                                          : log.mileageFlag === "better" ? "bg-accent-surface text-accent-text" : "bg-warning-surface-strong text-warning-text")}>
+                                        {log.mileageFlag === "better"
+                                          ? `${Math.abs(log.mileagePct ?? 0).toFixed(0)}% above normal`
+                                          : log.mileagePct != null ? `${Math.abs(log.mileagePct).toFixed(0)}% below normal` : "Below normal"}
+                                      </span>
+                                    </span>
+                                  ) : (
                                   <span className="font-semibold text-text-primary">
                                     {Number(log.mileage).toFixed(2)} km/L
                                   </span>
+                                  )
                                 ) : (
                                   <span
                                     className="inline-flex flex-col items-end gap-0.5"
@@ -575,6 +610,8 @@ export function FuelHistoryViewDialog({ open, onClose, truck }: FuelHistoryViewD
           isAdmin={isAdmin}
           onClose={() => setEditLog(null)}
           onSaved={(patch) => handleEditSaved(editLog.id, patch)}
+          others={logs.filter((l) => l.id !== editLog.id)}
+          avgKmpl={Number(stats?.averageMileage) || 0}
         />
       )}
     </Dialog>

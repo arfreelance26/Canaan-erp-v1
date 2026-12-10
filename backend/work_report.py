@@ -92,12 +92,32 @@ WORK = {
     "PUT /maintenance-requests/{request_id}/approve": Work("Maintenance request approved", "Approvals"),
     "PUT /maintenance-requests/{request_id}/reject": Work("Maintenance request rejected", "Approvals"),
     "PUT /maintenance-requests/{request_id}/seen": Work("In-trip repair checked", "Approvals"),
-    "PUT /maintenance-requests/trips/{trip_id}/no-in-trip-repair": Work("Trip marked no in-trip repair", "Maintenance"),
-    "DELETE /maintenance-requests/trips/{trip_id}/no-in-trip-repair": Work("No in-trip repair mark undone", "Maintenance"),
-    "PUT /maintenance-requests/trips/{trip_id}/in-trip-complete": Work("In-trip repairs marked complete", "Maintenance"),
-    "DELETE /maintenance-requests/trips/{trip_id}/in-trip-complete": Work("In-trip repairs complete mark undone", "Maintenance"),
-    "PUT /maintenance-requests/trips/{trip_id}/in-trip-verify": Work("In-trip repairs verified", "Approvals"),
-    "PUT /maintenance-requests/trips/{trip_id}/in-trip-return": Work("In-trip repairs sent back", "Approvals"),
+    "POST /document-movements": Work("Document movement created", "Documents", field="code"),
+    "PUT /document-movements/{movement_id}": Work("Document movement edited", "Documents", "dmove"),
+    "DELETE /document-movements/{movement_id}": Work("Document movement deleted", "Documents", field="code"),
+    "PUT /document-movements/{movement_id}/receive": Work("Documents received", "Documents", "dmove"),
+    "PUT /document-movements/{movement_id}/hand-back": Work("Documents handed back", "Documents", "dmove"),
+    "PUT /document-movements/{movement_id}/confirm-return": Work("Documents return confirmed", "Documents", "dmove"),
+    "POST /maintenance-jobs": Work("Maintenance record created", "Maintenance", field="code"),
+    "PUT /maintenance-jobs/{job_id}": Work("Maintenance record edited", "Maintenance", "mjob"),
+    "PUT /maintenance-jobs/{job_id}/start": Work("Maintenance started", "Maintenance", "mjob"),
+    "POST /maintenance-jobs/{job_id}/close": Work("Maintenance closed", "Maintenance", "mjob"),
+    "POST /maintenance-jobs/{job_id}/send-for-approval": Work("Maintenance sent for approval", "Maintenance", "mjob"),
+    "POST /maintenance-jobs/{job_id}/bill": Work("Maintenance bill entered", "Maintenance", "mjob"),
+    "POST /maintenance-jobs/{job_id}/reopen": Work("Maintenance reopened", "Maintenance", "mjob"),
+    "POST /maintenance-jobs/{job_id}/proofs": Work("Maintenance proof of payment added", "Maintenance", "mjob"),
+    "DELETE /maintenance-jobs/{job_id}/proofs/{proof_id}": Work("Maintenance proof of payment removed", "Maintenance", "mjob"),
+    "POST /maintenance-jobs/{job_id}/logs": Work("Maintenance daily note written", "Maintenance", "mjob"),
+    "PUT /maintenance-jobs/{job_id}/logs/{log_id}": Work("Maintenance daily note edited", "Maintenance", "mjob"),
+    "DELETE /maintenance-jobs/{job_id}": Work("Maintenance record deleted", "Maintenance", "mjob"),
+    "PUT /maintenance-requests/trips/{trip_id}/no-in-trip-repair": Work("Trip marked no in-trip repair", "Maintenance", "trip"),
+    "DELETE /maintenance-requests/trips/{trip_id}/no-in-trip-repair": Work("No in-trip repair mark undone", "Maintenance", "trip"),
+    "PUT /maintenance-requests/trips/{trip_id}/in-trip-complete": Work("In-trip repairs marked complete", "Maintenance", "trip"),
+    "POST /maintenance-requests/trips/{trip_id}/in-trip-fix": Work("In-trip expenses fixed and sent again", "Maintenance", "trip"),
+    "PUT /maintenance-requests/trips/{trip_id}/no-in-trip-expenses": Work("No in-trip expenses sent for verification", "Maintenance", "trip"),
+    "DELETE /maintenance-requests/trips/{trip_id}/in-trip-complete": Work("In-trip repairs complete mark undone", "Maintenance", "trip"),
+    "PUT /maintenance-requests/trips/{trip_id}/in-trip-verify": Work("In-trip repairs verified", "Approvals", "trip"),
+    "PUT /maintenance-requests/trips/{trip_id}/in-trip-return": Work("In-trip repairs sent back", "Approvals", "trip"),
     "PATCH /edit-approvals/{request_id}/approve": Work("Edit request approved", "Approvals"),
     "PATCH /edit-approvals/{request_id}/reject": Work("Edit request rejected", "Approvals"),
     "PUT /deletion-approvals/{req_id}/approve": Work("Deletion request approved", "Approvals"),
@@ -187,7 +207,7 @@ NOT_WORK = frozenset({
     "PUT /chat/messages/{message_id}/reaction",
     "POST /customers/routes/{dest_id}/distance",   # Assign Trip: a route's km (a lookup, saved on the route)
     "POST /trips/after-outstation-km",              # Assign Trip: the empty run after an Outstation trip (a lookup)
-    "POST /trips/empty-run-km",                     # Assign Trip: a Return Trip's empty run (a lookup)
+    "POST /trips/empty-run-km",                     # Assign Trip: a Return Load's empty run (a lookup)
     "POST /pl-summary/journeys/{trip_id}/measure",  # Journey Profitability: a route's one-way km (a lookup)
     "POST /customers/route-distance",   # a distance lookup (Calculate / Pick on map); the route save is the work
     "POST /cfs-yard/{entry_id}/pin-label",   # Our Facilities: names an old pin once (a lookup)
@@ -255,6 +275,7 @@ NOT_WORK = frozenset({
     "POST /notices/seen",
     "POST /notifications/read-all",
     "POST /notifications/bell-hidden",
+    "POST /notifications/document-expiry/seen",
     "POST /notifications/{notification_id}/read",
     "POST /repair-types",
     "DELETE /repair-types/{repair_type_id}",
@@ -317,6 +338,8 @@ NOT_WORK = frozenset({
     "DELETE /tyre-remark-presets/{preset_id}",
     "POST /usage/heartbeat",
     "POST /vendor-categories",
+    "POST /remembered/{name}",
+    "DELETE /remembered/{name}/{entry_id}",
     "DELETE /vendor-categories/{vendor_category_id}",
     "DELETE /vendors/{vendor_id}",
     "DELETE /vendors/{vendor_id}/permanent",
@@ -430,6 +453,7 @@ NOT_WORK_NAMES = {
     "PUT /notices/{notice_id}/pin": "Notice pinned/unpinned",
     "PUT /notices/{notice_id}/reactions": "Reacted to a notice",
     "POST /notifications/bell-hidden": "Notifications cleared from the bell",
+    "POST /notifications/document-expiry/seen": "Documents Expiring pop-up closed",
     "POST /notifications/read-all": "All notifications marked read",
     "POST /notifications/{notification_id}/read": "Notification opened",
     "DELETE /party-halt/{trip_id}/paid": "Party halt paid mark undone",
@@ -496,6 +520,8 @@ NOT_WORK_NAMES = {
     "POST /tyre-remark-presets": "Tyre remark preset added",
     "DELETE /tyre-remark-presets/{preset_id}": "Tyre remark preset deleted",
     "POST /vendor-categories": "Vendor category added",
+    "POST /remembered/{name}": "Drop-down entry saved",
+    "DELETE /remembered/{name}/{entry_id}": "Drop-down entry removed",
     "DELETE /vendor-categories/{vendor_category_id}": "Vendor category deleted",
     "DELETE /vendors/{vendor_id}": "Vendor deleted",
     "DELETE /vendors/{vendor_id}/permanent": "Vendor permanently deleted",
@@ -511,7 +537,11 @@ _LOOKUPS = {
     "tyre": (models.TyreInventory, models.TyreInventory.tyre_number, "tyre_id"),
     "customer": (models.Customer, models.Customer.name, "customer_id"),
     "vendor": (models.Vendor, models.Vendor.name, "vendor_id"),
+    # Maintenance Hub records: their number, shown as MNT-0002 (_FORMAT).
+    "dmove": (models.DocumentMovement, models.DocumentMovement.id, "movement_id"),
+    "mjob": (models.MaintenanceJob, func.coalesce(models.MaintenanceJob.code_no, models.MaintenanceJob.id), "job_id"),
 }
+_FORMAT = {"mjob": lambda v: f"MNT-{int(v):04d}", "dmove": lambda v: f"DM-{int(v):04d}"}
 _ROUTE_TEMPLATES = {re.sub(r"\{[^}]+\}", "{id}", k.split(" ", 1)[1]): k for k in WORK}
 # (method, "/trips/{id}/reject-sheet") -> "Trip sheet rejected": the Activity Log's name for an event.
 _ALL_NAMES = {**NOT_WORK_NAMES, **{k: w.label for k, w in WORK.items()}}
@@ -585,6 +615,8 @@ def resolve_records(db: Session, rows: list[dict]) -> list[dict]:
             model, column, _ = _LOOKUPS[kind]
             try:
                 value = db.query(column).filter(model.id == int(value)).scalar()
+                if value is not None and kind in _FORMAT:
+                    value = _FORMAT[kind](value)
             except (TypeError, ValueError):
                 value = None
         row["record"] = str(value)[:100] if value not in (None, "") else None

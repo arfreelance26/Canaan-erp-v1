@@ -1,6 +1,9 @@
 /** One repair in a maintenance record: its own cost, place, who did it and invoice. */
 export type RepairLine = {
   repairType: string;
+  /** Only when it's under another Maintenance Type than the record's
+   *  (Maintenance Hub's additional repairs, 2026-12-09). */
+  maintenanceType?: string;
   cost: string;
   maintenanceLocation: string;
   maintenanceByType: "Vendor" | "Individual" | null;
@@ -10,6 +13,8 @@ export type RepairLine = {
   invoiceNumber: string;
   /** YYYY-MM-DD, "" when not given. */
   invoiceDate: string;
+  /** YYYY-MM-DD the bill reached us (Enter Bill Details), "" when not given. */
+  billReceivedDate?: string;
 };
 
 export type MaintenanceRecord = {

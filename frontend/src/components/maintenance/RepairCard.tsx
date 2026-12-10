@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { RiCloseLine as X, RiLinkM as Linked } from "@remixicon/react";
 import { Field, inputClass } from "@/components/ui/Field";
 import { DatePickerInput } from "@/components/ui/DatePickerInput";
@@ -7,6 +8,7 @@ import { GlassCombobox } from "@/components/ui/GlassCombobox";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import type { RepairLine } from "@/types/truck-maintenance";
 import { cx } from "@/utils/cx";
+import { RememberedInput } from "@/components/ui/RememberedInput";
 
 const BY_TYPES = ["Vendor", "Individual"] as const;
 
@@ -30,6 +32,20 @@ type Props = {
   costMissing?: boolean;
   /** A scheduled job: the cost (and invoice) can be added later. */
   costOptional?: boolean;
+  /** Create Maintenance Record (Assign Maintenance): the cost is a quote and
+   *  there's no invoice yet, so "Quoted Cost" and no invoice fields. */
+  quote?: boolean;
+  /** Close Maintenance: "Actual Cost", the shared location list, the invoice
+   *  fields; `top` (quote, difference, Not done) sits above the fields, and
+   *  `collapsed` (Not done) hides them. */
+  costLabel?: string;
+  rememberLocation?: boolean;
+  top?: ReactNode;
+  collapsed?: boolean;
+  /** A tag after the repair's name, e.g. "Added at close · no quote". */
+  tag?: ReactNode;
+  /** More fields after the invoice ones, e.g. Enter Bill's "Bill Received Date". */
+  extra?: ReactNode;
 };
 
 /**
@@ -37,7 +53,7 @@ type Props = {
  * (a vendor from Our Vendors, or a named individual) and their invoice.
  * The record's total is the sum of these cards.
  */
-export function RepairCard({ line, index, onChange, onRemove, vendorOptions, vendorName, vendorsLoaded, followsFirst, costMissing, costOptional }: Props) {
+export function RepairCard({ line, index, onChange, onRemove, vendorOptions, vendorName, vendorsLoaded, followsFirst, costMissing, costOptional, quote, costLabel, rememberLocation = quote, top, collapsed, tag, extra }: Props) {
   const byType = line.maintenanceByType ?? "Vendor";
   return (
     <section
@@ -52,6 +68,7 @@ export function RepairCard({ line, index, onChange, onRemove, vendorOptions, ven
           {index + 1}
         </span>
         <span className="min-w-0 flex-1 truncate text-body-semibold text-text-primary">{line.repairType}</span>
+        {tag}
         {onRemove && (
           <button
             type="button"
@@ -64,8 +81,10 @@ export function RepairCard({ line, index, onChange, onRemove, vendorOptions, ven
         )}
       </header>
 
+      {top && <div className="border-b border-separator-border px-4 py-3">{top}</div>}
+      {!collapsed && (
       <div className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2">
-        <Field label={costOptional ? "Cost (add later if not known)" : "Cost"} required={!costOptional}>
+        <Field label={`${costLabel ?? (quote ? "Quoted Cost" : "Cost")}${costOptional ? " (add later if not known)" : ""}`} required={!costOptional}>
           <DecimalInput
             type="number"
             min="0"
@@ -73,20 +92,31 @@ export function RepairCard({ line, index, onChange, onRemove, vendorOptions, ven
             onChange={(e) => onChange({ cost: e.target.value })}
             className={cx(inputClass, costMissing && "border-danger-border-strong ring-2 ring-danger-border")}
             placeholder={costOptional ? "Add later" : "e.g. 5000"}
-            aria-label={`Cost of ${line.repairType}`}
+            aria-label={`${costLabel ?? (quote ? "Quoted cost" : "Cost")} of ${line.repairType}`}
           />
           {costMissing && <p className="mt-1 text-xs text-danger-text">Enter the cost of this repair.</p>}
         </Field>
 
         <Field label="Maintenance Location">
-          <input
-            type="text"
-            value={line.maintenanceLocation}
-            onChange={(e) => onChange({ maintenanceLocation: e.target.value })}
-            disabled={followsFirst}
-            className={inputClass}
-            placeholder="e.g. Canaan Yard, Chennai"
-          />
+          {rememberLocation ? (
+            // Shared list of past locations (database); saved when the form is submitted.
+            <RememberedInput
+              list="maintenance_location"
+              value={line.maintenanceLocation}
+              onChange={(v) => onChange({ maintenanceLocation: v })}
+              disabled={followsFirst}
+              placeholder="e.g. Canaan Yard, Chennai"
+            />
+          ) : (
+            <input
+              type="text"
+              value={line.maintenanceLocation}
+              onChange={(e) => onChange({ maintenanceLocation: e.target.value })}
+              disabled={followsFirst}
+              className={inputClass}
+              placeholder="e.g. Canaan Yard, Chennai"
+            />
+          )}
         </Field>
 
         {/* Not <Field>: a <label> would forward clicks to the first toggle. */}
@@ -138,6 +168,7 @@ export function RepairCard({ line, index, onChange, onRemove, vendorOptions, ven
           )}
         </div>
 
+        {!quote && (<>
         <Field label={`Invoice Number (given by the ${byType === "Vendor" ? "vendor" : "individual"})`}>
           <input
             type="text"
@@ -158,13 +189,17 @@ export function RepairCard({ line, index, onChange, onRemove, vendorOptions, ven
             className={inputClass}
           />
         </Field>
+        </>)}
+
+        {extra}
 
         {followsFirst && (
           <p className="flex items-center gap-1.5 text-xs text-text-tertiary sm:col-span-2">
-            <Linked className="size-3.5" aria-hidden /> Same vendor, location and invoice as repair 1.
+            <Linked className="size-3.5" aria-hidden /> Same vendor, location{quote ? "" : " and invoice"} as repair 1.
           </p>
         )}
       </div>
+      )}
     </section>
   );
 }

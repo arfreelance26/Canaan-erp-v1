@@ -178,15 +178,15 @@ function Summary({ ov }: { ov: TripOverview }) {
       </div>
       <div className="rounded-xl border border-separator-border px-4 py-1">
         <Row label="Booked" value={`${ov.booking.created_by ?? "Not recorded"} · ${ov.booking.created_at ? dmy(ov.booking.created_at) : "-"}`} />
-        <Row label="Estimated Km by the API" value={km.api_km != null ? `${km.api_km} km` : km.api_error ?? "-"} tone={km.api_km == null ? "warn" : undefined} />
-        <Row label="Actual Approx Km" value={km.approx_km != null ? `${km.approx_km} km${km.difference_pct != null ? ` (${km.difference_pct > 0 ? "+" : ""}${km.difference_pct}%)` : ""}` : "-"}
+        <Row label="Estimated Km by the API" value={km.api_km != null ? `${km.api_km} km${km.round_trip ? " · Round trip" : ""}` : km.api_error ?? "-"} tone={km.api_km == null ? "warn" : undefined} />
+        <Row label="Actual Approx Km" value={km.approx_km != null ? `${km.approx_km} km${km.round_trip ? " · Round trip" : ""}${km.difference_pct != null ? ` (${km.difference_pct > 0 ? "+" : ""}${km.difference_pct}%)` : ""}` : "-"}
           tone={km.difference_pct != null && Math.abs(km.difference_pct) > 15 ? "bad" : undefined} />
         <Row label="Trip closed" value={ov.trip.has_closure ? "Yes" : "Not yet"} />
         <Row label="Trip sheet" value={h.received ? `Received by ${h.received_by ?? "-"}` : h.collected ? `Delivered by ${h.collected_by ?? "-"}` : ov.trip.has_sheet ? "Entered" : "Not yet"} />
         <Row label="In-Trip Repairs" value={`${repairs}${it.total_cost ? ` · ${money(it.total_cost)}` : ""}`} />
         <Row label="Verification" value={v.decided_by ? `${v.status} by ${v.decided_by}` : v.status} tone={v.status === "verified" ? "good" : v.status === "rejected" ? "bad" : "warn"} />
         <Row label="Invoice" value={invoice.state === "invoiced" ? `Invoiced · ${invoice.invoice_no ?? ""}` : invoice.state === "waived" ? `Waived · ${invoice.waived_reason ?? ""}` : invoice.state === "not_required" ? "Not needed" : "Not invoiced yet"} />
-        {ov.journey && <Row label="Journey" value={ov.journey.has_return ? `${ov.journey.trips.length - 1} Return Trip(s)` : "No Return Trip"} />}
+        {ov.journey && <Row label="Journey" value={ov.journey.has_return ? `${ov.journey.trips.length - 1} Return Load(s)` : "No Return Load"} />}
         <Row label="Result" value={pl?.result ? `${pl.result} · ${money(pl.final_profit)}` : "Not judged yet"}
           tone={pl?.result === "Profit" ? "good" : pl?.result === "Loss" ? "bad" : undefined} />
       </div>

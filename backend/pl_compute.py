@@ -191,16 +191,21 @@ def reconcile(e: dict, money: dict, truck_trips: list[dict], empties: list[dict]
     trips' Final Profit. The Trucks tab counts the period's ACTUAL maintenance
     bills, the full EMI for the period (paid even on idle days) and the
     documents' period share; each trip carries km × those costs' ₹/km instead.
-    Exactly:  Net = trips_final + empty_running + between_sheets + maintenance + emi + documents + other
+    Exactly:  Net = trips_final + empty_running + between_sheets + unjudged + maintenance + emi + documents + other
     (each term is the cost NOT covered by the trips — negative = extra cost;
     empty_running: the cost of the km its sheets ran beyond the trips' own;
-    between_sheets: of the km between its sheets, on no sheet at all)."""
+    between_sheets: of the km between its sheets, on no sheet at all;
+    unjudged: the hire less trip expenses of counted trips the Trips tab can't
+    judge on their own - mostly Return Loads with no km, judged inside their
+    journey's row - counted here, in no trip's Final Profit)."""
     counted = [t for t in truck_trips if not t.get("excluded_from_totals")]
     judged = [t for t in counted if t["money"]["final_profit"] is not None]
     trips_final = sum(t["money"]["final_profit"] for t in judged)
     e_judged = [x for x in (empties or []) if not x.get("excluded_from_totals") and x["money"]["final_profit"] is not None]
     empty_running = sum(x["money"]["final_profit"] for x in e_judged)
     g_judged = [x for x in (gaps or []) if x["money"]["final_profit"] is not None]
+    unj = [t for t in counted if t["money"]["final_profit"] is None]
+    unjudged = sum(t["money"]["trip_profit"] for t in unj)
     between = sum(x["money"]["final_profit"] for x in g_judged)
     both = judged + e_judged + g_judged
     itemised = bool(judged) and all(t["money"]["split"] for t in both)
@@ -209,11 +214,14 @@ def reconcile(e: dict, money: dict, truck_trips: list[dict], empties: list[dict]
               "documents": float(e["document_share"])}
     on_trips = {"maintenance": side("maintenance"), "emi": side("emi"), "documents": side("compliance")}
     terms = {k: (on_trips[k] - actual[k]) if itemised or not judged else 0.0 for k in actual}
-    other = money["net"] - trips_final - empty_running - between - sum(terms.values())
+    other = money["net"] - trips_final - empty_running - between - unjudged - sum(terms.values())
     return {
         "trips_final": trips_final, "trips_judged": len(judged), "trips_counted": len(counted),
         "empty_running": empty_running, "empty_km": sum(float(x["km"]) for x in e_judged),
         "between_sheets": between, "between_km": sum(float(x["km"]) for x in (gaps or [])),
+        "unjudged": unjudged, "unjudged_trips": len(unj),
+        "unjudged_return_loads": sum(1 for t in unj if t.get("trip_category") == "RETURN TRIP"
+                                     and float(t.get("total_km") or 0) <= 0),
         "trips_flagged": len(truck_trips) - len(counted), "itemised": itemised,
         **{k: terms[k] for k in terms},
         **{f"{k}_actual": actual[k] for k in actual},
@@ -248,6 +256,17 @@ def _round_money(m: dict) -> None:
             m[k] = round(v, 2)
         elif isinstance(v, dict):
             m[k] = {kk: (round(vv, 2) if isinstance(vv, float) else vv) for kk, vv in v.items()}
+
+
+def _rounded(d, rounded: bool):
+    """A copy of d with every money figure to the paisa (for display only)."""
+    if not rounded:
+        return d
+    if isinstance(d, dict):
+        return {k: _rounded(v, rounded) for k, v in d.items()}
+    if isinstance(d, list):
+        return [_rounded(v, rounded) for v in d]
+    return round(d, 2) if isinstance(d, float) else d
 
 
 def _matches(q: str, *values) -> bool:
@@ -338,6 +357,14 @@ def _compute(db: Session, start: date, end: date, mode: str, search: str, R: dic
         x["route_text"] = pl_km.route_text(x)
     empties = [x for x in all_empties + between if not q or _matches(q, x["trip_code"], " ".join(x["trips"]), x["truck_id"],
                                                            x["registration_number"], x["from"], x["to"])]
+    # Journeys (pl_journeys.py): each Import trip with its Return Loads and its
+    # sheets' empty km as one row of the Trips tab. Only marks the rows; the
+    # trip totals below stay per trip.
+    import pl_journeys
+    all_journeys = pl_journeys.build(db, all_trips, all_empties + between)
+    shown_ids = {t["trip_id"] for t in trips}
+    journeys = [j for j in all_journeys.values() if pl_journeys.matches(j, shown_ids)]
+    row_totals = pl_journeys.row_totals(trips, journeys, empties)
     e_counted = [x for x in empties if not x.get("excluded_from_totals")]
     e_judged = [x for x in e_counted if x["money"]["final_profit"] is not None]
     empty_cost = -sum(x["money"]["final_profit"] for x in e_judged)
@@ -419,8 +446,9 @@ def _compute(db: Session, start: date, end: date, mode: str, search: str, R: dic
         # than was really spent). Over every truck, without a search only.
         "why_differ": None if q else {
             k: _r(sum(x["reconcile"][k] for x in m))
-            for k in ("maintenance", "emi", "documents", "empty_running", "between_sheets", "other")
-        } | {"trips_final": _r(sum(x["reconcile"]["trips_final"] for x in m)),
+            for k in ("maintenance", "emi", "documents", "empty_running", "between_sheets", "unjudged", "other")
+        } | {"unjudged_return_loads": sum(x["reconcile"]["unjudged_return_loads"] for x in m),
+             "trips_final": _r(sum(x["reconcile"]["trips_final"] for x in m)),
              "idle_trucks": sum(1 for e in trucks if not any(
                  not t.get("excluded_from_totals") for t in by_truck.get(e["truck_id"], []))),
              # Counted trips the Trips tab can't judge (no km on the sheet, or no Cost/KM).
@@ -446,8 +474,10 @@ def _compute(db: Session, start: date, end: date, mode: str, search: str, R: dic
                                             if not x.get("excluded_from_totals") and x["money"]["final_profit"] is not None), 2)
             rc["between_sheets"] = round(sum(x["money"]["final_profit"] for x in gap_by_truck.get(e["truck_id"], [])
                                              if x["money"]["final_profit"] is not None), 2)
+            rc["unjudged"] = round(sum(t["money"]["trip_profit"] for t in by_truck.get(e["truck_id"], [])
+                                       if not t.get("excluded_from_totals") and t["money"]["final_profit"] is None), 2)
             # Rounding paisa go to the biggest line, not a stray "₹0.01 other".
-            residue = round(e["money"]["net"] - rc["trips_final"] - rc["empty_running"] - rc["between_sheets"]
+            residue = round(e["money"]["net"] - rc["trips_final"] - rc["empty_running"] - rc["between_sheets"] - rc["unjudged"]
                             - rc["maintenance"] - rc["emi"] - rc["documents"] - rc["other"], 2)
             if residue:
                 key = max(("maintenance", "emi", "documents", "other"), key=lambda k: abs(rc[k]))
@@ -455,6 +485,8 @@ def _compute(db: Session, start: date, end: date, mode: str, search: str, R: dic
     return {
         "mode": mode, "trips": trips, "trip_totals": trip_totals, "all_trip_count": all_trip_count,
         "empties": empties,
+        "journeys": [_rounded(pl_journeys.out(j), rounded) for j in journeys],
+        "row_totals": _rounded(row_totals, rounded),
         "trucks": trucks, "truck_totals": truck_totals, "all_truck_count": all_truck_count,
         "data_health": {**data_health(db, all_trips, all_empties), "short_sheets": len(short_sheets),
                         **_gaps(db, [e["truck_id"] for e in entries], start, end),

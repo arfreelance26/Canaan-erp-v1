@@ -1,4 +1,5 @@
 /** Shared bits for the Our Facilities maps (pin picker and Map view). */
+import type { Map as LeafletMap } from "leaflet";
 import type { MapPin } from "@/lib/api";
 
 export const FACILITY_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -22,4 +23,20 @@ export function googleMapsUrl(pin: MapPin): string {
 /** Text safe to put inside a Leaflet popup's HTML. */
 export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+}
+
+/**
+ * Keeps a Leaflet map sized to its box. Maps sit in windows that animate in,
+ * so a single measure can land too early and leave grey tiles; this measures
+ * again whenever the box changes size. Returns a stop function.
+ */
+export function keepMapSized(map: LeafletMap, box: HTMLElement): () => void {
+  const measure = () => map.invalidateSize();
+  const timers = [100, 300, 600].map((ms) => window.setTimeout(measure, ms));
+  const watcher = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+  watcher?.observe(box);
+  return () => {
+    timers.forEach((t) => window.clearTimeout(t));
+    watcher?.disconnect();
+  };
 }

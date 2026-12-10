@@ -24,12 +24,13 @@ from sqlalchemy.orm import Session, selectinload
 import approvals_report as ar
 import models
 from pl_export import IST
+from categories import LABELS as CATEGORY_LABELS
 
 TRIP_COLUMNS = [("trip", "Trip", "text", 12), ("date", "Trip date", "date", 11), ("driver", "Driver", "text", 22),
                 ("truck", "Truck", "text", 13), ("route", "Route", "text", 30), ("category", "Category", "text", 12),
                 ("km", "Km", "num", 8), ("hire", "Hire (₹)", "money", 13), ("expense", "Expenses (₹)", "money", 13),
                 ("summary", "Trip Summary (₹)", "money", 15)]
-CAT = {"OUTSTATION": "Outstation", "LOCAL": "Local", "SHIFTING": "Shifting", "LOCAL CFS": "Local CFS", "RETURN TRIP": "Return Trip"}
+CAT = dict(CATEGORY_LABELS)
 PENDING_BUCKETS = ["Up to 7 days", "8–30 days", "Over 30 days"]
 
 

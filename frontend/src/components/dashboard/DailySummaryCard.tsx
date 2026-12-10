@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useState } from "react";
 import Link from "next/link";
-import { RiAlertLine as AlertTriangle, RiCalendar2Line as CalendarDays, RiCheckboxCircleLine as CheckCircle2, RiArrowDownSLine as ChevronDown, RiTimeLine as Clock, RiFileList3Line as ClipboardList, RiFileTextLine as FileText, RiGasStationLine as Fuel, RiLoader4Line as Loader2, RiReceiptLine as Receipt, RiRefreshLine as RefreshCw, RiShieldCheckLine as ShieldCheck, RiSunFoggyLine as Sunrise, RiTruckLine as Truck, RiGroupLine as Users, RiWallet3Line as Wallet, RiToolsLine as Wrench, type RemixiconComponentType as LucideIcon } from "@remixicon/react";
+import { RiAlertLine as AlertTriangle, RiCalendar2Line as CalendarDays, RiCheckboxCircleLine as CheckCircle2, RiArrowDownSLine as ChevronDown, RiTimeLine as Clock, RiFileList3Line as ClipboardList, RiFileTextLine as FileText, RiGasStationLine as Fuel, RiLoader4Line as Loader2, RiReceiptLine as Receipt, RiRefreshLine as RefreshCw, RiShieldCheckLine as ShieldCheck, RiSunFoggyLine as Sunrise, RiTruckLine as Truck, RiGroupLine as Users, RiWallet3Line as Wallet, RiToolsLine as Wrench, RiHammerLine as Hammer, type RemixiconComponentType as LucideIcon } from "@remixicon/react";
 import { useAuth } from "@/context/AuthContext";
 import { dailySummaryApi, type DailySummary, type DailySummaryLine } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,7 @@ const SECTION_STYLE: Record<string, { icon: LucideIcon; tone: string }> = {
   invoices: { icon: Receipt, tone: "bg-success-surface text-success-text" },
   fuel: { icon: Fuel, tone: "bg-orange-surface text-orange-text" },
   maintenance: { icon: Wrench, tone: "bg-fill-2 text-text-secondary" },
+  hub: { icon: Hammer, tone: "bg-orange-surface text-orange-text" },
   documents: { icon: FileText, tone: "bg-danger-surface text-danger-text" },
   attendance: { icon: Users, tone: "bg-purple-surface text-purple-text" },
   payments: { icon: Wallet, tone: "bg-teal-surface text-teal-text" },
@@ -25,7 +26,7 @@ const SECTION_STYLE: Record<string, { icon: LucideIcon; tone: string }> = {
 };
 
 const SECTION_TITLE: Record<string, string> = {
-  trips: "Trips", invoices: "Invoices", fuel: "Fuel", maintenance: "Maintenance", documents: "Documents",
+  trips: "Trips", invoices: "Invoices", fuel: "Fuel", maintenance: "Maintenance", hub: "Maintenance Hub", documents: "Documents",
   attendance: "Attendance", payments: "Payments", approvals: "Approvals", audit: "Audit", work: "Staff work",
 };
 
@@ -35,6 +36,12 @@ const AREA_BY_HREF: [string, string][] = [
   ["/trips", "trips"],
   ["/maintenance/fuel", "fuel"],
   ["/maintenance/truck-compliance", "documents"],
+  ["/connect/document-movement", "documents"],
+  ["/resources/drivers", "documents"],
+  ["/maintenance/assign", "hub"],
+  ["/maintenance/active", "hub"],
+  ["/maintenance/resolved", "hub"],
+  ["/maintenance/in-trip", "hub"],
   ["/admin/maintenance", "maintenance"],
   ["/attendance/staff", "attendance"],
   ["/attendance/", "approvals"],
@@ -45,7 +52,7 @@ function ticketMeta(line: DailySummaryLine): TicketMeta {
   const key = (line.href && AREA_BY_HREF.find(([prefix]) => line.href!.startsWith(prefix))?.[1]) || "work";
   const style = SECTION_STYLE[key] ?? SECTION_STYLE.work;
   const plain = line.text.replaceAll("**", "");
-  const ref = plain.match(/\b(?:TRP-\d+|[A-Z]{2}\d{2}[A-Z]{1,3}\d{3,4})\b/)?.[0] ?? null;
+  const ref = plain.match(/\b(?:TRP-\d+|MNT-\d+|DM-\d+|[A-Z]{2}\d{2}[A-Z]{1,3}\d{3,4})\b/)?.[0] ?? null;
   const days = [...plain.matchAll(/(\d+) days?(?! usually)/g)].at(-1)?.[0];
   return { area: SECTION_TITLE[key] ?? "Team", icon: style.icon, tone: style.tone, ref, age: days ?? (/\byesterday\b/.test(plain) ? "Yesterday" : null) };
 }
@@ -67,6 +74,8 @@ const TILES: { key: string; label: string; href: string; warn?: boolean }[] = [
   { key: "Trips completed", label: "Trips completed", href: "/trips/history" },
   { key: "Trips waiting to be invoiced", label: "Waiting to be invoiced", href: "/trips/verification", warn: true },
   { key: "Documents expired", label: "Documents expired", href: "/maintenance/truck-compliance-record", warn: true },
+  { key: "Hub bills to enter", label: "Hub bills to enter", href: "/maintenance/resolved", warn: true },
+  { key: "Documents late going back", label: "Documents late back", href: "/connect/document-movement", warn: true },
   { key: "Trips waiting for audit", label: "Waiting for audit", href: "/trips/pending-audit" },
   { key: "Work items", label: "Staff work items", href: "/admin/activity-log" },
 ];

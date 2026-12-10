@@ -16,7 +16,12 @@ export type MaintenanceRequest = {
   registrationNumber: string;
   tripId: string | null;
   tripIdStr: string | null;        // TRP-1282 for trip-sheet repairs
-  source: "Web" | "Trip Sheet";
+  /** In-trip repairs: the trip's set — null (open), "complete" (waiting for verification), "verified", "returned". */
+  tripInTripState?: string | null;
+  /** In-trip expenses whose trip was cancelled afterwards (still verified). */
+  tripCancelled?: boolean;
+  /** "Maintenance Hub": sent from Resolved Maintenance → View Maintenance Record. */
+  source: "Web" | "Trip Sheet" | "Maintenance Hub";
   status: MaintenanceRequestStatus;
   // The record as submitted.
   date: string;

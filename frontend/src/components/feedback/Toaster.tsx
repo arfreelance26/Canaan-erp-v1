@@ -60,7 +60,8 @@ export function Toaster(props: ToasterProps) {
           title: "text-body-medium text-text-primary",
           description: "!text-text-secondary text-caption-1-regular",
           closeButton:
-            "!bg-background-primary-default !border-separator-border !text-foreground-icon-tertiary hover:!text-foreground-icon-primary",
+            // Red so it's easy to spot (2026-12-09).
+            "!bg-danger-solid !border-danger-solid !text-on-solid hover:!bg-danger-solid-hover hover:!border-danger-solid-hover",
         },
       }}
       {...props}

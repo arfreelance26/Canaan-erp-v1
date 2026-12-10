@@ -1,8 +1,8 @@
 "use client";
 
 import { useMemo } from "react";
-import { RiPencilLine as Pencil, RiEyeLine as Eye, RiPulseLine as Activity, RiCalendarScheduleLine as Scheduled, RiRouteLine as RouteIcon } from "@remixicon/react";
-import type { MaintenanceKind } from "@/components/maintenance/MaintenanceRecordFormDialog";
+import Link from "next/link";
+import { RiEyeLine as Eye, RiPulseLine as Activity } from "@remixicon/react";
 import type { Truck } from "@/types/truck";
 import type { MaintenanceRecord } from "@/types/truck-maintenance";
 import { TruckTiles, type TruckView } from "@/components/fleet/TruckTiles";
@@ -12,13 +12,7 @@ type TruckMaintenanceTableProps = {
   trucks: Truck[];
   view: TruckView;
   records: MaintenanceRecord[];
-  /** Update Maintenance Record / Update In-Trip Repair Record. */
-  onUpdateRecord: (truck: Truck, kind: MaintenanceKind) => void;
-  /** Jobs saved before their cost was known. */
-  onScheduledRecords: (truck: Truck) => void;
-  /** How many jobs wait for a cost, by truck id. */
-  scheduledCounts?: Record<string, number>;
-  /** In-trip repair sets sent back to fix, by truck id. */
+  /** In-trip expenses sent back to fix (on In Trip Maintenance), by truck id. */
   sentBackCounts?: Record<string, number>;
   onViewRecord: (truck: Truck) => void;
   onViewStatus: (truck: Truck) => void;
@@ -28,9 +22,6 @@ export function TruckMaintenanceTable({
   trucks,
   view,
   records,
-  onUpdateRecord,
-  onScheduledRecords,
-  scheduledCounts = {},
   sentBackCounts = {},
   onViewRecord,
   onViewStatus,
@@ -58,25 +49,21 @@ export function TruckMaintenanceTable({
       emptyDescription="Add a truck under “Our Fleet” to get started"
       content={(truck) => {
         const m = byTruck.get(truck.id);
-        const waiting = scheduledCounts[truck.id] ?? 0;
+        const back = sentBackCounts[truck.id] ?? 0;
         return {
           facts: [
             { label: "Records", value: m ? `${m.count}` : "None yet", tone: m ? undefined : "muted" },
             { label: "Last service", value: m ? `${formatDate(m.last.date)} · ${m.last.maintenanceType}` : "—", tone: m ? undefined : "muted" },
-            { label: "Waiting for a cost", value: waiting ? `${waiting} job${waiting === 1 ? "" : "s"}` : "None", tone: waiting ? "warn" : "muted" },
+            { label: "In-trip sent back", value: back
+              ? <Link href={`/maintenance/in-trip?tab=rejected&search=${encodeURIComponent(truck.registrationNumber || truck.truckId)}`} className="underline underline-offset-2">{back} trip{back === 1 ? "" : "s"} — fix</Link>
+              : "None", tone: back ? "bad" : "muted" },
           ],
           actions: [
-            { label: "Update Maintenance Record", icon: Pencil, onClick: () => onUpdateRecord(truck, "NORMAL MAINTENANCE"), wide: true,
-              cls: "border border-warning-border bg-warning-surface text-warning-text hover:bg-warning-surface-strong" },
-            { label: "Update In-Trip Repair Record", icon: RouteIcon, onClick: () => onUpdateRecord(truck, "IN-TRIP REPAIR"), wide: true,
-              badge: sentBackCounts[truck.id] ?? 0, badgeTone: "bad",
-              cls: "border border-orange-border bg-orange-surface text-orange-text hover:bg-orange-surface-strong" },
-            { label: "Scheduled", icon: Scheduled, onClick: () => onScheduledRecords(truck), badge: waiting,
-              cls: "border border-teal-border bg-teal-surface text-teal-text hover:bg-teal-surface-strong" },
             { label: "View Record", icon: Eye, onClick: () => onViewRecord(truck),
               cls: "bg-accent-solid text-on-solid shadow-sm hover:bg-accent-solid-hover" },
-            { label: "Full Status", icon: Activity, onClick: () => onViewStatus(truck), wide: true,
-              cls: "border border-purple-border bg-purple-surface text-purple-text hover:bg-purple-surface-strong" },
+            // Two equal buttons side by side: filled primary + outlined secondary.
+            { label: "Full Status", icon: Activity, onClick: () => onViewStatus(truck),
+              cls: "border border-accent-border bg-background-primary-default text-accent-text hover:bg-accent-surface" },
           ],
         };
       }}

@@ -6,7 +6,7 @@ import { COST_INPUT_RESOURCES } from "@/lib/api-cache";
 import { PendingCostNotice } from "@/components/maintenance/PendingCostNotice";
 import { RiArrowRightUpLine as TrendingUp, RiArrowRightDownLine as TrendingDown, RiLoader4Line as Loader2, RiBarChartBoxLine as BarChart3, RiArrowRightLine as ArrowRight, RiEyeLine as Eye, RiMoneyDollarCircleLine as DollarSign, RiToolsLine as Wrench, RiBankLine as Landmark, RiErrorWarningLine as AlertCircle, RiCalendar2Line as CalendarDays, RiCloseLine as X, RiShieldCheckLine as ShieldCheck, RiArrowDownSLine as ChevronDown, RiCalculatorLine as Calculator, RiCompass3Line as Compass, RiRouteLine as Route, RiFileTextLine as FileText, RiGasStationLine as Fuel, RiCursorLine as MousePointerClick, RiEqualizerLine as SlidersHorizontal, RiInformationLine as Info, RiErrorWarningLine as WarnIcon } from "@remixicon/react";
 import { problemFromMessage, reportProblem } from "@/lib/connection-problem";
-import { fetchExcel, plSummaryApi, type PlComputed, type PlComputedTrip, type PlComputedTruck, type PlEmptyRun, type PlTruckMoney, type TruckPLEntry } from "@/lib/api";
+import { fetchExcel, plSummaryApi, type PlComputed, type PlComputedTrip, type PlComputedTruck, type PlEmptyRun, type PlJourney, type PlRowTotals, type PlTruckMoney, type TruckPLEntry } from "@/lib/api";
 import { DateRangePill } from "@/components/ui/DateRangePill";
 import { Segmented } from "@/components/ui/Segmented";
 import { PillSearch } from "@/components/ui/PillSearch";
@@ -76,14 +76,14 @@ function dayRange(from: string, to: string): string {
 
 type EmiLoan = TruckPLEntry["emiDetails"][number];
 const GAP_WHY: Record<EmiLoan["uncounted"][number]["reason"], string> = {
-  future: "not over yet — it counts as those days pass",
-  outside: "outside the dates you picked",
-  loan_start: "before the loan started",
-  loan_end: "after the loan ended",
-  sold: "after the truck left the fleet",
+  future: "those days haven't come yet; it's charged as they pass",
+  outside: "those days are outside the dates you picked",
+  loan_start: "the loan hadn't started yet",
+  loan_end: "the loan had already ended",
+  sold: "the truck had left the fleet",
 };
 /** Where the rest of a loan's instalments is, when less than the full EMI is
- *  counted: "The other ₹46,981.73 is for 9–30 Nov — not over yet …". */
+ *  charged: "The other ₹46,981.73 is for 9–30 Nov, not charged here …". */
 function emiGapText(loans: EmiLoan[]): string | null {
   const full = loans.reduce((s, l) => s + l.fullForPeriod, 0);
   const counted = loans.reduce((s, l) => s + l.shareForPeriod, 0);
@@ -94,7 +94,7 @@ function emiGapText(loans: EmiLoan[]): string | null {
       parts.push(`${fmtFull(g.amount)} for ${dayRange(g.from, g.to)}${loans.length > 1 ? ` (${l.emiName})` : ""}: ${GAP_WHY[g.reason]}`);
     }
   }
-  return `${fmtFull(counted)} of ${fmtFull(full)} in full instalments. The other ${fmtFull(full - counted)} isn't counted here — ${parts.join("; ")}.`;
+  return `${fmtFull(counted)} of ${fmtFull(full)} in full instalments charged in this report. The other ${fmtFull(full - counted)} is for days outside it, so it isn't charged here (nothing is missing) — ${parts.join("; ")}.`;
 }
 
 function fmtDate(iso: string) {
@@ -502,10 +502,12 @@ const LABEL_MAP: Record<string, string> = {
   "CFS LADEN":              "CFS Laden",
   "OPEN LOAD":              "Open Load",
   "COASTAL":                "Coastal",
-  "RETURN TRIP":            "Return Trip",
+  "RETURN TRIP":            "Return Load (After Import)",
   "LOCAL":                  "Local",
   "LOCAL CFS":              "Local CFS",
   "OUTSTATION":             "Outstation",
+  "IMPORT TRIP (OUTSTATION)": "Import Trip (Outstation)",
+  "EXPORT TRIP (OUTSTATION)": "Export Trip (Outstation)",
   "SHIFTING":               "Shifting",
 };
 function shortLabel(v: string) { return LABEL_MAP[v] ?? v; }
@@ -547,7 +549,7 @@ function PeriodWarnings({ startDate, endDate, firstTripDate, health, mode, incom
   if (health.sheetKmTrips) lines.push(
     <>{health.sheetKmTrips} trip{health.sheetKmTrips === 1 ? " has" : "s have"} no Approx KM and no km on {health.sheetKmTrips === 1 ? "its" : "their"} customer route, so {health.sheetKmTrips === 1 ? "it is" : "they are"} charged {health.sheetKmTrips === 1 ? "its" : "their"} trip sheet&apos;s km (marked &ldquo;sheet km&rdquo;).{fix("/customers", "Fill in the routes' Approx Distance")}</>);
   if (health.shortSheets) lines.push(
-    <>{health.shortSheets} trip sheet{health.shortSheets === 1 ? "" : "s"} ran fewer km than {health.shortSheets === 1 ? "its" : "their"} trips&apos; Approx KM, so no empty running is counted for {health.shortSheets === 1 ? "it" : "them"}. Check the Start / End KM or the Approx KM.{fix("/trips/completed", "Trip sheets")}</>);
+    <>{health.shortSheets} trip sheet{health.shortSheets === 1 ? "" : "s"} ran fewer km than {health.shortSheets === 1 ? "its" : "their"} trips&apos; Approx KM, so {health.shortSheets === 1 ? "its trip is" : "their trips are"} charged the sheet&apos;s km (marked &ldquo;capped at sheet&rdquo;) and no empty running is counted. Check the Start / End KM or the Approx KM.{fix("/trips/completed", "Trip sheets")}</>);
   if (health.sheetGaps) lines.push(
     <>{health.sheetGaps} gap{health.sheetGaps === 1 ? "" : "s"} of over {health.sheetGapMinKm} km between a trip sheet&apos;s End KM and the truck&apos;s next Start KM ({health.sheetGapKm.toLocaleString("en-IN")} km in all) {health.sheetGaps === 1 ? "is" : "are"} on no trip sheet: they are Empty run rows (&ldquo;Between sheets&rdquo;), charged to the trip after them{health.sheetGapsNotCounted ? ` - except ${health.sheetGapsNotCounted} over ${health.sheetGapMaxKm.toLocaleString("en-IN")} km (${health.sheetGapNotCountedKm.toLocaleString("en-IN")} km), too big to be real: a missing trip or a typo` : ""}. Largest: {health.sheetGapList.map((g) => `${g.truckId} ${g.fromTrip} → ${g.toTrip} (${g.fromEndKm.toLocaleString("en-IN")} → ${g.toStartKm.toLocaleString("en-IN")}, ${g.km.toLocaleString("en-IN")} km)`).join("; ")}{health.sheetGaps > health.sheetGapList.length ? "; …" : ""}. Check those sheets&apos; Start / End KM.{fix("/trips/completed", "Trip sheets")}</>);
   if (health.kmIgnored) lines.push(
@@ -606,13 +608,13 @@ function EmptyRunningBar({ totals, include, onInclude }: {
 }
 
 /** An empty run as a row of the trips table: no hire, no trip expenses. */
-function EmptyRunRow({ x, onOpen }: { x: PlEmptyRun; onOpen: (x: PlEmptyRun) => void }) {
+function EmptyRunRow({ x, onOpen, inJourney = false }: { x: PlEmptyRun; onOpen: (x: PlEmptyRun) => void; inJourney?: boolean }) {
   const out = x.excludedFromTotals;
   const muted = <span className="text-text-tertiary">{fmt(0)}</span>;
   return (
     <tr onClick={() => onOpen(x)} title="Click to see how this empty run is worked out"
       className="cursor-pointer bg-fill-1/70 text-text-secondary transition-colors hover:bg-accent-surface-strong/50">
-      <td className="px-4 py-3 whitespace-nowrap">
+      <td className={cn("py-3 pr-4 whitespace-nowrap", inJourney ? "border-l-2 border-accent-border pl-9" : "pl-4")}>
         <span className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-button-default px-2 py-0.5 text-[11px] font-semibold text-text-secondary">
           <Route className="h-3 w-3" /> Empty run
         </span>
@@ -729,20 +731,281 @@ function EmptyRunDialog({ x, mode, onClose }: { x: PlEmptyRun | null; mode: Mode
   );
 }
 
+/** A row of the Trip Profitability table: a trip on its own, or a journey. */
+type TableItem = { kind: "trip"; t: EnrichedTrip; tripCode: string } | { kind: "journey"; j: PlJourney; tripCode: string };
+const finalOf = (x: TableItem) => (x.kind === "trip" ? x.t.money.finalProfit : x.j.money.finalProfit);
+const excludedOf = (x: TableItem) => (x.kind === "trip" ? x.t.excludedFromTotals : x.j.excludedFromTotals);
+function itemValue(x: TableItem, key: TripSortKey): number | null {
+  if (x.kind === "trip") {
+    const t = x.t;
+    return key === "hire" ? t.hireAmount : key === "expense" ? t.totalExpense : key === "pl" ? t.money.tripProfit
+      : key === "gross" ? t.money.gross : key === "final" ? t.money.finalProfit : null;
+  }
+  const j = x.j;
+  return key === "hire" ? j.hire : key === "expense" ? j.tripExpenses : key === "pl" ? j.money.tripProfit
+    : key === "gross" ? j.money.gross : key === "final" ? j.money.finalProfit : null;
+}
+
+/** One trip as a row of the Trip Profitability table. journey: it's one of
+ *  that journey's trips, shown under the journey's row. */
+function TripRow({ t, journey, onOpen }: { t: EnrichedTrip; journey?: PlJourney; onOpen: (tripId: number) => void }) {
+  return (
+    <tr
+      onClick={() => t.tripId != null && onOpen(t.tripId)}
+      title={t.tripId != null ? "Click to see how this trip's numbers are worked out" : undefined}
+      className={cn("transition-colors", t.tripId != null ? "cursor-pointer hover:bg-accent-surface-strong/50" : "hover:bg-fill-2",
+        journey && "bg-fill-1/60", t.excludedFromTotals && "bg-warning-surface/60 hover:bg-warning-surface-strong")}
+    >
+      <td className={cn("py-3 pr-4 whitespace-nowrap", journey ? "border-l-2 border-accent-border pl-9" : "pl-4")}>
+        <p className="text-caption-1-semibold text-accent-text">{t.tripCode || "—"}</p>
+        {t.journeyOf && (
+          <p className="text-[11px] text-text-tertiary" title="Its Import trip counts in another period, so this Return Load is shown on its own here.">
+            Return Load of {t.journeyOf}
+          </p>
+        )}
+      </td>
+      <td className="px-4 py-3 text-xs text-text-secondary whitespace-nowrap">{fmtDate(t.tripDate)}</td>
+      <td className="px-4 py-3 whitespace-nowrap">
+        <p className="text-caption-1-medium text-text-primary">
+          {t.tripSheetNo || "—"}
+          {t.flaggedForRecheck && (
+            <span
+              title={t.flaggedRemark ? `Flagged for recheck: ${t.flaggedRemark}` : "Flagged for recheck"}
+              className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-warning-surface-strong px-1.5 py-0.5 text-[9px] font-semibold text-warning-text"
+            >
+              <AlertCircle className="h-2.5 w-2.5" /> Under Review
+            </span>
+          )}
+        </p>
+        <p className="text-[11px] text-text-tertiary">{t.bookingReferenceNo || ""}</p>
+      </td>
+      <td className="px-4 py-3">
+        <p className="text-caption-1-semibold text-text-primary">{t.truckId}<DisposalChip disposal={t.disposal} /></p>
+        <p className="text-[11px] text-text-tertiary">{t.registrationNumber}</p>
+      </td>
+      <td className="px-4 py-3">
+        <p className="text-xs text-text-primary">{t.customerName || "—"}</p>
+        {t.cargoClassification && (
+          <span className="inline-block mt-0.5 rounded-full bg-fill-2 px-2 py-0 text-caption-2-medium text-text-secondary">
+            {shortLabel(t.cargoClassification)}
+          </span>
+        )}
+      </td>
+      <td className="px-4 py-3">
+        {t.fromLocation && t.toLocation ? (
+          <span className="flex items-center gap-1 text-xs text-text-secondary">
+            <span>{t.fromLocation}</span>
+            <ArrowRight className="h-3 w-3 text-text-tertiary shrink-0" />
+            <span>{t.toLocation}</span>
+          </span>
+        ) : (
+          <span className="text-xs text-text-tertiary">—</span>
+        )}
+        {t.totalKm > 0 && (
+          <p className="text-[11px] text-text-tertiary"
+            title={t.kmSource === "approx" ? `The trip's Approx KM. Its sheet ran ${t.sheetKm.toLocaleString("en-IN")} km; the rest is Empty running.`
+              : t.kmSource === "route" ? `No Approx KM on the trip: its customer route's Approx Distance. Its sheet ran ${t.sheetKm.toLocaleString("en-IN")} km.`
+              : "No Approx KM on the trip or its route: the trip sheet's km."}>
+            {t.totalKm.toLocaleString("en-IN")} km
+            {t.kmSource !== "approx" && (
+              <span className={cn("ml-1 rounded-full px-1.5 py-px text-[9px] font-semibold",
+                t.kmSource === "sheet" ? "bg-warning-surface-strong text-warning-text" : "bg-fill-2 text-text-secondary")}>
+                {t.kmSource === "sheet" ? "sheet km" : "route km"}
+              </span>
+            )}
+            {t.kmIgnored && (
+              <span className="ml-1 rounded-full bg-danger-surface px-1.5 py-px text-[9px] font-semibold text-danger-text"
+                title={`Its ${t.kmIgnored.what} (${t.kmIgnored.km.toLocaleString("en-IN")} km) can't be right: ${t.kmIgnored.why}. It is charged ${t.kmSource === "route" ? "its route's" : "its sheet's"} km instead. Fix the ${t.kmIgnored.what} on the booking.`}>
+                {t.kmIgnored.what} ignored
+              </span>
+            )}
+            {t.plannedKm != null && (
+              <span className="ml-1 rounded-full bg-warning-surface-strong px-1.5 py-px text-[9px] font-semibold text-warning-text"
+                title={`Planned ${t.plannedKm.toLocaleString("en-IN")} km, but its trip sheet ran only ${t.sheetKm.toLocaleString("en-IN")} km - a truck can't burn diesel for km it never drove, so it is charged the sheet's km. Check the Approx KM / customer route, or the sheet's Start / End KM.`}>
+                capped at sheet
+              </span>
+            )}
+          </p>
+        )}
+      </td>
+      <td className={cn("px-4 py-3 text-right text-body-semibold", t.excludedFromTotals ? "text-text-tertiary" : "text-accent-text")}><Amount v={t.hireAmount} /></td>
+      <td className={cn("px-4 py-3 text-right text-xs", t.excludedFromTotals ? "text-text-tertiary" : "text-text-secondary")}><Amount v={t.totalExpense} /></td>
+      <td className="px-4 py-3 text-right">
+        {t.excludedFromTotals ? <span className="text-[11px] text-text-tertiary">Excluded *</span> : <PlBadge value={t.money.tripProfit} />}
+      </td>
+      <td className="px-4 py-3 text-right text-xs text-text-secondary">
+        {t.excludedFromTotals ? <span className="text-text-tertiary">—</span> : (() => {
+          const { diesel, dieselRate } = t.money;
+          return diesel != null && dieselRate != null
+            ? <span title={`${t.totalKm.toLocaleString("en-IN")} km × ₹${dieselRate.toFixed(2)}/km = ${fmtFull(diesel)}`}>{fmt(diesel)}</span>
+            : <span className="text-text-tertiary">—</span>;
+        })()}
+      </td>
+      <td className="px-4 py-3 text-right">
+        {t.excludedFromTotals ? <span className="text-[11px] text-text-tertiary">Excluded *</span> : (
+          t.money.gross != null ? <PlBadge value={t.money.gross} /> : <span className="text-text-tertiary text-xs">—</span>
+        )}
+      </td>
+      <td className="px-4 py-3 text-right text-xs text-text-secondary">
+        {t.excludedFromTotals ? <span className="text-text-tertiary">—</span> : (() => {
+          const te = t.money.truckExpenses;
+          if (te == null) return <span className="text-text-tertiary">—</span>;
+          const sp = t.money.split;
+          return t.money.truckExpensesIncludeDiesel ? (
+            <span title="Includes diesel — no diesel figure to split it out in this mode" className="cursor-help">
+              <WarnIcon aria-label="Incomplete" className="mr-1 inline size-3.5 -translate-y-px text-warning-text" />{fmt(te)}
+            </span>
+          ) : (
+            <span className="cursor-help" title={sp ? `${splitTitle([["EMI", sp.emi], ["Maintenance", sp.maintenance], ["Tyres", sp.tyre], ["AdBlue", sp.adblue], ["Documents", sp.compliance]])} = ${fmtFull(te)}` : fmtFull(te)}>
+              {fmt(te)}
+            </span>
+          );
+        })()}
+      </td>
+      <td className="px-4 py-3 text-right">
+        {t.excludedFromTotals ? <span className="text-[11px] text-text-tertiary">Excluded *</span> : (
+          t.money.finalProfit != null
+            ? <PlBadge value={t.money.finalProfit} />
+            : journey && t.totalKm <= 0
+              ? <span className="whitespace-nowrap text-[11px] text-text-tertiary"
+                  title={`This Return Load has no km of its own: its run is on ${journey.tripCode}'s trip sheet, counted in the journey's row (its hire less its trip expenses there).`}>
+                  In the journey&apos;s km
+                </span>
+            : <span className="whitespace-nowrap rounded-full bg-fill-2 px-2 py-0.5 text-[11px] font-medium text-text-secondary"
+                title="This trip can't be judged — see the yellow box above for how to fix it.">{unjudgedReason(t)}</span>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+/** An Import trip, its Return Loads and its sheets' empty km as one row
+ *  (backend pl_journeys.py). Click it to see its trips. */
+function JourneyRow({ j, members, open, onToggle }: {
+  j: PlJourney; members: EnrichedTrip[]; open: boolean; onToggle: () => void;
+}) {
+  const head = members.find((m) => m.tripId === j.tripId) ?? members[0];
+  const out = j.excludedFromTotals;
+  const m = j.money;
+  const k = (v: number) => Math.round(v).toLocaleString("en-IN");
+  const rl = j.returnLoads;
+  return (
+    <tr onClick={onToggle} aria-expanded={open}
+      title={open ? "Click to close this journey" : "Click to see the trips in this journey"}
+      className={cn("cursor-pointer transition-colors hover:bg-accent-surface-strong/50", open && "bg-accent-surface",
+        out && "bg-warning-surface/60 hover:bg-warning-surface-strong")}>
+      <td className="px-4 py-3 whitespace-nowrap">
+        <p className="flex items-center gap-1 text-caption-1-semibold text-accent-text">
+          <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 transition-transform", !open && "-rotate-90")} />{j.tripCode}
+        </p>
+        <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-accent-surface-strong px-2 py-px text-[10px] font-semibold text-accent-text">
+          <Route className="h-3 w-3" /> Journey · {j.tripCodes.length} trip{j.tripCodes.length === 1 ? "" : "s"}
+        </span>
+      </td>
+      <td className="px-4 py-3 text-xs text-text-secondary whitespace-nowrap">
+        {fmtDate(j.tripDate)}
+        {j.endDate && j.endDate !== j.tripDate && <p className="text-[11px] text-text-tertiary">to {fmtDate(j.endDate)}</p>}
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap">
+        <p className="text-caption-1-medium text-text-primary">{head?.tripSheetNo || "—"}</p>
+        <p className="text-[11px] text-text-tertiary">{head?.bookingReferenceNo || ""}</p>
+      </td>
+      <td className="px-4 py-3">
+        <p className="text-caption-1-semibold text-text-primary">{j.truckId}<DisposalChip disposal={head?.disposal ?? null} /></p>
+        <p className="text-[11px] text-text-tertiary">{j.registrationNumber}</p>
+      </td>
+      <td className="px-4 py-3">
+        <p className="text-xs text-text-primary">{head?.customerName || "—"}</p>
+        <p className="text-[11px] text-text-tertiary">
+          {rl ? `+ ${rl} Return Load${rl === 1 ? "" : "s"}` : "No Return Load"}
+        </p>
+      </td>
+      <td className="px-4 py-3">
+        {members.map((t) => (
+          <span key={t.tripId ?? t.tripCode} className="flex flex-wrap items-center gap-1 text-xs text-text-secondary">
+            <span>{t.fromLocation || "?"}</span>
+            <ArrowRight className="h-3 w-3 shrink-0 text-text-tertiary" />
+            <span>{t.toLocation || "?"}</span>
+          </span>
+        ))}
+        {j.km > 0 && (
+          <p className="text-[11px] text-text-tertiary"
+            title={`${k(j.loadedKm)} km loaded + ${k(j.emptyKm)} km empty (to each pickup and back home): every km of the journey's trip sheets.`}>
+            {k(j.km)} km · {k(j.emptyKm)} empty
+          </p>
+        )}
+        {j.outside.length > 0 && (
+          <p className="text-[11px] text-warning-text" title="Return Loads of this journey completed in another period are counted in that period.">
+            {j.outside.join(", ")} in another period
+          </p>
+        )}
+        {j.underReview.length > 0 && !out && (
+          <p className="text-[11px] text-warning-text" title="Under audit review: left out of the journey's money, as it's left out of the totals. The journey's other trips still count.">
+            {j.underReview.join(", ")} under review, left out
+          </p>
+        )}
+      </td>
+      <td className={cn("px-4 py-3 text-right text-body-semibold", out ? "text-text-tertiary" : "text-accent-text")}><Amount v={j.hire} /></td>
+      <td className={cn("px-4 py-3 text-right text-xs", out ? "text-text-tertiary" : "text-text-secondary")}><Amount v={j.tripExpenses} /></td>
+      <td className="px-4 py-3 text-right">
+        {out ? <span className="text-[11px] text-text-tertiary">Excluded *</span> : <PlBadge value={m.tripProfit} />}
+      </td>
+      <td className="px-4 py-3 text-right text-xs text-text-secondary">
+        {out || m.diesel == null ? <span className="text-text-tertiary">—</span>
+          : <span title={`Diesel for all ${k(j.km)} km of the journey = ${fmtFull(m.diesel)}`}>{fmt(m.diesel)}</span>}
+      </td>
+      <td className="px-4 py-3 text-right">
+        {out ? <span className="text-[11px] text-text-tertiary">Excluded *</span>
+          : m.gross != null ? <PlBadge value={m.gross} /> : <span className="text-text-tertiary text-xs">—</span>}
+      </td>
+      <td className="px-4 py-3 text-right text-xs text-text-secondary">
+        {out || m.truckExpenses == null ? <span className="text-text-tertiary">—</span>
+          : <span title={`Truck expenses for all ${k(j.km)} km of the journey = ${fmtFull(m.truckExpenses)}`}>{fmt(m.truckExpenses)}</span>}
+      </td>
+      <td className="px-4 py-3 text-right">
+        {out ? <span className="text-[11px] text-text-tertiary">Excluded *</span>
+          : m.finalProfit != null ? <PlBadge value={m.finalProfit} />
+          : <span className="whitespace-nowrap rounded-full bg-fill-2 px-2 py-0.5 text-[11px] font-medium text-text-secondary"
+              title="Open the journey to see which trip can't be judged.">Can&apos;t be judged</span>}
+      </td>
+    </tr>
+  );
+}
+
 // ── Trip Profitability tab ─────────────────────────────────────────────────────
 function TripProfitabilityTab({
   trips,
-  totals,
+  totals: tripTotals,
   empties,
+  journeys,
+  rowTotals,
   mode,
   warnings,
 }: {
   trips: EnrichedTrip[];
   totals: PlComputed["tripTotals"];
   empties: PlEmptyRun[];
+  /** Each Import trip with its Return Loads as one row (none from a server not restarted since the update). */
+  journeys: PlJourney[];
+  rowTotals: PlRowTotals | null;
   mode: Mode;
   warnings: ReactNode;
 }) {
+  // With journeys, every count and total is of the table's rows: a journey is
+  // one row (its trips, and the empty km on its own sheets, inside it).
+  const journeysOn = rowTotals != null;
+  const totals = useMemo<PlComputed["tripTotals"]>(() => !rowTotals ? tripTotals : {
+    ...tripTotals, counted: rowTotals.counted, grossTrips: rowTotals.grossRows, diesel: rowTotals.diesel,
+    gross: rowTotals.gross, truckExpenses: rowTotals.truckExpenses, finalTrips: rowTotals.judged, final: rowTotals.final,
+    profitable: rowTotals.profitable, nonProfitable: rowTotals.nonProfitable, profitablePct: rowTotals.profitablePct,
+    nonProfitablePct: rowTotals.nonProfitablePct, unjudged: rowTotals.unjudged, empty: rowTotals.empty,
+    finalAfterEmpty: rowTotals.finalAfterEmpty,
+  }, [tripTotals, rowTotals]);
+  const unit = journeysOn ? "trips & journeys" : "trips";
+  const [openJourneys, setOpenJourneys] = useState<Set<number>>(new Set());
+  function toggleJourney(id: number) {
+    setOpenJourneys((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  }
   const [sortKey, setSortKey] = useState<TripSortKey>("date");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   // Clicking "Profitable Trips" / "Non-Profitable Trips" below drills the
@@ -768,57 +1031,82 @@ function TripProfitabilityTab({
     else { setSortKey(col); setSortDir("desc"); }
   }
 
-  // ── Sorted trips ──────────────────────────────────────────────────────────
+  // ── The table's items: trips outside a journey, and journeys ─────────────
   // Profitable / Non-Profitable = after ALL costs (Final Profit), as counted by
-  // the server; a trip with no Cost/KM can't be judged and is in neither.
+  // the server; one with no Cost/KM can't be judged and is in neither.
+  type Item = TableItem;
+  const membersOf = useMemo(() => {
+    const m = new Map<number, EnrichedTrip[]>();
+    if (journeysOn) for (const t of trips) if (t.journeyId != null) m.set(t.journeyId, [...(m.get(t.journeyId) ?? []), t]);
+    for (const j of journeys) {
+      const order = (t: EnrichedTrip) => { const i = j.tripIds.indexOf(t.tripId ?? -1); return i < 0 ? 99 : i; };
+      m.get(j.tripId)?.sort((x, y) => order(x) - order(y));
+    }
+    return m;
+  }, [trips, journeys, journeysOn]);
+  const items = useMemo<Item[]>(() => journeysOn
+    ? [...trips.filter((t) => t.journeyId == null || !membersOf.has(t.journeyId)).map((t): Item => ({ kind: "trip", t, tripCode: t.tripCode })),
+       ...journeys.filter((j) => membersOf.has(j.tripId)).map((j): Item => ({ kind: "journey", j, tripCode: j.tripCode }))]
+    : trips.map((t): Item => ({ kind: "trip", t, tripCode: t.tripCode })), [trips, journeys, journeysOn, membersOf]);
+
   const sorted = useMemo(() => {
-    const fp = (t: EnrichedTrip) => t.money.finalProfit;
     const base =
-      profitFilter === "all" ? trips :
-      profitFilter === "profitable" ? trips.filter((t) => !t.excludedFromTotals && fp(t) != null && fp(t)! >= 0) :
-      profitFilter === "unjudged" ? trips.filter((t) => !t.excludedFromTotals && fp(t) == null) :
-      trips.filter((t) => !t.excludedFromTotals && fp(t) != null && fp(t)! < 0);
-    // Trips with no figure sort last, whichever way.
-    const nums = (t: EnrichedTrip): number | null =>
-      sortKey === "hire" ? t.hireAmount : sortKey === "expense" ? t.totalExpense : sortKey === "pl" ? t.money.tripProfit
-        : sortKey === "gross" ? t.money.gross : sortKey === "final" ? t.money.finalProfit : null;
-    return [...base].sort((a, b) => {
+      profitFilter === "all" ? items :
+      profitFilter === "profitable" ? items.filter((x) => !excludedOf(x) && finalOf(x) != null && finalOf(x)! >= 0) :
+      profitFilter === "unjudged" ? items.filter((x) => !excludedOf(x) && finalOf(x) == null) :
+      items.filter((x) => !excludedOf(x) && finalOf(x) != null && finalOf(x)! < 0);
+    const day = (x: Item) => (x.kind === "trip" ? x.t.tripDate : x.j.tripDate);
+    const id = (x: Item) => (x.kind === "trip" ? x.t.tripId ?? 0 : x.j.tripId);
+    // Rows with no figure sort last, whichever way.
+    return [...base].sort((x, y) => {
       if (sortKey === "date") {
-        const d = a.tripDate.localeCompare(b.tripDate) || (a.tripId ?? 0) - (b.tripId ?? 0);
+        const d = day(x).localeCompare(day(y)) || id(x) - id(y);
         return sortDir === "asc" ? d : -d;
       }
-      const x = nums(a), y = nums(b);
-      if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
-      return sortDir === "asc" ? x - y : y - x;
+      const u = itemValue(x, sortKey), v = itemValue(y, sortKey);
+      if (u == null || v == null) return u == null && v == null ? 0 : u == null ? 1 : -1;
+      return sortDir === "asc" ? u - v : v - u;
     });
-  }, [trips, sortKey, sortDir, profitFilter]);
+  }, [items, sortKey, sortDir, profitFilter]);
 
   // With "Include empty runs": by date each sits right under its trip (or the
   // journey's last Return Trip); by an amount it sorts in among the trips.
-  // Not on a profit filter: those cards count trips only.
+  // Not on a profit filter: those cards count trips only. A journey's own empty
+  // runs are inside its row, so only the others are listed.
+  const looseEmpties = useMemo(() => (journeysOn ? empties.filter((x) => x.journeyId == null) : empties), [empties, journeysOn]);
   const showEmpty = includeEmpty && profitFilter === "all" && totals.empty.km > 0;
-  type Row = { kind: "trip"; t: EnrichedTrip } | { kind: "empty"; x: EmptyPiece };
+  type Row = { kind: "trip"; t: EnrichedTrip; journey?: PlJourney } | { kind: "journey"; j: PlJourney }
+    | { kind: "empty"; x: EmptyPiece; journey?: PlJourney };
   const rows = useMemo<Row[]>(() => {
-    const base: Row[] = sorted.map((t) => ({ kind: "trip", t }));
-    if (!showEmpty) return base;
-    if (sortKey === "date") return placeEmpties(sorted, empties, sortDir);
-    const ex = empties.filter((x) => x.km > 0).flatMap(splitEmpty);
-    const val = (r: Row): number | null => {
-      if (r.kind === "trip") {
-        const t = r.t;
-        return sortKey === "hire" ? t.hireAmount : sortKey === "expense" ? t.totalExpense : sortKey === "pl" ? t.money.tripProfit
-          : sortKey === "gross" ? t.money.gross : sortKey === "final" ? t.money.finalProfit : null;
-      }
-      const x = r.x;
-      return sortKey === "hire" || sortKey === "expense" || sortKey === "pl" ? 0
-        : sortKey === "gross" ? (x.diesel != null ? -x.diesel : null) : sortKey === "final" ? x.finalProfit : null;
-    };
-    return [...base, ...ex.map((x): Row => ({ kind: "empty", x }))].sort((a, b) => {
-      const x = val(a), y = val(b);
-      if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
-      return sortDir === "asc" ? x - y : y - x;
+    const asRow = (x: Item): Row => (x.kind === "trip" ? { kind: "trip", t: x.t } : { kind: "journey", j: x.j });
+    let top: Row[];
+    if (!showEmpty) top = sorted.map(asRow);
+    else if (sortKey === "date") {
+      top = placeEmpties(sorted, looseEmpties, sortDir).map((r): Row => (r.kind === "empty" ? { kind: "empty", x: r.x } : asRow(r.t)));
+    } else {
+      const ex = looseEmpties.filter((x) => x.km > 0).flatMap(splitEmpty);
+      const val = (r: Row): number | null => {
+        if (r.kind === "trip") return itemValue({ kind: "trip", t: r.t, tripCode: r.t.tripCode }, sortKey);
+        if (r.kind === "journey") return itemValue({ kind: "journey", j: r.j, tripCode: r.j.tripCode }, sortKey);
+        const x = r.x;
+        return sortKey === "hire" || sortKey === "expense" || sortKey === "pl" ? 0
+          : sortKey === "gross" ? (x.diesel != null ? -x.diesel : null) : sortKey === "final" ? x.finalProfit : null;
+      };
+      top = [...sorted.map(asRow), ...ex.map((x): Row => ({ kind: "empty", x }))].sort((p, q) => {
+        const x = val(p), y = val(q);
+        if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
+        return sortDir === "asc" ? x - y : y - x;
+      });
+    }
+    // An open journey: its trips and its own empty runs, in the order they were run.
+    return top.flatMap((r): Row[] => {
+      if (r.kind !== "journey" || !openJourneys.has(r.j.tripId)) return [r];
+      const own = empties.filter((x) => x.journeyId === r.j.tripId);
+      const inside = placeEmpties(membersOf.get(r.j.tripId) ?? [], own, "asc")
+        .map((c): Row => (c.kind === "empty" ? { kind: "empty", x: c.x, journey: r.j } : { kind: "trip", t: c.t, journey: r.j }));
+      return [r, ...inside];
     });
-  }, [sorted, empties, showEmpty, sortKey, sortDir]);
+  }, [sorted, looseEmpties, empties, showEmpty, sortKey, sortDir, openJourneys, membersOf]);
 
   // ── Summary (from the server) ─────────────────────────────────────────────
   // A trip an Auditor has flagged for rechecking still appears in the table
@@ -826,9 +1114,9 @@ function TripProfitabilityTab({
   const flaggedCount = totals.flagged;
   const judged = totals.finalTrips;
   // Why the trips that can't be judged can't be (counted trips only).
-  const unjudged = trips.filter((t) => !t.excludedFromTotals && t.money.finalProfit == null);
-  const reasons = Object.entries(unjudged.reduce<Record<string, number>>((acc, t) => {
-    const r = unjudgedReason(t);
+  const unjudged = items.filter((x) => !excludedOf(x) && finalOf(x) == null);
+  const reasons = Object.entries(unjudged.reduce<Record<string, number>>((acc, x) => {
+    const r = x.kind === "trip" ? unjudgedReason(x.t) : "Journey with a trip that can't be judged";
     acc[r] = (acc[r] ?? 0) + 1;
     return acc;
   }, {})).map(([r, n]) => `${n} ${r.toLowerCase()}`).join(", ");
@@ -837,14 +1125,16 @@ function TripProfitabilityTab({
     <div className="flex flex-col gap-5">
       {/* Summary cards */}
       <div data-tour="pl-trip-cards" className="grid grid-cols-2 gap-4 sm:grid-cols-4 xl:grid-cols-8">
-        <StatCard label="Total Trips"      value={String(totals.trips)} icon={<BarChart3 className="h-4 w-4" />} color="blue" />
+        <StatCard label="Total Trips"      value={String(totals.trips)}
+          sub={rowTotals ? `${rowTotals.journeys} Import trip${rowTotals.journeys === 1 ? "" : "s"} as journeys · ${rowTotals.journeysWithReturnLoads} with Return Loads` : undefined}
+          icon={<BarChart3 className="h-4 w-4" />} color="blue" />
         <StatCard label="Profitable Trips" value={`${totals.profitable} / ${judged}`}
-          sub={judged ? `${totals.profitablePct}% · after all costs${totals.unjudged ? ` · ${totals.unjudged} can't be judged (${reasons})` : ""}` : `No cost-per-km set (${mode})`}
+          sub={judged ? `${totals.profitablePct}% · after all costs${journeysOn ? " · a journey counts once" : ""}${totals.unjudged ? ` · ${totals.unjudged} can't be judged (${reasons})` : ""}` : `No cost-per-km set (${mode})`}
           icon={<TrendingUp className="h-4 w-4" />} color="emerald"
           onClick={() => setProfitFilter((f) => (f === "profitable" ? "all" : "profitable"))}
           active={profitFilter === "profitable"} />
         <StatCard label="Non-Profitable Trips" value={`${totals.nonProfitable} / ${judged}`}
-          sub={judged ? `${totals.nonProfitablePct}% · after all costs` : `No cost-per-km set (${mode})`}
+          sub={judged ? `${totals.nonProfitablePct}% · after all costs${journeysOn ? " · a journey counts once" : ""}` : `No cost-per-km set (${mode})`}
           icon={<TrendingDown className="h-4 w-4" />} color="red"
           onClick={() => setProfitFilter((f) => (f === "non-profitable" ? "all" : "non-profitable"))}
           active={profitFilter === "non-profitable"} />
@@ -855,7 +1145,7 @@ function TripProfitabilityTab({
           color={totals.tripProfit >= 0 ? "emerald" : "red"} />
         <StatCard label="Gross Profit" value={totals.grossTrips ? fmt(totals.gross) : "—"} exact={totals.grossTrips ? totals.gross : null}
           sub={totals.grossTrips
-            ? `After diesel · ${totals.grossTrips} of ${totals.counted} trips`
+            ? `After diesel · ${totals.grossTrips} of ${totals.counted} ${unit}`
             : `No mileage cost set (${mode})`}
           icon={totals.gross >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />}
           color={!totals.grossTrips ? "slate" : (totals.gross >= 0 ? "emerald" : "red")} />
@@ -869,7 +1159,8 @@ function TripProfitabilityTab({
           return (
             <>
               <StatCard label="Final Profit Excluding Empty Runs" value={trips != null ? fmt(trips) : "—"} exact={trips}
-                sub={trips == null ? `No cost-per-km set (${mode})` : `After truck expenses · ${totals.finalTrips} of ${totals.counted} trips`}
+                sub={trips == null ? `No cost-per-km set (${mode})`
+                  : `After truck expenses · ${totals.finalTrips} of ${totals.counted} ${unit}${journeysOn ? " (journeys with their way home)" : ""}`}
                 icon={icon(trips)} color={color(trips)} />
               <StatCard label="Final Profit Including Empty Runs" value={withEmpty != null ? fmt(withEmpty) : "—"} exact={withEmpty}
                 sub={withEmpty == null ? `No cost-per-km set (${mode})`
@@ -884,7 +1175,7 @@ function TripProfitabilityTab({
       {/* Trips that can't be judged: say so, and let them be listed. */}
       {unjudged.length > 0 && profitFilter !== "unjudged" && (
         <p className="-mt-2 text-xs text-text-secondary">
-          {unjudged.length} trip{unjudged.length === 1 ? "" : "s"} can&apos;t be judged ({reasons}).{" "}
+          {unjudged.length} {journeysOn ? "trips / journeys" : `trip${unjudged.length === 1 ? "" : "s"}`} can&apos;t be judged ({reasons}).{" "}
           <button type="button" onClick={() => setProfitFilter("unjudged")}
             className="font-semibold text-accent-text underline-offset-2 hover:underline">Show them</button>
         </p>
@@ -954,122 +1245,16 @@ function TripProfitabilityTab({
                 </tr>
               </thead>
               <PagedTbody className="divide-y divide-separator-border" items={rows}>
-                {(row, i) => row.kind === "empty" ? <EmptyRunRow key={`e-${row.x.kind}-${row.x.tripId}-${row.x.trips.join("-")}-${row.x.legs.map((l) => l.before ?? "rest").join("-")}`}
-                  x={row.x} onOpen={(x) => setEmptyOpen((x as EmptyPiece).whole ?? x)} /> : ((t: EnrichedTrip) => (
-                  <tr
-                    key={i}
-                    onClick={() => t.tripId != null && setBreakdownTripId(t.tripId)}
-                    title={t.tripId != null ? "Click to see how this trip's numbers are worked out" : undefined}
-                    className={cn("transition-colors", t.tripId != null ? "cursor-pointer hover:bg-accent-surface-strong/50" : "hover:bg-fill-2", t.excludedFromTotals && "bg-warning-surface/60 hover:bg-warning-surface-strong")}
-                  >
-                    <td className="px-4 py-3 whitespace-nowrap text-caption-1-semibold text-accent-text">{t.tripCode || "—"}</td>
-                    <td className="px-4 py-3 text-xs text-text-secondary whitespace-nowrap">{fmtDate(t.tripDate)}</td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <p className="text-caption-1-medium text-text-primary">
-                        {t.tripSheetNo || "—"}
-                        {t.flaggedForRecheck && (
-                          <span
-                            title={t.flaggedRemark ? `Flagged for recheck: ${t.flaggedRemark}` : "Flagged for recheck"}
-                            className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-warning-surface-strong px-1.5 py-0.5 text-[9px] font-semibold text-warning-text"
-                          >
-                            <AlertCircle className="h-2.5 w-2.5" /> Under Review
-                          </span>
-                        )}
-                      </p>
-                      <p className="text-[11px] text-text-tertiary">{t.bookingReferenceNo || ""}</p>
-                    </td>
-                    <td className="px-4 py-3">
-                      <p className="text-caption-1-semibold text-text-primary">{t.truckId}<DisposalChip disposal={t.disposal} /></p>
-                      <p className="text-[11px] text-text-tertiary">{t.registrationNumber}</p>
-                    </td>
-                    <td className="px-4 py-3">
-                      <p className="text-xs text-text-primary">{t.customerName || "—"}</p>
-                      {t.cargoClassification && (
-                        <span className="inline-block mt-0.5 rounded-full bg-fill-2 px-2 py-0 text-caption-2-medium text-text-secondary">
-                          {shortLabel(t.cargoClassification)}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      {t.fromLocation && t.toLocation ? (
-                        <span className="flex items-center gap-1 text-xs text-text-secondary">
-                          <span>{t.fromLocation}</span>
-                          <ArrowRight className="h-3 w-3 text-text-tertiary shrink-0" />
-                          <span>{t.toLocation}</span>
-                        </span>
-                      ) : (
-                        <span className="text-xs text-text-tertiary">—</span>
-                      )}
-                      {t.totalKm > 0 && (
-                        <p className="text-[11px] text-text-tertiary"
-                          title={t.kmSource === "approx" ? `The trip's Approx KM. Its sheet ran ${t.sheetKm.toLocaleString("en-IN")} km; the rest is Empty running.`
-                            : t.kmSource === "route" ? `No Approx KM on the trip: its customer route's Approx Distance. Its sheet ran ${t.sheetKm.toLocaleString("en-IN")} km.`
-                            : "No Approx KM on the trip or its route: the trip sheet's km."}>
-                          {t.totalKm.toLocaleString("en-IN")} km
-                          {t.kmSource !== "approx" && (
-                            <span className={cn("ml-1 rounded-full px-1.5 py-px text-[9px] font-semibold",
-                              t.kmSource === "sheet" ? "bg-warning-surface-strong text-warning-text" : "bg-fill-2 text-text-secondary")}>
-                              {t.kmSource === "sheet" ? "sheet km" : "route km"}
-                            </span>
-                          )}
-                          {t.kmIgnored && (
-                            <span className="ml-1 rounded-full bg-danger-surface px-1.5 py-px text-[9px] font-semibold text-danger-text"
-                              title={`Its ${t.kmIgnored.what} (${t.kmIgnored.km.toLocaleString("en-IN")} km) can't be right: ${t.kmIgnored.why}. It is charged ${t.kmSource === "route" ? "its route's" : "its sheet's"} km instead. Fix the ${t.kmIgnored.what} on the booking.`}>
-                              {t.kmIgnored.what} ignored
-                            </span>
-                          )}
-                        </p>
-                      )}
-                    </td>
-                    <td className={cn("px-4 py-3 text-right text-body-semibold", t.excludedFromTotals ? "text-text-tertiary" : "text-accent-text")}><Amount v={t.hireAmount} /></td>
-                    <td className={cn("px-4 py-3 text-right text-xs", t.excludedFromTotals ? "text-text-tertiary" : "text-text-secondary")}><Amount v={t.totalExpense} /></td>
-                    <td className="px-4 py-3 text-right">
-                      {t.excludedFromTotals ? <span className="text-[11px] text-text-tertiary">Excluded *</span> : <PlBadge value={t.money.tripProfit} />}
-                    </td>
-                    <td className="px-4 py-3 text-right text-xs text-text-secondary">
-                      {t.excludedFromTotals ? <span className="text-text-tertiary">—</span> : (() => {
-                        const { diesel, dieselRate } = t.money;
-                        return diesel != null && dieselRate != null
-                          ? <span title={`${t.totalKm.toLocaleString("en-IN")} km × ₹${dieselRate.toFixed(2)}/km = ${fmtFull(diesel)}`}>{fmt(diesel)}</span>
-                          : <span className="text-text-tertiary">—</span>;
-                      })()}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {t.excludedFromTotals ? <span className="text-[11px] text-text-tertiary">Excluded *</span> : (
-                        t.money.gross != null ? <PlBadge value={t.money.gross} /> : <span className="text-text-tertiary text-xs">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right text-xs text-text-secondary">
-                      {t.excludedFromTotals ? <span className="text-text-tertiary">—</span> : (() => {
-                        const te = t.money.truckExpenses;
-                        if (te == null) return <span className="text-text-tertiary">—</span>;
-                        const sp = t.money.split;
-                        return t.money.truckExpensesIncludeDiesel ? (
-                          <span title="Includes diesel — no diesel figure to split it out in this mode" className="cursor-help">
-                            <WarnIcon aria-label="Incomplete" className="mr-1 inline size-3.5 -translate-y-px text-warning-text" />{fmt(te)}
-                          </span>
-                        ) : (
-                          <span className="cursor-help" title={sp ? `${splitTitle([["EMI", sp.emi], ["Maintenance", sp.maintenance], ["Tyres", sp.tyre], ["AdBlue", sp.adblue], ["Documents", sp.compliance]])} = ${fmtFull(te)}` : fmtFull(te)}>
-                            {fmt(te)}
-                          </span>
-                        );
-                      })()}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {t.excludedFromTotals ? <span className="text-[11px] text-text-tertiary">Excluded *</span> : (
-                        t.money.finalProfit != null
-                          ? <PlBadge value={t.money.finalProfit} />
-                          : <span className="whitespace-nowrap rounded-full bg-fill-2 px-2 py-0.5 text-[11px] font-medium text-text-secondary"
-                              title="This trip can't be judged — see the yellow box above for how to fix it.">{unjudgedReason(t)}</span>
-                      )}
-                    </td>
-                  </tr>
-                ))(row.t)}
+                {(row) => row.kind === "empty" ? <EmptyRunRow key={`e-${row.journey ? "j" : ""}${row.x.kind}-${row.x.tripId}-${row.x.trips.join("-")}-${row.x.legs.map((l) => l.before ?? "rest").join("-")}`}
+                  x={row.x} inJourney={row.journey != null} onOpen={(x) => setEmptyOpen((x as EmptyPiece).whole ?? x)} />
+                  : row.kind === "journey" ? <JourneyRow key={`j-${row.j.tripId}`} j={row.j} members={membersOf.get(row.j.tripId) ?? []}
+                    open={openJourneys.has(row.j.tripId)} onToggle={() => toggleJourney(row.j.tripId)} />
+                  : <TripRow key={`${row.journey ? "jt" : "t"}-${row.t.tripId ?? row.t.tripCode}`} t={row.t} journey={row.journey} onOpen={setBreakdownTripId} />}
               </PagedTbody>
               <tfoot>
                 <tr className="border-t-2 border-separator-border bg-fill-1">
                   <td colSpan={6} className="px-4 py-3 text-caption-1-semibold text-text-secondary">
-                    Total ({totals.counted} of {totals.trips} trips{showEmpty ? ` + ${totals.empty.runs} empty run${totals.empty.runs === 1 ? "" : "s"}` : ""})
+                    Total ({rowTotals ? `${tripTotals.counted} of ${totals.trips} trips, ${rowTotals.journeys} Import trips as journeys` : `${totals.counted} of ${totals.trips} trips`}{showEmpty ? ` + ${totals.empty.runs} empty run${totals.empty.runs === 1 ? "" : "s"}` : ""})
                   </td>
                   <td className="px-4 py-3 text-right text-body-semibold text-accent-text"><Amount v={totals.hire} /></td>
                   <td className="px-4 py-3 text-right text-caption-1-semibold text-text-primary"><Amount v={totals.tripExpenses} /></td>
@@ -1092,7 +1277,7 @@ function TripProfitabilityTab({
                   <>
                     <tr className="bg-fill-1">
                       <td colSpan={6} className="px-4 py-2 text-caption-1-semibold text-text-secondary">
-                        − Empty running ({totals.empty.km.toLocaleString("en-IN")} km on {totals.empty.runs} sheet{totals.empty.runs === 1 ? "" : "s"})
+                        − Empty running{journeysOn ? " outside journeys" : ""} ({totals.empty.km.toLocaleString("en-IN")} km on {totals.empty.runs} sheet{totals.empty.runs === 1 ? "" : "s"})
                       </td>
                       <td colSpan={3} />
                       <td className="px-4 py-2 text-right text-caption-1-semibold text-text-primary"><Amount v={totals.empty.diesel} /></td>
@@ -1199,6 +1384,14 @@ function TripsReconcile({ money, entry, mode }: { money: TruckMoney; entry: Truc
     value: rc.betweenSheets,
     detail: `${rc.betweenKm.toLocaleString("en-IN")} km the odometer ran between one trip sheet's End KM and the next one's Start KM - on no sheet; Trip Profitability shows them as Empty run rows ("Between sheets") - at the same rates per km.`,
   });
+  if (Math.abs(rc.unjudged) >= 0.01) lines.push({
+    label: rc.unjudgedReturnLoads === rc.unjudgedTrips ? "Return Loads counted in their journey" : "Trips not judged on their own",
+    value: rc.unjudged,
+    detail: [
+      rc.unjudgedReturnLoads ? `${rc.unjudgedReturnLoads} Return Load${rc.unjudgedReturnLoads !== 1 ? "s" : ""} with no km of ${rc.unjudgedReturnLoads !== 1 ? "their" : "its"} own: the hire less expenses counts in the journey's row on the Trips tab, not as a trip of its own` : "",
+      rc.unjudgedTrips > rc.unjudgedReturnLoads ? `${rc.unjudgedTrips - rc.unjudgedReturnLoads} trip${rc.unjudgedTrips - rc.unjudgedReturnLoads !== 1 ? "s" : ""} with no km on the sheet or no diesel rate: the hire less expenses counts here only (add the km to fix)` : "",
+    ].filter(Boolean).join("; ") + ".",
+  });
   if (Math.abs(rc.maintenance) >= 0.01) lines.push({
     label: "Maintenance: real bills vs normal",
     value: rc.maintenance,
@@ -1214,7 +1407,6 @@ function TripsReconcile({ money, entry, mode }: { money: TruckMoney; entry: Truc
     value: rc.other,
     detail: [
       rc.tripsFlagged ? `${rc.tripsFlagged} trip${rc.tripsFlagged !== 1 ? "s" : ""} under audit review (left out of the Trips tab's totals)` : "",
-      rc.tripsCounted > rc.tripsJudged ? `${rc.tripsCounted - rc.tripsJudged} trip${rc.tripsCounted - rc.tripsJudged !== 1 ? "s" : ""} that can't be judged (no km on the sheet, or no diesel rate) — their hire and expenses count here only` : "",
       !rc.itemised && rc.tripsJudged > 0 ? `the trips' costs aren't itemised in ${mode} mode` : "",
     ].filter(Boolean).join("; ") || "Diesel, AdBlue or tyre rates differ between the two tabs.",
   });
@@ -1279,10 +1471,9 @@ function WhyTabsDiffer({ why, truckNet }: { why: NonNullable<PlComputed["truckTo
     { label: "Repairs above (or below) normal", value: why.maintenance,
       detail: "This period's real repair bills compared with the trucks' normal monthly maintenance." },
     { label: "Documents", value: why.documents, detail: "Document costs falling in this period vs the steady share on trips." },
-    { label: why.noKmTrips ? `Trips with no km (${why.noKmTrips})` : "Other", value: why.other,
-      detail: why.noKmTrips
-        ? "Their trip sheets have no km, so Trip Profitability can't judge them; Truck Profitability still counts their hire. Add their km to fix."
-        : "Small items counted on one tab only." },
+    { label: why.unjudgedReturnLoads ? `Return Loads in journeys & trips with no km` : `Trips with no km (${why.noKmTrips})`, value: why.unjudged,
+      detail: `${why.unjudgedReturnLoads ? `${why.unjudgedReturnLoads} Return Load${why.unjudgedReturnLoads === 1 ? "" : "s"} with no km of their own count in their journey's row, not as trips of their own. ` : ""}${why.noKmTrips > why.unjudgedReturnLoads ? "Trips with no km on the sheet can't be judged; Truck Profitability still counts their hire. Add their km to fix." : ""}`.trim() },
+    { label: "Other", value: why.other, detail: "Small items counted on one tab only." },
   ].filter((l) => Math.abs(l.value) >= 1);
   return (
     <div data-tour="pl-why-differ" className="rounded-xl border border-separator-border bg-background-primary-default shadow-sm">
@@ -1461,7 +1652,7 @@ function TruckDetailPanel({ entry, money, mode }: { entry: TruckPLEntry; money: 
                 : mode === "Basic" ? "the tyre cost per km of its tyre layout" : "Running Cost Calculator → Manual → Tyre Charges"})`
               : `No tyre cost per km for this truck in ${mode} mode.`} />
           <WaterfallRow scale={scale} label="Maintenance" value={entry.maintenanceExpenses} kind="out"
-            detail={`The real bills: ${entry.maintenanceCount} maintenance record${entry.maintenanceCount !== 1 ? "s" : ""} dated in this period (Truck Maintenance).`} />
+            detail={`The real bills: ${entry.maintenanceCount} maintenance record${entry.maintenanceCount !== 1 ? "s" : ""} dated in this period (Maintenance History).`} />
           <WaterfallRow scale={scale} label="EMI" value={entry.emiShare} kind="out"
             detail={emiDetails.length ? (
               <>
@@ -1496,7 +1687,7 @@ function TruckDetailPanel({ entry, money, mode }: { entry: TruckPLEntry; money: 
                     <p className="text-body-semibold text-purple-text">{fmt(e.monthlyEmi)}</p>
                   </div>
                   <div>
-                    <p className="text-[10px] text-purple-text">Counted for this period</p>
+                    <p className="text-[10px] text-purple-text">Charged in this report</p>
                     <p className="text-body-semibold text-purple-text-strong" title={fmtFull(e.shareForPeriod)}>
                       {fmt(e.shareForPeriod)}
                       {e.fullForPeriod - e.shareForPeriod >= 1 && (
@@ -2135,7 +2326,8 @@ export default function PLSummaryPage() {
           )}
 
           {tab === "trips"  && (
-            <TripProfitabilityTab trips={computed.trips} totals={withEmpty(computed.tripTotals)} empties={computed.empties ?? []} mode={mode}
+            <TripProfitabilityTab trips={computed.trips} totals={withEmpty(computed.tripTotals)} empties={computed.empties ?? []}
+              journeys={computed.journeys ?? []} rowTotals={computed.rowTotals ?? null} mode={mode}
               warnings={<PeriodWarnings startDate={startDate} endDate={endDate} firstTripDate={firstTripDate} health={computed.dataHealth} mode={mode} />} />
           )}
           {tab === "trucks" && (

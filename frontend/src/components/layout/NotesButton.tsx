@@ -515,7 +515,8 @@ export function NotesButton({ variant = "icon" }: { variant?: "icon" | "tile" | 
                         onChange={(e) => edit("title", e.target.value)}
                         maxLength={200}
                         placeholder="Untitled note"
-                        className="w-full bg-transparent text-title-1-semibold tracking-tight text-text-primary outline-none placeholder:text-text-placeholder"
+                        // input-no-transform: private notes keep small letters (UppercaseInputs skips them).
+                        className="input-no-transform w-full bg-transparent text-title-1-semibold tracking-tight text-text-primary outline-none placeholder:text-text-placeholder"
                       />
                       <div className="my-4 h-0.5 w-12 rounded-full bg-gold-solid/60" />
                       {active.body === undefined ? (
@@ -528,7 +529,7 @@ export function NotesButton({ variant = "icon" }: { variant?: "icon" | "tile" | 
                           onChange={(e) => edit("body", e.target.value)}
                           maxLength={NOTE_MAX_CHARS}
                           placeholder="Start writing…"
-                          className="custom-scrollbar min-h-0 w-full flex-1 resize-none bg-transparent pb-6 text-[15px] leading-7 text-text-primary outline-none placeholder:text-text-placeholder"
+                          className="input-no-transform custom-scrollbar min-h-0 w-full flex-1 resize-none bg-transparent pb-6 text-[15px] leading-7 text-text-primary outline-none placeholder:text-text-placeholder"
                         />
                       )}
                     </div>

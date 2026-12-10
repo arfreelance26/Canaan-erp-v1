@@ -88,11 +88,13 @@ def test_no_approx_km_falls_back_to_the_route_then_the_sheet(api, world):
 
 
 def test_a_sheet_short_of_its_approx_km_has_no_empty_running(api, world):
+    """The sheet ran 300 km, the Approx KM says 500: the trip is charged the
+    300 km the truck really drove (2026-12-09), the 500 kept as planned_km."""
     t = fresh_trip(api, world, trip_category="OUTSTATION", approx_km=500)
     complete_and_close(api, t)
     _sheet(api, t, start=100, end=400)
     data = _computed(api, t["trip_id"])
-    assert _trip(data, t)["total_km"] == 500
+    assert _trip(data, t)["total_km"] == 300 and _trip(data, t)["planned_km"] == 500
     assert not [x for x in data["empties"] if x["trip_id"] == t["id"]]
     assert data["data_health"]["short_sheets"] >= 1
 
@@ -102,7 +104,7 @@ def test_trip_breakdown_shows_where_the_km_come_from(api, world):
     complete_and_close(api, t)
     _sheet(api, t, start=5000, end=5710)
     km = api.get(f"/pl-summary/trip-breakdown/{t['id']}")["km"]
-    assert km == {"start": 5000, "end": 5710, "total": 330, "source": "approx", "sheet": 710}
+    assert km == {"start": 5000, "end": 5710, "total": 330, "source": "approx", "planned": None, "sheet": 710}
 
 
 def test_km_between_sheets_are_flagged(api, world):
@@ -150,9 +152,9 @@ def test_an_approx_km_typo_is_not_trusted(api, world):
 def test_the_truck_counts_the_km_between_its_sheets(api, world, db):
     """Truck km = its sheets' km + the km between them (on no sheet), costed on the
     reconcile's own line; the truck panel splits its km and checks the fuel bought."""
-    a = fresh_trip(api, world, approx_km=40)
+    a = fresh_trip(api, world, trip_category="SHIFTING", approx_km=40)
     complete_and_close(api, a)
-    b = create_trip(api, world, driver_id=a["driver_id"], vehicle_id=a["vehicle_id"], approx_km=30)
+    b = create_trip(api, world, trip_category="SHIFTING", driver_id=a["driver_id"], vehicle_id=a["vehicle_id"], approx_km=30)
     complete_and_close(api, b)
     _sheet(api, a, start=8000, end=8050)      # 40 loaded + 10 empty
     _sheet(api, b, start=8110, end=8140)      # 60 km between the sheets, 30 loaded
@@ -177,7 +179,7 @@ def test_the_truck_counts_the_km_between_its_sheets(api, world, db):
         assert abs(e["money"]["net"] - (rc["trips_final"] + rc["empty_running"] + rc["between_sheets"] + rc["maintenance"]
                                         + rc["emi"] + rc["documents"] + rc["other"])) < 0.05
     # A gap too big to be real (a missing trip / typo) is listed, not counted.
-    c = create_trip(api, world, driver_id=a["driver_id"], vehicle_id=a["vehicle_id"], approx_km=30)
+    c = create_trip(api, world, trip_category="SHIFTING", driver_id=a["driver_id"], vehicle_id=a["vehicle_id"], approx_km=30)
     complete_and_close(api, c)
     _sheet(api, c, start=12000, end=12030)
     data = _computed(api)
@@ -190,7 +192,7 @@ def test_empty_runs_say_where_they_were_run(api, world):
     """A journey sheet's empty km are named by their legs (each Return Trip's empty
     run before it, then what's left: back to base), and the km between two sheets
     are an Empty run row of their own, next to the trip they led to."""
-    before = fresh_trip(api, world, trip_category="LOCAL", origin="TUTICORIN", destination="GANGAIKONDAN", approx_km=40)
+    before = fresh_trip(api, world, trip_category="SHIFTING", origin="TUTICORIN", destination="GANGAIKONDAN", approx_km=40)
     complete_and_close(api, before)
     _sheet(api, before, start=900, end=940)
     out = create_trip(api, world, trip_category="OUTSTATION", driver_id=before["driver_id"], vehicle_id=before["vehicle_id"],
@@ -251,7 +253,7 @@ def test_view_reports_show_km_source_split_and_journey_order(api, world):
     pickup, the Return Trip, back to base."""
     from io import BytesIO
     from openpyxl import load_workbook
-    before = fresh_trip(api, world, trip_category="LOCAL", origin="TUTICORIN", destination="GANGAIKONDAN", approx_km=40)
+    before = fresh_trip(api, world, trip_category="SHIFTING", origin="TUTICORIN", destination="GANGAIKONDAN", approx_km=40)
     complete_and_close(api, before)
     _sheet(api, before, start=7000, end=7040)
     out = create_trip(api, world, trip_category="OUTSTATION", driver_id=before["driver_id"], vehicle_id=before["vehicle_id"],
@@ -284,7 +286,7 @@ def test_view_reports_show_km_source_split_and_journey_order(api, world):
                                                        "search": out["trip_id"]})
     book = load_workbook(BytesIO(res.content))
     parts = [r[1] for ws in book.worksheets for r in ws.iter_rows(values_only=True) if r and r[0] == out["trip_id"] and r[1]]
-    assert parts[-5:] == ["Run from the truck's last trip", "Trip", "Empty run (on its sheet)", "Return Trip",
+    assert parts[-5:] == ["Run from the truck's last trip", "Trip", "Empty run (on its sheet)", "Return Load",
                           "Empty running (on its sheet)"], parts
 
 
@@ -301,3 +303,13 @@ def test_a_blank_sheet_is_not_charged_route_or_approx_km(api, world):
     assert row["total_km"] == 0 and row["km_source"] == "sheet"
     assert row["money"]["final_profit"] is None
     assert not [x for x in data["empties"] if x["trip_id"] == t["id"]]
+
+
+def test_an_export_trip_with_a_round_trip_approx_km_is_charged_its_sheet(api, world):
+    """An Export trip's Approx KM typed as the round trip (800) is doubled to
+    1,600 - but its sheet ran 805: it's charged 805, not 795 km never driven."""
+    t = fresh_trip(api, world, trip_category="EXPORT TRIP (OUTSTATION)", approx_km=800)
+    complete_and_close(api, t)
+    _sheet(api, t, start=20000, end=20805)
+    row = _trip(_computed(api, t["trip_id"]), t)
+    assert row["total_km"] == 805 and row["planned_km"] == 1600 and row["km_source"] == "approx"

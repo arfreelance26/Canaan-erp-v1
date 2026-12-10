@@ -9,12 +9,12 @@ import { showSuccess, showError } from "@/lib/feedback";
 import type { LeaveRequest } from "@/types/leave-request";
 import { useAutoRefresh } from "@/hooks/useAutoRefresh";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
-import { DownloadExcelButton } from "@/components/ui/DownloadExcelButton";
 
 import { PillSearch } from "@/components/ui/PillSearch";
 import { Segmented } from "@/components/ui/Segmented";
 import { DateRangePill } from "@/components/ui/DateRangePill";
 import dynamic from "next/dynamic";
+import { ResourceReportButton } from "@/components/reports/ResourceReportButton";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const LeaveRequestFormDialog = dynamic(() => import("@/components/attendance/LeaveRequestFormDialog").then((m) => m.LeaveRequestFormDialog));
@@ -152,15 +152,8 @@ export default function LeaveRequestsPage() {
         />
         <div className="ml-auto flex flex-wrap items-center gap-3">
           <DateRangePill from={exportFrom} to={exportTo} onFromChange={setExportFrom} onToChange={setExportTo} />
-          <DownloadExcelButton
-            path="/exports/leave-requests"
-            filename="leave_requests.xlsx"
-            params={{
-              scope: "mine",
-              ...(exportFrom ? { from_date: exportFrom } : {}),
-              ...(exportTo ? { to_date: exportTo } : {}),
-            }}
-          />
+          <ResourceReportButton kind="leave_requests" title="Leave Requests Report" filename="Leave_Requests.xlsx"
+            from={exportFrom} to={exportTo} search={searchQuery} />
         </div>
       </div>
 

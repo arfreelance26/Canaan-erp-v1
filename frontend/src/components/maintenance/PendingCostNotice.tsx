@@ -57,7 +57,7 @@ export function PendingCostNotice({ from = "", to = "", lastMonths, truckIds, cl
           {n} maintenance job{n === 1 ? "" : "s"} {lastMonths ? `from the last ${lastMonths} months` : "in this period"} {n === 1 ? "is" : "are"} still waiting for {n === 1 ? "its" : "their"} cost
         </span>{" "}
         ({trucks.slice(0, 4).join(", ")}{trucks.length > 4 ? ` +${trucks.length - 4} more` : ""}). These figures don&apos;t include {n === 1 ? "it" : "them"} yet and will change once the cost is added and approved —{" "}
-        <Link href="/maintenance/trucks" className="font-semibold underline underline-offset-2 hover:text-teal-text">
+        <Link href="/maintenance/history" className="font-semibold underline underline-offset-2 hover:text-teal-text">
           add it in Scheduled Records
         </Link>.
       </p>

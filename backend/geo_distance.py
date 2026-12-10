@@ -27,6 +27,7 @@ ROUTING_URL = "https://api.geoapify.com/v1/routing"
 TIMEOUT_S = 12
 # Below this Geoapify isn't sure it found the right place: the form asks to check it.
 LOW_CONFIDENCE = 0.6
+NOT_A_PLACE = {"state", "country"}
 # Geoapify's match_type: did it find the place typed, or only part of it (the town,
 # a street)? Confidence alone isn't enough — "V.O.C Port, Thoothukudi" came back as
 # a pharmacy in Thoothukudi with confidence 1.0 but match_type "inner_part".
@@ -111,25 +112,109 @@ def _geocode_cached(text: str) -> tuple:
         return ()
     r = results[0]
     rank = r.get("rank") or {}
+    # Not a place: when the map doesn't know the name it answers with the state (or
+    # the country) - even as a "full_match" - and that point is the middle of the
+    # state (2026-12-08: "Thoothukudi Harbour Estate" -> the middle of Tamil Nadu,
+    # 305 km to Kootampuli instead of ~25). Treated as not found.
+    if (r.get("result_type") or "") in NOT_A_PLACE or rank.get("match_type") == "match_by_country_or_state":
+        return ()
     return (float(r["lat"]), float(r["lon"]), r.get("formatted") or text, r.get("state") or "",
             float(rank.get("confidence") if rank.get("confidence") is not None else 1.0), r.get("result_type") or "",
             rank.get("match_type") or "")
 
 
+# Old town names the map may not know -> what it calls them (2026-12-08:
+# "TUTICORIN HARBOUR ESTATE" found nothing; "Harbour Estate, Thoothukudi" does).
+OFFICIAL_NAMES = {
+    "tuticorin": "thoothukudi", "trichy": "tiruchirappalli", "tiruchy": "tiruchirappalli",
+    "tanjore": "thanjavur", "cochin": "kochi", "calicut": "kozhikode", "pondicherry": "puducherry",
+    "pondy": "puducherry", "madras": "chennai", "trivandrum": "thiruvananthapuram", "quilon": "kollam",
+    "alleppey": "alappuzha", "palghat": "palakkad", "trichur": "thrissur", "cannanore": "kannur",
+    "bangalore": "bengaluru", "mysore": "mysuru", "mangalore": "mangaluru", "belgaum": "belagavi",
+    "tirupur": "tiruppur", "nagercoil": "nagercoil", "conjeevaram": "kanchipuram", "ooty": "udhagamandalam",
+    "kovilpatti": "kovilpatti", "bombay": "mumbai", "vizag": "visakhapatnam", "baroda": "vadodara",
+}
+
+
+def _official(text: str) -> str:
+    """The address with old town names swapped for the map's names."""
+    import re
+    out = text
+    for old, new in OFFICIAL_NAMES.items():
+        if old != new:
+            out = re.sub(r"\b" + old + r"\b", new, out, flags=re.I)
+    return out
+
+
+def _saved_pin(address: str) -> tuple[float, float] | None:
+    """A place we've already pinned (Our Facilities, or a place Admin added to the
+    Assign Trip place list) with this exact name: no map lookup needed."""
+    try:
+        import database
+        import models
+        db = database.SessionLocal()
+        try:
+            name = address.strip().lower()
+            for row in (db.query(models.CfsYardEntry).filter(models.CfsYardEntry.deleted_at.is_(None),
+                                                            models.CfsYardEntry.lat.isnot(None)).all()):
+                if name in ((row.name or "").strip().lower(), (row.address or "").strip().lower()):
+                    return float(row.lat), float(row.lon)
+            row = (db.query(models.Place).filter(models.Place.lat.isnot(None))
+                   .filter(models.Place.name.ilike(address.strip())).first())
+            return (float(row.lat), float(row.lon)) if row else None
+        finally:
+            db.close()
+    except Exception:
+        return None
+
+
+def _hit(address: str, state: str) -> tuple:
+    return _geocode_cached(", ".join(x for x in (address, state, "India") if x).lower())
+
+
 def geocode(address: str, state: str | None) -> dict:
-    """One address (+ its state) → where Geoapify puts it."""
+    """One address (+ its state) -> where the map puts it. Tried in turn: a pin we
+    already have for that name; the address; the address with old town names made
+    official (Tuticorin -> Thoothukudi); then just its town - that last one is
+    never "exact", so the km come with a warning to check them."""
     address, state = _clean(address), _clean(state)
     if not address:
         raise GeoError("Enter both the origin and destination address first.")
+    pin = _saved_pin(address)
+    if pin:
+        p = pinned(*pin, address)
+        p["matched"] = f"Our saved pin for {address}"
+        return p
     text = ", ".join(x for x in (address, state, "India") if x)
-    hit = _geocode_cached(text.lower())
+    hit = _hit(address, state)
+    town_only = False
     if not hit:
-        raise GeoError(f"Couldn't find \"{address}\" on the map. Try a clearer place name or a nearby landmark.")
+        official = _official(address)
+        if official.lower() != address.lower():
+            hit = _hit(official, state)
+            if not hit:
+                # "Thoothukudi Harbour Estate" -> "Harbour Estate, Thoothukudi" reads the way the map does.
+                towns = [w for w in OFFICIAL_NAMES.values() if w in official.lower()]
+                rest = " ".join(w for w in official.split() if w.lower() not in towns)
+                if towns and rest:
+                    hit = _hit(f"{rest}, {towns[0]}", state)
+        if not hit:
+            # Just the town (the first word of the address, made official).
+            town = _official(address.split()[0]) if len(address.split()) > 1 else ""
+            if town:
+                hit = _hit(town, state)
+                town_only = bool(hit)
+    if not hit:
+        raise GeoError(f"Couldn't find \"{address}\" on the map. Press Pick on map and pin it, "
+                       "or try a clearer place name or a nearby landmark.")
     lat, lon, formatted, found_state, confidence, kind, match_type = hit
+    # The address names a town the match isn't in: found something else of that name.
+    named = [t for t in OFFICIAL_NAMES.values() if t in _official(address).lower()]
+    wrong_town = bool(named) and not any(t in _official(formatted).lower() for t in named)
     return {"query": text, "address": address, "matched": formatted, "lat": lat, "lon": lon, "state": found_state,
-            "confidence": round(confidence, 2), "kind": kind, "match_type": match_type,
+            "confidence": round(confidence, 2), "kind": kind, "match_type": "town_only" if town_only else match_type,
             # Found the place itself (not just its town or street) and sure of it.
-            "exact": match_type in EXACT_MATCHES and confidence >= LOW_CONFIDENCE}
+            "exact": not town_only and not wrong_town and match_type in EXACT_MATCHES and confidence >= LOW_CONFIDENCE}
 
 
 def pinned(lat: float, lon: float, address: str | None = None) -> dict:

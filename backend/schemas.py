@@ -485,7 +485,8 @@ class DriverAssignmentOut(OrmBase):
 # ---------------------------------------------------------------------------
 
 TripStatus = Literal["Assigned", "Started", "Loaded", "On-Transit", "Reached", "Unloaded", "Completed", "Cancelled"]
-TripCategory = Literal["LOCAL", "LOCAL CFS", "OUTSTATION", "SHIFTING", "RETURN TRIP"]
+TripCategory = Literal["LOCAL", "LOCAL CFS", "OUTSTATION", "IMPORT TRIP (OUTSTATION)", "EXPORT TRIP (OUTSTATION)",
+                       "SHIFTING", "RETURN TRIP"]
 MovementCategory = Literal["Own Fleet", "Third-Party Transporter"]
 CargoClassification = Literal["IMPORT", "EXPORT", "EMPTY", "CFS LADEN", "OPEN LOAD", "COASTAL", "RETURN TRIP"]
 ContainerSpecification = Literal["20 FT CONTAINER", "40 FT CONTAINER", "2 X 20 FEET CONTAINERS", "OPEN LOAD CARGO"]
@@ -651,6 +652,9 @@ class TripOut(TripBase):
     return_of_destination: Optional[str] = None
     return_of_origin: Optional[str] = None
     return_of_category: Optional[str] = None
+    # In-trip repairs: None (open) | "complete" (sent for verification) | "verified" | "returned" — In Trip Maintenance's filters.
+    in_trip_state: Optional[str] = None
+    no_in_trip_repair: Optional[bool] = None     # "No in-trip expenses" (with in_trip_state: sent for verification)
     no_return_confirmed_by: Optional[str] = None
     no_return_confirmed_at: Optional[datetime] = None
     reverification_remark: Optional[str] = None
@@ -1893,6 +1897,8 @@ class MaintenanceItemIn(OrmBase):
     scheduled job (added later from Scheduled Records); it's required before
     the job goes for approval."""
     repair_type: str
+    # Only when it differs from the record's (Maintenance Hub, 2026-12-09).
+    maintenance_type: Optional[str] = None
     cost: Optional[Decimal] = None
     maintenance_location: Optional[str] = None
     maintenance_by_type: Optional[Literal["Vendor", "Individual"]] = None
@@ -1900,10 +1906,12 @@ class MaintenanceItemIn(OrmBase):
     maintenance_by: Optional[str] = None
     invoice_number: Optional[str] = None
     invoice_date: Optional[_DateType] = None
+    bill_received_date: Optional[_DateType] = None
 
 
 class MaintenanceItemOut(OrmBase):
     repair_type: str
+    maintenance_type: Optional[str] = None
     cost: Optional[Decimal] = None
     maintenance_location: Optional[str] = None
     maintenance_by_type: Optional[str] = None
@@ -1911,6 +1919,7 @@ class MaintenanceItemOut(OrmBase):
     maintenance_by: Optional[str] = None
     invoice_number: Optional[str] = None
     invoice_date: Optional[_DateType] = None
+    bill_received_date: Optional[_DateType] = None
 
 
 class MaintenanceRecordCreate(OrmBase):
@@ -2034,6 +2043,8 @@ class MaintenanceRequestOut(OrmBase):
     registration_number: Optional[str] = None
     trip_id: Optional[int] = None
     trip_id_str: Optional[str] = None             # TRP-1282, for trip-sheet repairs
+    trip_in_trip_state: Optional[str] = None      # in-trip repairs: the trip's set — None | complete | verified | returned
+    trip_cancelled: Optional[bool] = None         # its trip was cancelled after the expenses were entered
     source: str
     payload: dict
     status: str
@@ -2082,6 +2093,8 @@ class FuelLogCreate(OrmBase):
     logged_by: Optional[str] = None
     entered_by_name: Optional[str] = None
     source: Optional[str] = None
+    # Why a fill worse than the truck's normal was saved anyway (fuel_check.py).
+    mileage_reason: Optional[str] = None
 
 
 class FuelLogUpdate(OrmBase):
@@ -2095,6 +2108,7 @@ class FuelLogUpdate(OrmBase):
     logged_by: Optional[str] = None
     entered_by_name: Optional[str] = None
     source: Optional[str] = None
+    mileage_reason: Optional[str] = None
 
 
 class FuelLogOut(OrmBase):
@@ -2113,6 +2127,11 @@ class FuelLogOut(OrmBase):
     source: Optional[str] = None
     version: int = 1
     created_at: Optional[datetime] = None
+    mileage_flag: Optional[str] = None
+    mileage_pct: Optional[Decimal] = None
+    mileage_normal: Optional[Decimal] = None
+    mileage_reason: Optional[str] = None
+    mileage_flag_by: Optional[str] = None
 
 
 class FuelBaseConfigOut(OrmBase):
@@ -2966,6 +2985,7 @@ class CfsYardEntryCreate(OrmBase):
     kind: CfsYardKind
     name: str
     address: Optional[str] = None
+    pincode: Optional[str] = None   # 6 digits, optional
     lat: Optional[float] = Field(None, ge=-90, le=90)     # map pin: both or neither
     lon: Optional[float] = Field(None, ge=-180, le=180)
 
@@ -2974,6 +2994,7 @@ class CfsYardEntryUpdate(OrmBase):
     client_version: Optional[int] = None
     name: Optional[str] = None
     address: Optional[str] = None   # "" clears it; left out = unchanged
+    pincode: Optional[str] = None   # "" clears it; left out = unchanged
     # Map pin: send both to set it, both null to remove it, leave out to keep it.
     lat: Optional[float] = Field(None, ge=-90, le=90)
     lon: Optional[float] = Field(None, ge=-180, le=180)
@@ -2984,6 +3005,7 @@ class CfsYardEntryOut(OrmBase):
     kind: CfsYardKind
     name: str
     address: Optional[str] = None
+    pincode: Optional[str] = None
     lat: Optional[float] = None
     lon: Optional[float] = None
     pin_label: Optional[str] = None

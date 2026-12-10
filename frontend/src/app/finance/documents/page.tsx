@@ -8,7 +8,6 @@ import { documentsApi, type DocumentItem } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { PillSearch } from "@/components/ui/PillSearch";
 import { DateRangePill } from "@/components/ui/DateRangePill";
-import { DownloadExcelButton } from "@/components/ui/DownloadExcelButton";
 import { formatDate } from "@/lib/format-date";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { cn } from "@/lib/utils";
@@ -18,6 +17,7 @@ import { GlassSelect } from "@/components/ui/GlassSelect";
 import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
 import { hasRole } from "@/lib/roles";
+import { ResourceReportButton } from "@/components/reports/ResourceReportButton";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
@@ -148,17 +148,8 @@ export default function ProofAndDocumentsPage() {
         />
         <div className="ml-auto flex flex-wrap items-center gap-3">
           <DateRangePill from={fromDate} to={toDate} onFromChange={setFromDate} onToChange={setToDate} />
-          <DownloadExcelButton
-            path="/documents/export"
-            filename={tab === "all" ? "proof_and_documents.xlsx" : "missing_proofs.xlsx"}
-            title={tab === "all" ? "Proof and Documents" : "Missing Proofs"}
-            params={{
-              ...(tab === "missing" ? { missing: "true" } : {}),
-              ...(category ? { category } : {}),
-              ...(fromDate ? { from_date: fromDate } : {}),
-              ...(toDate ? { to_date: toDate } : {}),
-            }}
-          />
+          <ResourceReportButton kind="proof_documents" title="Proof and Documents Report" filename="Proof_and_Documents.xlsx"
+            from={fromDate} to={toDate} search={search} />
           {/* Every file in a period as one PDF, with an index (proof_pack.py) — also on Reports Center. */}
           <button
             type="button"

@@ -88,7 +88,7 @@ def _ours(db, state: str) -> list[dict]:
            for p in db.query(models.Place).filter(models.Place.state == state).all()]
     if state == "TAMIL NADU":
         for f in db.query(models.CfsYardEntry).filter(models.CfsYardEntry.deleted_at.is_(None)).all():
-            out.append(_entry(f.name.upper(), f"{f.kind} · our facility", state, None, f.lat, f.lon, "facility"))
+            out.append(_entry(f.name.upper(), f"{f.kind} · our facility", state, f.pincode, f.lat, f.lon, "facility"))
     seen = set()
     for d in db.query(models.CustomerDestination).all():
         for addr, st, lat, lon in ((d.origin_address, d.origin_state, d.origin_lat, d.origin_lon),
@@ -100,7 +100,50 @@ def _ours(db, state: str) -> list[dict]:
     return out
 
 
+_pins: dict[str, set] | None = None
+
+
+def _pin_states() -> dict[str, set]:
+    """PIN code -> the state(s) it is in, from the same file (read once)."""
+    global _pins
+    with _lock:
+        if _pins is None:
+            idx: dict[str, set] = {}
+            if os.path.exists(DATA):
+                with gzip.open(DATA, "rt", encoding="utf-8", newline="") as f:
+                    for r in csv.DictReader(f):
+                        if r["pincode"]:
+                            idx.setdefault(r["pincode"], set()).add(r["state"])
+            _pins = idx
+        return _pins
+
+
+def search_pin(db, state: str | None, q: str, limit: int = 10) -> list[dict]:
+    """Places by PIN code (2026-12-08): a full 6-digit PIN anywhere in India (its
+    state comes with it), or the start of one (3-5 digits) in the picked state -
+    or, with no state picked, wherever such PINs are."""
+    pins = _pin_states()
+    st = state_name(state) if state else None
+    if len(q) == 6:
+        states = sorted(pins.get(q, ()))
+        if st in states:
+            states = [st]
+    elif st:
+        states = [st]
+    else:
+        states = sorted({x for p, ss in pins.items() if p.startswith(q) for x in ss})[:3]
+    out = []
+    for s_ in states:
+        pool = (_ours(db, s_) if db is not None else []) + _load(s_)
+        # India Post's list has a "TEST OFFICE" at 999999: not a place.
+        out += [e for e in pool if (e["pincode"] or "").startswith(q) and "TEST OFFICE" not in e["name"]]
+    out.sort(key=lambda e: (e["state"] != st, e["pincode"] or "", KIND_RANK.get(e["kind"], 3), e["name"]))
+    return [{k: v for k, v in e.items() if not k.startswith("_")} for e in out[:max(limit, 20 if len(q) == 6 else limit)]]
+
+
 def search(db, state: str, q: str, limit: int = 10) -> list[dict]:
+    if q.strip().isdigit() and len(q.strip()) >= 3:
+        return search_pin(db, state, q.strip(), limit)
     st = state_name(state)
     qn, qs = norm(q), sound(q)
     if not st or not qn:

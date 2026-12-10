@@ -315,6 +315,11 @@ def approve_edit_request(
                     dist = max(float(row.odometer) - float(prev.odometer), 0)
                     row.distance = dist
                     row.mileage = (dist / float(row.litres)) if float(row.litres) > 0 and dist > 0 else 0
+            # The mileage check (fuel_check.py) on the approved readings; the
+            # request's reason stands for why it was saved.
+            import fuel_check
+            fuel_check.apply(db, log, changes.get("mileage_reason") or req.reason, req.staff_name or "",
+                             notify=("odometer" in changes or "litres" in changes))
             emit("fuel_updated", {})
         req.expires_at = None
     elif applied_maintenance or applied_adblue:

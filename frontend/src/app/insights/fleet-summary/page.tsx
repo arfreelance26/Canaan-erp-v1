@@ -1,4 +1,5 @@
 "use client";
+import { cargoLabel } from "@/lib/trip-data";
 
 import { useAuth } from "@/context/AuthContext";
 import { useEffect, useState } from "react";
@@ -52,6 +53,8 @@ const CAT_COLOR: Record<string, string> = {
   "LOCAL":       "bg-accent-surface-strong text-accent-text",
   "LOCAL CFS":   "bg-teal-surface-strong text-teal-text",
   "OUTSTATION":  "bg-fill-2 text-text-primary",
+  "IMPORT TRIP (OUTSTATION)": "bg-fill-2 text-text-primary",
+  "EXPORT TRIP (OUTSTATION)": "bg-fill-2 text-text-primary",
   "SHIFTING":    "bg-warning-surface-strong text-warning-text",
   "RETURN TRIP": "bg-orange-surface-strong text-orange-text",
 };
@@ -239,7 +242,7 @@ function TripHistoryDialog({ truck, onClose }: TripHistoryDialogProps) {
                       </td>
                       <td className="px-4 py-3">
                         {trip.cargoClassification
-                          ? <span className="inline-flex rounded px-2 py-0.5 text-caption-1-medium bg-fill-2 text-text-secondary">{trip.cargoClassification}</span>
+                          ? <span className="inline-flex rounded px-2 py-0.5 text-caption-1-medium bg-fill-2 text-text-secondary">{cargoLabel(trip.cargoClassification)}</span>
                           : <span className="text-text-tertiary text-sm">—</span>}
                       </td>
                       <td className="px-4 py-3">

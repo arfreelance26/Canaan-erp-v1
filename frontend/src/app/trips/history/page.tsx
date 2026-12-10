@@ -33,6 +33,7 @@ import { confirmJourneyBreak } from "@/lib/journey";
 import { EmptyState } from "@/components/ui/EmptyState";
 import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+import { tripCustomerName } from "@/lib/trip-data";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const EditRequestDialog = dynamic(() => import("@/components/attendance/EditRequestDialog").then((m) => m.EditRequestDialog));
@@ -601,7 +602,7 @@ export default function TripHistoryPage() {
                       })()}
                     </td>
                     <td className="px-4 py-2 text-text-secondary">{trip.bookingReferenceNo}</td>
-                    <td className="px-4 py-2 text-text-secondary">{(customer?.name ?? trip.shipperConsignee) || "—"}</td>
+                    <td className="px-4 py-2 text-text-secondary">{tripCustomerName(trip, customer) || "—"}</td>
                     <td className="px-4 py-2 text-text-secondary">
                       <span className="text-text-primary">{trip.origin}</span>
                       <span className="mx-1 text-text-tertiary">→</span>

@@ -7,7 +7,7 @@ import { RiSearchLine as Search, RiLoader4Line as Loader2, RiMapPin2Line as Pin 
 import { Dialog } from "@/components/ui/Dialog";
 import { customersApi, type MapPin, type PlaceHit } from "@/lib/api";
 import { pointFromText } from "@/components/customers/RouteMapPicker";
-import { FACILITY_TILES, FACILITY_ATTRIBUTION, FACILITY_START, facilityPinHtml } from "./facility-map";
+import { FACILITY_TILES, FACILITY_ATTRIBUTION, FACILITY_START, facilityPinHtml, keepMapSized } from "./facility-map";
 
 type Props = {
   open: boolean;
@@ -57,6 +57,7 @@ export function FacilityPinPicker({ open, onClose, initial, name, onConfirm }: P
   useEffect(() => {
     if (!open || !box) return;
     let cancelled = false;
+    let stopSizing: (() => void) | undefined;
     void import("leaflet").then((mod) => {
       const Lf = (mod as unknown as { default?: typeof import("leaflet") }).default ?? mod;
       if (cancelled || map.current) return;
@@ -68,10 +69,11 @@ export function FacilityPinPicker({ open, onClose, initial, name, onConfirm }: P
       m.on("click", (e) => setPin({ lat: +e.latlng.lat.toFixed(6), lon: +e.latlng.lng.toFixed(6) }));
       map.current = m;
       setReady(true);
-      window.setTimeout(() => m.invalidateSize(), 250);
+      stopSizing = keepMapSized(m, box);
     });
     return () => {
       cancelled = true;
+      stopSizing?.();
       map.current?.remove();
       map.current = null;
       marker.current = null;

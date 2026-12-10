@@ -574,7 +574,7 @@ export default function DriverRecordPage() {
 
               {b.excluded && (
                 <p className="rounded-lg border border-warning-border bg-warning-surface px-3.5 py-2.5 text-xs leading-relaxed text-warning-text">
-                  This is a RETURN TRIP not marked batta-applicable — its batta already rode along with the
+                  This is a RETURN LOAD not marked batta-applicable — its batta already rode along with the
                   outbound trip&apos;s Salary, so it isn&apos;t paid again here. Any advance left with the driver is
                   still deducted, which is why Net Payable only reflects the outstanding advance.
                 </p>

@@ -8,7 +8,7 @@ import { RiLogoutBoxRLine as LogOut, RiArrowLeftSLine as ChevronLeft } from "@re
 import { visibleSections } from "@/lib/nav-config";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
-import { editApprovalsApi, deletionApprovalsApi, chatApi, paymentRequestsApi, maintenanceRequestsApi } from "@/lib/api";
+import { editApprovalsApi, deletionApprovalsApi, chatApi, paymentRequestsApi, maintenanceRequestsApi, documentMovementsApi } from "@/lib/api";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { useOpenShift } from "@/hooks/useOpenShift";
 import { CloseShiftBeforeLogoutDialog } from "./CloseShiftBeforeLogoutDialog";
@@ -103,9 +103,9 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
   const [pendingMaintenanceApprovals, setPendingMaintenanceApprovals] = useState(0);
   const refreshPendingMaintenanceApprovals = useCallback(() => {
     if (!canSeeMaintenanceApprovals) return;
-    // Waiting for approval + trips of in-trip repairs marked complete, to verify.
-    Promise.all([maintenanceRequestsApi.list({ status: "Pending" }), maintenanceRequestsApi.inTripSets().catch(() => [])])
-      .then(([p, t]) => setPendingMaintenanceApprovals(p.length + t.length)).catch(() => {});
+    // Waiting for approval (in-trip repairs aren't decided here since 2026-12-09).
+    maintenanceRequestsApi.list({ status: "Pending" })
+      .then((p) => setPendingMaintenanceApprovals(p.filter((r) => r.kind !== "IN-TRIP REPAIR").length)).catch(() => {});
   }, [canSeeMaintenanceApprovals]);
   useEffect(() => { refreshPendingMaintenanceApprovals(); }, [refreshPendingMaintenanceApprovals]);
   useWebSocketEvent("maintenance_request_updated", refreshPendingMaintenanceApprovals);
@@ -197,7 +197,23 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
   useWebSocketEvent("chat_message", refreshPendingPaymentRequests);
   useWebSocketEvent("chat_message_updated", refreshPendingPaymentRequests);
 
+  // Document Movement: documents waiting for this person (confirm you got them,
+  // confirm they came back, or late going back). Everyone but the Auditor.
+  const canMoveDocs = user != null && user.softwareDesignation !== "Auditor";
+  const [docMoveCount, setDocMoveCount] = useState(0);
+  const refreshDocMoves = useCallback(() => {
+    if (!canMoveDocs) { setDocMoveCount(0); return; }
+    documentMovementsApi.myActions().then((rows) => setDocMoveCount(rows.length)).catch(() => {});
+  }, [canMoveDocs]);
+  useEffect(() => {
+    const t = setTimeout(refreshDocMoves, 400);
+    return () => clearTimeout(t);
+  }, [pathname, refreshDocMoves]);
+  useEffect(() => setVisibleInterval(refreshDocMoves, 30000), [refreshDocMoves]);
+  useWebSocketEvent("document_movement_updated", refreshDocMoves);
+
   const badgeFor = (href: string): number => {
+    if (href === "/connect/document-movement") return docMoveCount;
     if (href === "/attendance/edit-approvals") return pendingEditApprovals;
     if (href === "/attendance/deletion-approvals") return pendingDeletionApprovals;
     if (href === "/attendance/maintenance-approvals") return pendingMaintenanceApprovals;

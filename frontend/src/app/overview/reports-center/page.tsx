@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
   RiFolderChartLine as FolderChart, RiFileList3Line as ClipboardList, RiArrowRightLine as ArrowRight, RiEyeLine as Eye,
-  RiArrowRightUpLine as TrendingUp, RiBarChartBoxLine as BarChart3, RiCalculatorLine as Calculator, RiGroupLine as Users, RiFolderOpenLine as FolderOpen, RiArchiveLine as Archive, RiCalendarCheckLine as CalendarCheck, RiSteeringLine as Steering, RiUserLine as UserIcon, RiFileTextLine as FileText, RiToolsLine as Wrench, RiGasStationLine as Fuel, RiHourglassLine as Hourglass, RiVerifiedBadgeLine as BadgeCheck, RiFlagLine as Flag, RiShieldCheckLine as ShieldCheck, RiRouteLine as Route, RiHistoryLine as History, RiStackLine as Boxes, RiGroupLine as Team, RiProfileLine as IdCard, RiTruckLine as TruckIcon, RiBuilding2Line as Building2, RiShakeHandsLine as Handshake, RiDeleteBinLine as Trash, RiCheckDoubleLine as CheckDouble, RiMoneyRupeeCircleLine as Rupee, RiShieldFlashLine as ShieldAlert, RiShieldCrossLine as ShieldX, RiBankLine as Landmark, RiWallet3Line as Wallet, RiMoneyRupeeCircleLine as Banknote, RiTimerLine as Timer, RiFileShieldLine as FileShield, RiSendPlaneLine as Send, RiNavigationLine as Navigation, RiFileCheckLine as FileCheck, RiClipboardLine as ClipboardCheck, RiRecordCircleLine as TyreIcon, RiRefreshLine as Retread, RiDeleteBin2Line as Discard, RiDropLine as Drop, RiSearchEyeLine as AuditorEye, RiDashboard3Line as Gauge, type RemixiconComponentType,
+  RiArrowRightUpLine as TrendingUp, RiBarChartBoxLine as BarChart3, RiCalculatorLine as Calculator, RiGroupLine as Users, RiFolderOpenLine as FolderOpen, RiArchiveLine as Archive, RiCalendarCheckLine as CalendarCheck, RiSteeringLine as Steering, RiUserLine as UserIcon, RiFileTextLine as FileText, RiToolsLine as Wrench, RiGasStationLine as Fuel, RiHourglassLine as Hourglass, RiVerifiedBadgeLine as BadgeCheck, RiFlagLine as Flag, RiShieldCheckLine as ShieldCheck, RiRouteLine as Route, RiHistoryLine as History, RiStackLine as Boxes, RiGroupLine as Team, RiProfileLine as IdCard, RiTruckLine as TruckIcon, RiBuilding2Line as Building2, RiShakeHandsLine as Handshake, RiDeleteBinLine as Trash, RiCheckDoubleLine as CheckDouble, RiMoneyRupeeCircleLine as Rupee, RiShieldFlashLine as ShieldAlert, RiShieldCrossLine as ShieldX, RiBankLine as Landmark, RiWallet3Line as Wallet, RiMoneyRupeeCircleLine as Banknote, RiTimerLine as Timer, RiFileShieldLine as FileShield, RiSendPlaneLine as Send, RiNavigationLine as Navigation, RiFileCheckLine as FileCheck, RiClipboardLine as ClipboardCheck, RiRecordCircleLine as TyreIcon, RiRefreshLine as Retread, RiDeleteBin2Line as Discard, RiDropLine as Drop, RiSearchEyeLine as AuditorEye, RiDashboard3Line as Gauge, RiFileTransferLine as FileTransfer, RiCalendarScheduleLine as CalendarSchedule, RiHammerLine as Hammer, RiCheckboxCircleLine as CheckboxCircle, RiLockLine as Lock, RiComputerLine as Monitor, RiCalendarCloseLine as CalendarOff, RiBuilding4Line as Facility, type RemixiconComponentType,
 } from "@remixicon/react";
 import { useAuth } from "@/context/AuthContext";
 import { todayIst } from "@/lib/format-date";
@@ -31,12 +31,14 @@ const ProofPackDialog = dynamic(() => import("@/components/reports/ProofPackDial
 const RunningCostReportDialog = dynamic(() => import("@/components/reports/RunningCostReportDialog").then((m) => m.RunningCostReportDialog));
 
 type ResourceKind = "staff" | "drivers" | "fleet" | "customers" | "vendors" | "archive";
-type ApprovalKind = "payments" | "edit" | "deletion" | "maintenance";
+type ApprovalKind = "payments" | "edit" | "deletion" | "maintenance" | "leave";
 type FinanceKind = "drivercomp" | "staffcomp" | "emi" | "detention" | "compliance";
 type TripPageKind = "trips_assign" | "trips_available" | "trips_current" | "trips_completed" | "trips_sheets"
   | "trips_reconciliation" | "trips_verification" | "trips_deleted" | "driver_assign";
 type TyreKind = "tyre_inventory" | "tyre_management" | "tyre_retread" | "tyre_discarded" | "tyre_archive";
-type RecordKind = "driver_record" | "vehicle_record" | "adblue" | "runrecord";
+type RecordKind = "driver_record" | "vehicle_record" | "adblue" | "runrecord" | "docmove"
+  | "hub_assign" | "hub_active" | "hub_resolved" | "hub_intrip"
+  | "leave_requests" | "holidays" | "proof_documents" | "security_log" | "usage" | "facilities";
 type Open = `rec-${RecordKind}` | `tyre-${TyreKind}` | `trip-${TripPageKind}` | `res-${ResourceKind}` | `appr-${ApprovalKind}` | `fin-${FinanceKind}` | "work" | "profit" | "customer" | "running" | "proofs" | "att-driver" | "att-staff" | "trips" | "maintenance" | "fuel" | "audit-pending" | "audit-verified" | "audit-flagged" | "trip-history" | "trip-overview-report" | "journey-overview-report" | null;
 
 /** Admin only, like Recap Report: the sidebar hides it from other roles, and
@@ -161,6 +163,18 @@ const FINANCE_CARDS: { kind: FinanceKind; icon: RemixiconComponentType; iconCls:
     text: "Every truck document's expiry and status (expired, expiring soon, not uploaded, no cost) and the renewals due." },
 ];
 
+/** Maintenance Hub: one card per page, each its page's "View" report (more_reports.py). */
+const HUB_CARDS: { kind: RecordKind; icon: RemixiconComponentType; iconCls: string; title: string; text: string }[] = [
+  { kind: "hub_assign", icon: CalendarSchedule, iconCls: "border-accent-border bg-accent-surface text-accent-text", title: "Assign Maintenance Report",
+    text: "Records waiting to start: truck, repairs, quote, location and how many days each has waited." },
+  { kind: "hub_active", icon: Hammer, iconCls: "border-orange-border bg-orange-surface text-orange-text", title: "Active Maintenance Report",
+    text: "Work in progress: days open, quote, whether today's note is written, and a sheet per record with its daily notes." },
+  { kind: "hub_resolved", icon: CheckboxCircle, iconCls: "border-success-border bg-success-surface text-success-text", title: "Resolved Maintenance Report",
+    text: "Bills to enter, waiting for approval, approved or rejected, and every repair's quote against its actual cost." },
+  { kind: "hub_intrip", icon: Steering, iconCls: "border-purple-border bg-purple-surface text-purple-text", title: "In Trip Maintenance Report",
+    text: "Trips with in-trip repairs: what was repaired, the cost, and whether it's verified or sent back." },
+];
+
 /** Approvals: one card per page, each its page's "View" report. */
 const APPROVAL_CARDS: { kind: ApprovalKind; icon: RemixiconComponentType; iconCls: string; title: string; text: string }[] = [
   { kind: "payments", icon: Rupee, iconCls: "border-success-border bg-success-surface text-success-text", title: "Payment Requests Report",
@@ -169,6 +183,8 @@ const APPROVAL_CARDS: { kind: ApprovalKind; icon: RemixiconComponentType; iconCl
     text: "A sheet per record type: every edit request, who asked, the decision and how long it took." },
   { kind: "deletion", icon: ShieldX, iconCls: "border-danger-border bg-danger-surface text-danger-text", title: "Deletion Approvals Report",
     text: "A sheet per record type: every deletion request, who asked, the decision and how long it took." },
+  { kind: "leave", icon: CalendarOff, iconCls: "border-purple-border bg-purple-surface text-purple-text", title: "Leave Approvals Report",
+    text: "Every leave request to decide or decided: who, when, how many days and the decision." },
   { kind: "maintenance", icon: Wrench, iconCls: "border-orange-border bg-orange-surface text-orange-text", title: "Maintenance Approvals Report",
     text: "A sheet per status: every maintenance request sent for approval, the truck, the work and its cost." },
 ];
@@ -207,6 +223,24 @@ export default function ReportsCenterPage() {
           formats={["PDF", "Excel"]}
           onOpen={() => setOpen("work")}
         />
+        <ReportCard
+          tour="reports-center-rec-usage"
+          icon={Monitor}
+          iconCls="border-accent-border bg-accent-surface text-accent-text"
+          title="SW Usage Analytics Report"
+          text="Each person's days used, sessions, active and idle hours and actions, and time spent in each module."
+          formats={["PDF", "Excel"]}
+          onOpen={() => setOpen("rec-usage")}
+        />
+        <ReportCard
+          tour="reports-center-rec-security_log"
+          icon={Lock}
+          iconCls="border-danger-border bg-danger-surface text-danger-text"
+          title="Security Log Report"
+          text="Logins, failed logins, privileged actions and downloads: failed ones first, then by event and by person."
+          formats={["PDF", "Excel"]}
+          onOpen={() => setOpen("rec-security_log")}
+        />
       </ReportSection>
 
       <ReportSection tour="reports-center-trips" icon={Route} title="Trips" hint="Every trip, stage by stage">
@@ -233,7 +267,7 @@ export default function ReportsCenterPage() {
           icon={Route}
           iconCls="border-accent-border bg-accent-surface text-accent-text"
           title="Journey Overview Report"
-          text="One journey, an Outstation trip and its Return Trips, from booking to profit: the route as run, loaded and empty, the odometer, each trip's paperwork and the profit part by part, with every trip's documents."
+          text="One journey, an Outstation trip and its Return Loads, from booking to profit: the route as run, loaded and empty, the odometer, each trip's paperwork and the profit part by part, with every trip's documents."
           formats={["PDF"]}
           onOpen={() => setOpen("journey-overview-report")}
         />
@@ -327,6 +361,24 @@ export default function ReportsCenterPage() {
           formats={["PDF", "Excel"]}
           onOpen={() => setOpen("att-staff")}
         />
+        <ReportCard
+          tour="reports-center-rec-leave_requests"
+          icon={Send}
+          iconCls="border-teal-border bg-teal-surface text-teal-text"
+          title="Leave Requests Report"
+          text="Every leave request: who, when, how many days, the reason and the decision, with totals by person."
+          formats={["PDF", "Excel"]}
+          onOpen={() => setOpen("rec-leave_requests")}
+        />
+        <ReportCard
+          tour="reports-center-rec-holidays"
+          icon={CalendarCheck}
+          iconCls="border-warning-border bg-warning-surface text-warning-text"
+          title="Staff Holidays Report"
+          text="A year's holidays, working days month by month, and who worked on each holiday."
+          formats={["PDF", "Excel"]}
+          onOpen={() => setOpen("rec-holidays")}
+        />
       </ReportSection>
 
       <ReportSection tour="reports-center-audit" icon={ShieldCheck} title="Audit" hint="Trips checked by the Auditor">
@@ -410,6 +462,21 @@ export default function ReportsCenterPage() {
         />
       </ReportSection>
 
+      <ReportSection tour="reports-center-maintenance-hub" icon={Hammer} title="Maintenance Hub" hint="Maintenance work from assigned to resolved, and on the road">
+        {HUB_CARDS.map((c) => (
+          <ReportCard
+            key={c.kind}
+            tour={`reports-center-rec-${c.kind}`}
+            icon={c.icon}
+            iconCls={c.iconCls}
+            title={c.title}
+            text={c.text}
+            formats={["PDF", "Excel"]}
+            onOpen={() => setOpen(`rec-${c.kind}`)}
+          />
+        ))}
+      </ReportSection>
+
       <ReportSection tour="reports-center-approvals" icon={CheckDouble} title="Approvals" hint="Requests and the decisions on them">
         {APPROVAL_CARDS.map((c) => (
           <ReportCard
@@ -453,6 +520,27 @@ export default function ReportsCenterPage() {
             onOpen={() => setOpen(`res-${c.kind}`)}
           />
         ))}
+        <ReportCard
+          tour="reports-center-rec-facilities"
+          icon={Facility}
+          iconCls="border-teal-border bg-teal-surface text-teal-text"
+          title="Our Facilities Report"
+          text="Every CFS and yard with its address and map pin, and the changes made to them in the period."
+          formats={["PDF", "Excel"]}
+          onOpen={() => setOpen("rec-facilities")}
+        />
+      </ReportSection>
+
+      <ReportSection tour="reports-center-connect" icon={FileTransfer} title="Connect" hint="Documents handed between people">
+        <ReportCard
+          tour="reports-center-rec-docmove"
+          icon={FileTransfer}
+          iconCls="border-accent-border bg-accent-surface text-accent-text"
+          title="Document Movement Report"
+          text="Every document handed from one person to another: what and why, who has it now, what's late, and a sheet per person who received documents."
+          formats={["PDF", "Excel"]}
+          onOpen={() => setOpen("rec-docmove")}
+        />
       </ReportSection>
 
       <ReportSection tour="reports-center-records" icon={Archive} title="Records" hint="Proofs and documents kept in the app">
@@ -464,6 +552,15 @@ export default function ReportsCenterPage() {
           text="Every bill, proof of payment and document for a period as one PDF: a cover, an index with page numbers, then each file behind a strip naming it."
           formats={["PDF"]}
           onOpen={() => setOpen("proofs")}
+        />
+        <ReportCard
+          tour="reports-center-rec-proof_documents"
+          icon={FileShield}
+          iconCls="border-accent-border bg-accent-surface text-accent-text"
+          title="Proof and Documents Report"
+          text="Every proof of payment and document by type, and the costs still without a proof."
+          formats={["PDF", "Excel"]}
+          onOpen={() => setOpen("rec-proof_documents")}
         />
         <ReportCard
           tour="reports-center-rec-runrecord"

@@ -400,14 +400,14 @@ function TruckCostCardImpl({
 
   const maintenanceVal = fromServer ? (serverParts?.maintenance ?? null) : (() => {
     if (isAdvancedMode) {
-      // Advanced: mirrors "Cost / Km (Advanced)" in Truck Maintenance → Full Status:
+      // Advanced: mirrors "Cost / Km (Advanced)" in Maintenance History → Full Status:
       // Avg/Day (fetched from backend) ÷ normal km a month (Truck Run Record) — no fallback.
       const perDay = parseFloat(advancedMaintenancePerDay ?? "");
       if (isNaN(perDay) || perDay <= 0 || advMonthlyAvg <= 0) return null;
       return perDay / advMonthlyAvg;
     }
     if (isBasicMode) {
-      // Basic: strictly fetched from Truck Maintenance → Full Status — no fallback.
+      // Basic: strictly fetched from Maintenance History → Full Status — no fallback.
       const fetched = parseFloat(basicMaintenancePerKm ?? "");
       return !isNaN(fetched) && fetched > 0 ? fetched : null;
     }
@@ -1051,9 +1051,9 @@ const BASIC_GUIDE_STEPS: GuideStep[] = [
   {
     icon: Info,
     color: "slate",
-    panel: "Truck Maintenance + Compliance & Renewals",
+    panel: "Maintenance History + Compliance & Renewals",
     title: "Maintenance & Compliance auto-fetched",
-    description: "Maintenance Per KM(Basic) mirrors \"Cost / Km (Basic)\" in Truck Maintenance → Full Status: the backend spreads this truck's maintenance costs from the last 12 months over the months it has been on record (up to 12), then converts to a per-km rate using km/day from Truck Run Config. Compliance Cost/Year and Compliance Per KM(Basic) mirror \"Total Compliance Cost\" and \"Cost/km (Basic)\" in Compliance & Renewals → View Cost Breakdown for this specific truck.",
+    description: "Maintenance Per KM(Basic) mirrors \"Cost / Km (Basic)\" in Maintenance History → Full Status: the backend spreads this truck's maintenance costs from the last 12 months over the months it has been on record (up to 12), then converts to a per-km rate using km/day from Truck Run Config. Compliance Cost/Year and Compliance Per KM(Basic) mirror \"Total Compliance Cost\" and \"Cost/km (Basic)\" in Compliance & Renewals → View Cost Breakdown for this specific truck.",
     fields: [
       "Maintenance Per KM(Basic)  —  last 12 months' maintenance ÷ months on record (≤ 12) ÷ 26 ÷ km/day",
       "Compliance Cost / Year  —  sum of RC + FC + Road Tax + National Permit + Local Permit + Pollution Cert + Insurance (this truck)",
@@ -1137,13 +1137,13 @@ const ADVANCED_GUIDE_STEPS: GuideStep[] = [
   {
     icon: Info,
     color: "slate",
-    panel: "Truck Maintenance → Full Status dialog",
+    panel: "Maintenance History → Full Status dialog",
     title: "Maintenance Per KM(Advanced) — Monthly Cost ÷ Monthly Distance",
-    description: "Maintenance Per KM(Advanced) mirrors \"Cost / Km (Advanced)\" in the Full Status dialog in Truck Maintenance: the backend spreads this truck's maintenance costs from the last 12 months over the months it has been on record (up to 12) and turns them into Avg/Day (÷ 26); Per KM = Avg/Day × 26 ÷ the truck's normal km a month (the months it worked, in the last 6).",
+    description: "Maintenance Per KM(Advanced) mirrors \"Cost / Km (Advanced)\" in the Full Status dialog in Maintenance History: the backend spreads this truck's maintenance costs from the last 12 months over the months it has been on record (up to 12) and turns them into Avg/Day (÷ 26); Per KM = Avg/Day × 26 ÷ the truck's normal km a month (the months it worked, in the last 6).",
     fields: [
       "Maintenance Per KM(Advanced)  —  Avg/Day (last 12 months' total ÷ months on record ÷ 26) × 26 ÷ normal km a month",
     ],
-    tip: "A truck with no maintenance records in the past 12 months will show NIL. The rate updates automatically as new records are added in Truck Maintenance.",
+    tip: "A truck with no maintenance records in the past 12 months will show NIL. The rate updates automatically as new records are added in Maintenance History.",
   },
   {
     icon: CheckCircle2,
@@ -1593,7 +1593,7 @@ const BASIC_MODE_SECTIONS: Section[] = [
     ],
   },
   {
-    title: "Truck Maintenance → Full Status dialog",
+    title: "Maintenance History → Full Status dialog",
     color: "slate",
     fields: [
       { label: "Maintenance Per KM(Basic)", type: "fetched", formula: "12-month maintenance total ÷ 12 ÷ 26 ÷ km/day", note: "Mirrors \"Cost / Km (Basic)\" in the Full Status dialog. The backend sums all maintenance costs for this truck over the past 12 months, then converts to a per-km rate using km/day from Truck Run Config. Shows NIL if no maintenance records exist in the past 12 months." },
@@ -1666,7 +1666,7 @@ const ADVANCED_MODE_SECTIONS: Section[] = [
     ],
   },
   {
-    title: "Truck Maintenance → Full Status dialog",
+    title: "Maintenance History → Full Status dialog",
     color: "slate",
     fields: [
       { label: "Maintenance Per KM(Advanced)", type: "fetched", formula: "Avg/Day (12-month maintenance total ÷ 12 ÷ 26) ÷ normal km a month", note: "Mirrors \"Cost / Km (Advanced)\" in the Full Status dialog. The backend sums all maintenance costs for this truck over the past 12 months into an Avg/Day, which is divided by the truck's normal km a month (the months it worked, in the last 6). Shows NIL if there are no maintenance records in the past 12 months or no trip history." },
@@ -2049,10 +2049,10 @@ export default function RunningCostCalculatorPage() {
   // Sum of (tyre.cost / rangeConfig[tyreType]) for all currently installed tyres on the truck.
   const [advancedTyreCostMap, setAdvancedTyreCostMap] = useState<Record<string, string>>({});
 
-  // Advanced mode: per-truck maintenance cost per km from Truck Maintenance → Full Status → Cost / Km.
+  // Advanced mode: per-truck maintenance cost per km from Maintenance History → Full Status → Cost / Km.
   // Formula: (12-month total maintenance cost) / 12 / 26 / kmPerDay
   const [advancedMaintenanceCostMap, setAdvancedMaintenanceCostMap] = useState<Record<string, string>>({});
-  // Advanced mode: per-truck maintenance Avg/Day (Truck Maintenance → Full Status → Avg / Day).
+  // Advanced mode: per-truck maintenance Avg/Day (Maintenance History → Full Status → Avg / Day).
   const [advancedMaintenancePerDayMap, setAdvancedMaintenancePerDayMap] = useState<Record<string, string>>({});
 
   // Advanced mode: per-truck total compliance cost from Compliance & Renewals → View Cost Breakdown.

@@ -41,8 +41,9 @@ from approvals_report import _ist
 from audit_report import _inr
 from maintenance_report import _iso, _period_label, _sheet_names
 from resource_report import box, clean, table
+from categories import EXPORT_OUTSTATION, IMPORT_OUTSTATION
 
-CATS = ["OUTSTATION", "LOCAL", "SHIFTING", "LOCAL CFS", "RETURN TRIP"]
+CATS = [IMPORT_OUTSTATION, EXPORT_OUTSTATION, "OUTSTATION", "LOCAL", "SHIFTING", "LOCAL CFS", "RETURN TRIP"]
 CURRENT = ["Started", "Loaded", "On-Transit", "Reached", "Unloaded"]
 TRIP_REQUEST_RESOURCES = ("TripSheet", "BookingSheet", "TripData", "Trip")
 SEE_ALL_REQUESTS = ("Admin", "Commercial Manager", "Assistant Commercial Manager")

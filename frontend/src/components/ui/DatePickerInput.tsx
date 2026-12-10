@@ -119,7 +119,7 @@ export function DatePickerInput({
           tabIndex={-1}
           aria-hidden
           required
-          value={value}
+          value={value ?? ""}
           onChange={() => {}}
           className="pointer-events-none absolute inset-0 opacity-0"
         />
