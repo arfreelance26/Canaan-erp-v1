@@ -14,6 +14,8 @@ import { MaintenanceRecordSheet } from "@/components/maintenance/MaintenanceReco
 import { EnterBillDialog } from "@/components/maintenance/EnterBillDialog";
 import { HubEditHistoryButton } from "@/components/maintenance/HubEditHistory";
 import { ResourceReportButton } from "@/components/reports/ResourceReportButton";
+import { DateRangePill } from "@/components/ui/DateRangePill";
+import { inDateRange } from "@/lib/format-date";
 
 // Maintenance Hub → Resolved Maintenance (2026-12-08): records closed on Active
 // Maintenance. "View Maintenance Record" shows the whole job as a paper record
@@ -42,6 +44,9 @@ export default function ResolvedMaintenancePage() {
   const [jobs, setJobs] = useState<MaintenanceJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  // The period: filters this list and the View report alike (2026-12-10).
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [filter, setFilter] = useState<Filter>("resolved");
   const [billing, setBilling] = useState<MaintenanceJob | null>(null);
   const [reopening, setReopening] = useState<number | null>(null);
@@ -85,7 +90,7 @@ export default function ResolvedMaintenancePage() {
   // Waiting for their bill first (stable: the list's own order otherwise).
   const inFilter = jobs.filter((j) => stageOf(j) === filter)
     .sort((a, b) => Number(b.bill_pending) - Number(a.bill_pending));
-  const shown = inFilter.filter((j) => jobMatches(j, q));
+  const shown = inFilter.filter((j) => jobMatches(j, q) && inDateRange(j.end_date || j.record_date, from, to));   // the day it ended
 
   if (loading) return <PageSkeleton hasButton={false} hasSearch columns={6} />;
 
@@ -103,12 +108,15 @@ export default function ResolvedMaintenancePage() {
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-3">
           <HubEditHistoryButton page="resolved" />
-          <ResourceReportButton kind="hub_resolved" title="Resolved Maintenance Report" filename="Resolved_Maintenance.xlsx" search={search} />
+          <ResourceReportButton kind="hub_resolved" title="Resolved Maintenance Report" filename="Resolved_Maintenance.xlsx" search={search} from={from} to={to} />
         </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <PillSearch placeholder="Search by truck no., record ID, repair, location…" value={search} onChange={setSearch} />
+        <div className="flex flex-wrap items-center gap-3">
+          <PillSearch placeholder="Search by truck no., record ID, repair, location…" value={search} onChange={setSearch} />
+          <DateRangePill from={from} to={to} onFromChange={setFrom} onToChange={setTo} />
+        </div>
         <div role="tablist" aria-label="Filter resolved maintenance" className="flex items-center gap-1 rounded-xl border border-separator-border bg-fill-1 p-1">
           {FILTERS.map((f) => (
             <button key={f.key} type="button" role="tab" aria-selected={filter === f.key} onClick={() => setFilter(f.key)}

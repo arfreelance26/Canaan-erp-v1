@@ -12,6 +12,8 @@ import { PillSearch } from "@/components/ui/PillSearch";
 import { MaintenanceJobTable, jobMatches } from "@/components/maintenance/MaintenanceJobTable";
 import { HubEditHistoryButton } from "@/components/maintenance/HubEditHistory";
 import { ResourceReportButton } from "@/components/reports/ResourceReportButton";
+import { DateRangePill } from "@/components/ui/DateRangePill";
+import { inDateRange } from "@/lib/format-date";
 
 // Maintenance Hub → Assign Maintenance (2026-12-08): "Create Maintenance Record"
 // saves a job (status Assigned) and it's listed here, laid out like Assign Trips.
@@ -24,6 +26,9 @@ export default function AssignMaintenancePage() {
   const [editing, setEditing] = useState<MaintenanceJob | null>(null);
   const [startingId, setStartingId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
+  // The period: filters this list and the View report alike (2026-12-10).
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
@@ -89,7 +94,7 @@ export default function AssignMaintenancePage() {
   }
 
   const q = search.trim().toLowerCase();
-  const shown = jobs.filter((j) => jobMatches(j, q));
+  const shown = jobs.filter((j) => jobMatches(j, q) && inDateRange(j.record_date, from, to));   // Maintenance Record Date
 
   if (loading) return <PageSkeleton hasButton hasSearch columns={6} />;
 
@@ -107,7 +112,7 @@ export default function AssignMaintenancePage() {
         </div>
         <div className="flex shrink-0 items-center gap-3">
           <HubEditHistoryButton page="assign" />
-          <ResourceReportButton kind="hub_assign" title="Assign Maintenance Report" filename="Assign_Maintenance.xlsx" search={search} />
+          <ResourceReportButton kind="hub_assign" title="Assign Maintenance Report" filename="Assign_Maintenance.xlsx" search={search} from={from} to={to} />
           <button
             type="button"
             onClick={() => setCreating(true)}
@@ -121,6 +126,7 @@ export default function AssignMaintenancePage() {
 
       <div className="flex flex-wrap items-center gap-3">
         <PillSearch placeholder="Search by truck no., record ID, repair, location…" value={search} onChange={setSearch} />
+        <DateRangePill from={from} to={to} onFromChange={setFrom} onToChange={setTo} />
       </div>
 
       <MaintenanceJobTable

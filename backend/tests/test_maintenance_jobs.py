@@ -163,6 +163,38 @@ def test_edit_and_delete_a_maintenance_record(api, api_as, db, truck):
         db.commit()
 
 
+def test_the_record_date_can_be_picked(api, api_as, db, truck):
+    """2026-12-10: Maintenance Record Date unlocked. Today by default, any day can be picked."""
+    from datetime import timedelta
+    from activity_tracker import today_ist
+    cat = _category(db, ["Brake Pads"])
+    line = [{"repair_type": "Brake Pads"}]
+    today = today_ist()
+    try:
+        assert _make(api, truck, cat)["record_date"] == today.isoformat()             # left out: today
+        back = (today - timedelta(days=5)).isoformat()
+        job = api.post("/maintenance-jobs", json=_body(truck, cat, line, record_date=back), expect=201)
+        assert job["record_date"] == back
+        ahead = (today + timedelta(days=7)).isoformat()
+        assert api.post("/maintenance-jobs", json=_body(truck, cat, line, record_date=ahead), expect=201)["record_date"] == ahead
+        api.post("/maintenance-jobs", json=_body(truck, cat, line, record_date="1999-12-31"), expect=422)
+        # An edit can move it, and Edit History says so; leaving it out keeps it.
+        mech = api_as("Maintenance")
+        moved = (today - timedelta(days=3)).isoformat()
+        assert mech.put(f"/maintenance-jobs/{job['id']}", json=_body(truck, cat, line, record_date=moved))["record_date"] == moved
+        assert mech.put(f"/maintenance-jobs/{job['id']}", json=_body(truck, cat, line))["record_date"] == moved
+        E = models.MaintenanceHubEditEvent
+        db.commit()
+        assert db.query(E).filter(E.event == "Record edited", E.details.like("%Record Date:%")).count() >= 1
+        # An Active record (started 2 days ago) can take any date too.
+        act = _active(api, db, truck, cat, days_ago=2)
+        api.put(f"/maintenance-jobs/{act['id']}", json=_body(truck, cat, line, record_date=ahead))
+    finally:
+        db.query(models.MaintenanceJob).filter(models.MaintenanceJob.truck_id == truck.id).delete()
+        db.delete(cat)
+        db.commit()
+
+
 def test_mark_as_started_moves_it_to_active(api, api_as, db, truck):
     from activity_tracker import today_ist
     cat = _category(db, ["Brake Pads"])

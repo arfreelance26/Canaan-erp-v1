@@ -3,6 +3,7 @@ import json
 import logging
 import secrets
 import os
+import hashlib
 import re
 import time
 
@@ -101,6 +102,165 @@ def _enum_change_drops_data(conn, stmt: str) -> bool:
     except Exception:
         return False  # table/column not there yet — let the statement run as before
     return any(v not in (None, "") and v not in allowed for v in present)
+
+
+# ── Start-up: skip what's already in place (2026-12-10) ─────────────────────
+# Every start (the host restarts the app after it sits idle) re-ran all ~430
+# statements. Besides taking seconds, a "MODIFY COLUMN" that changes nothing
+# still takes the table's exclusive lock: it waits behind any request in
+# progress, and every other query on that table then queues behind it, so the
+# whole app looked dead to everyone for as long as that request ran. Now each
+# statement is checked against the database's own description of its tables
+# and skipped only when it is certain it would change nothing. Anything this
+# can't read for certain runs exactly as before.
+_INT_TYPES = {"tinyint", "smallint", "mediumint", "int", "bigint"}
+_TYPE_ALIAS = {"integer": "int", "bool": "tinyint(1)", "boolean": "tinyint(1)"}
+
+
+class _SchemaNow:
+    """What the database holds right now: columns, indexes, constraints."""
+
+    def __init__(self):
+        self.cols: dict | None = None
+
+    def load(self):
+        with engine.connect() as conn:
+            self.cols = {(t.lower(), c.lower()): (ct, nul, d) for t, c, ct, nul, d in conn.execute(text(
+                "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT "
+                "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"))}
+            self.indexes = {(t.lower(), i.lower()) for t, i in conn.execute(text(
+                "SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()"))}
+            self.constraints = {(t.lower(), c.lower()) for t, c in conn.execute(text(
+                "SELECT TABLE_NAME, CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = DATABASE()"))}
+        self.tables = {t for t, _ in self.cols}
+
+    def forget(self):
+        """A statement changed something: read it all again before the next check."""
+        self.cols = None
+
+    def ready(self):
+        if self.cols is None:
+            self.load()
+        return self
+
+
+def _norm_type(raw: str) -> str | None:
+    raw = raw.strip()
+    m = re.fullmatch(r"ENUM\(((?:\s*'(?:[^']|'')*'\s*,?)+)\)", raw, re.I | re.S)
+    if m:
+        return "enum(" + ",".join(f"'{v}'" for v in _ENUM_VALUE_RE.findall(m.group(1))) + ")"
+    m = re.fullmatch(r"(\w+)\s*(\(\s*\d+\s*(?:,\s*\d+\s*)?\))?", raw)
+    if not m:
+        return None
+    name = _TYPE_ALIAS.get(m.group(1).lower(), m.group(1).lower())
+    size = re.sub(r"\s", "", m.group(2) or "")
+    return name if name in _INT_TYPES else name + size
+
+
+def _same_type(want: str, have: str) -> bool:
+    have = have.lower() if not have.lower().startswith("enum(") else "enum(" + have[5:]
+    if want.split("(")[0] in _INT_TYPES:     # int(11) and int are the same column
+        return have.split("(")[0] == want.split("(")[0] and "unsigned" not in have
+    return want == have
+
+
+def _modify_changes_nothing(stmt: str, now: _SchemaNow) -> bool:
+    m = re.fullmatch(r"\s*ALTER TABLE\s+`?(\w+)`?\s+MODIFY COLUMN\s+`?(\w+)`?\s+(.+?)\s*", stmt, re.I | re.S)
+    if not m:
+        return False
+    table, column, spec = m.group(1).lower(), m.group(2).lower(), m.group(3)
+    have = now.cols.get((table, column))
+    if have is None:
+        return False
+    # The type, then only NOT NULL / NULL / DEFAULT <value>; anything else -> run it.
+    m = re.fullmatch(r"(ENUM\((?:\s*'(?:[^']|'')*'\s*,?)+\)|\w+\s*(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?)"
+                     r"(\s+NOT NULL|\s+NULL)?(?:\s+DEFAULT\s+('(?:[^']|'')*'|NULL|-?\d+(?:\.\d+)?))?", spec.strip(), re.I | re.S)
+    if not m:
+        return False
+    want_type = _norm_type(m.group(1))
+    if want_type is None or not _same_type(want_type, have[0]):
+        return False
+    if (have[1] == "NO") != bool(m.group(2) and "NOT" in m.group(2).upper()):
+        return False
+    want_default = m.group(3)
+    if want_default is None or want_default.upper() == "NULL":
+        want_default = None
+    elif want_default.startswith("'"):
+        want_default = want_default[1:-1].replace("''", "'")
+    have_default = have[2]
+    if isinstance(have_default, str) and have_default.startswith("'") and have_default.endswith("'"):
+        have_default = have_default[1:-1].replace("''", "'")      # MariaDB keeps the quotes
+    if have_default == "NULL":
+        have_default = None
+    return want_default == have_default
+
+
+def _already_in_place(stmt: str, now: _SchemaNow) -> bool:
+    """True only when the statement certainly would change nothing."""
+    s = " ".join(stmt.split())
+    try:
+        m = re.fullmatch(r"ALTER TABLE `?(\w+)`? ADD COLUMN `?(\w+)`? (?!.*,\s*ADD\s).*", s, re.I)
+        if m:
+            return (m.group(1).lower(), m.group(2).lower()) in now.cols
+        if re.match(r"ALTER TABLE \S+ MODIFY COLUMN ", s, re.I):
+            return _modify_changes_nothing(stmt, now)
+        m = re.fullmatch(r"CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?`?(\w+)`? ON `?(\w+)`? ?\(.*", s, re.I)
+        if m:
+            return (m.group(2).lower(), m.group(1).lower()) in now.indexes
+        m = re.fullmatch(r"ALTER TABLE `?(\w+)`? ADD (?:UNIQUE )?(?:INDEX|KEY) `?(\w+)`? ?\(.*", s, re.I)
+        if m:
+            return (m.group(1).lower(), m.group(2).lower()) in now.indexes
+        m = re.fullmatch(r"ALTER TABLE `?(\w+)`? ADD CONSTRAINT `?(\w+)`? .*", s, re.I)
+        if m:
+            return (m.group(1).lower(), m.group(2).lower()) in now.constraints
+        m = re.fullmatch(r"ALTER TABLE `?(\w+)`? DROP INDEX `?(\w+)`?", s, re.I)
+        if m:
+            return (m.group(1).lower(), m.group(2).lower()) not in now.indexes
+        m = re.fullmatch(r"ALTER TABLE `?(\w+)`? DROP COLUMN `?(\w+)`?", s, re.I)
+        if m:
+            return (m.group(1).lower(), m.group(2).lower()) not in now.cols
+        m = re.fullmatch(r"DROP TABLE IF EXISTS `?(\w+)`?", s, re.I)
+        if m:
+            return m.group(1).lower() not in now.tables
+    except Exception:
+        return False
+    return False    # data fixes (UPDATE …) and anything else: run as before
+
+
+def _target(stmt: str) -> tuple[str, str, str] | None:
+    """(kind, table, name) of a column/index statement, for _undone_later."""
+    s = " ".join(stmt.split())
+    for kind, pat in (("modify", r"ALTER TABLE `?(\w+)`? MODIFY COLUMN `?(\w+)`? .*"),
+                      ("add_col", r"ALTER TABLE `?(\w+)`? ADD COLUMN `?(\w+)`? .*"),
+                      ("drop_col", r"ALTER TABLE `?(\w+)`? DROP COLUMN `?(\w+)`?"),
+                      ("add_ix", r"ALTER TABLE `?(\w+)`? ADD (?:UNIQUE )?(?:INDEX|KEY) `?(\w+)`? ?\(.*"),
+                      ("drop_ix", r"ALTER TABLE `?(\w+)`? DROP INDEX `?(\w+)`?")):
+        m = re.fullmatch(pat, s, re.I)
+        if m:
+            return kind, m.group(1).lower(), m.group(2).lower()
+    return None
+
+
+def _undone_later(i: int, stmts, now: _SchemaNow) -> bool:
+    """The list keeps a column's whole history: an older definition, then the
+    newest further down (or an index added, then dropped again). When the
+    newest is already in place, the older step would only be undone again a
+    moment later. Since the column holds only values its newest definition
+    allows, the steps in between have nothing left to do — but running them
+    rebuilt whole tables (trips twice) on every start."""
+    t = _target(stmts[i])
+    if t is None:
+        return False
+    kind, table, name = t
+    later = [(j, _target(stmts[j])) for j in range(i + 1, len(stmts))]
+    if kind == "modify":
+        last = [j for j, u in later if u == ("modify", table, name)]
+        return bool(last) and _modify_changes_nothing(stmts[last[-1]], now)
+    if kind == "add_ix":
+        return (table, name) not in now.indexes and any(u == ("drop_ix", table, name) for _, u in later)
+    if kind == "add_col":
+        return (table, name) not in now.cols and any(u == ("drop_col", table, name) for _, u in later)
+    return False
 
 
 def _run_schema_migrations():
@@ -847,7 +1007,13 @@ def _run_schema_migrations():
     ]
     # Each statement gets its own connection+commit so a failed ALTER TABLE
     # (e.g. duplicate column) cannot poison subsequent migrations.
-    for stmt in migrations:
+    now = _SchemaNow()
+    for i, stmt in enumerate(migrations):
+        try:
+            if _already_in_place(stmt, now.ready()) or _undone_later(i, [*migrations, *_STAFF_HISTORY_DDL], now):
+                continue
+        except Exception:
+            pass        # couldn't read the tables: run it, as before
         try:
             with engine.begin() as conn:
                 if _enum_change_drops_data(conn, stmt):
@@ -855,6 +1021,8 @@ def _run_schema_migrations():
                 conn.execute(text(stmt))
         except Exception:
             pass
+        finally:
+            now.forget()
 
     if not _rename_done:
         # Role rename, step 2: data migration. Must be state-aware because a DB may
@@ -1219,6 +1387,54 @@ def _run_chat_migrations():
         conn.commit()
 
 
+# Run by _run_staff_history_migrations; also read by _run_schema_migrations,
+# whose older definitions of the same columns these replace (_undone_later).
+_STAFF_HISTORY_DDL = (
+    "ALTER TABLE tyre_inventory ADD COLUMN retread_flagged_at DATETIME NULL",
+    "ALTER TABLE tyre_inventory ADD COLUMN retread_flagged_by VARCHAR(100) NULL",
+    "ALTER TABLE tyre_inventory ADD COLUMN discarded_at DATETIME NULL",
+    "ALTER TABLE tyre_inventory ADD COLUMN discarded_by VARCHAR(100) NULL",
+    "ALTER TABLE tyre_inventory ADD COLUMN discard_reason TEXT NULL",
+    "ALTER TABLE tyre_inventory ADD COLUMN sold_with_truck_at DATETIME NULL",
+    "ALTER TABLE trucks ADD COLUMN disposal_type VARCHAR(10) NULL",
+    "ALTER TABLE trucks ADD COLUMN sold_date DATE NULL",
+    "ALTER TABLE trucks ADD COLUMN sold_odometer INT NULL",
+    "ALTER TABLE trucks ADD COLUMN sold_note TEXT NULL",
+    "ALTER TABLE trucks ADD COLUMN sold_by_name VARCHAR(100) NULL",
+    "ALTER TABLE truck_edit_events MODIFY COLUMN event ENUM('Truck Created','Truck Edited','Truck Deleted',"
+    "'Truck Restored','Truck Sold') NOT NULL",
+    "ALTER TABLE tyre_movement_events MODIFY COLUMN event ENUM('Flagged for Retreading','Moved to Inventory',"
+    "'Flagged as Discarded','Restored from Discard','Sold with Truck') NOT NULL",
+    "ALTER TABLE staff_attendance ADD COLUMN auto_closed BOOLEAN NOT NULL DEFAULT 0",
+    "ALTER TABLE staff_attendance ADD COLUMN closed_by VARCHAR(10) NULL",
+    "ALTER TABLE trips ADD COLUMN use_yard_cfs BOOLEAN NOT NULL DEFAULT 0",
+    "ALTER TABLE trips ADD COLUMN use_custom_route BOOLEAN NOT NULL DEFAULT 0",
+    "ALTER TABLE trips ADD COLUMN customer_destination_id INT NULL",
+    "ALTER TABLE trips ADD COLUMN use_custom_customer BOOLEAN NOT NULL DEFAULT 0",
+    "ALTER TABLE trips ADD COLUMN custom_customer_name VARCHAR(200) NULL",
+    "ALTER TABLE deletion_approval_requests MODIFY COLUMN resource_type "
+    "ENUM('FuelLog','MaintenanceRecord','Trip','Driver','Truck','Staff','Customer','Vendor','TyreInventory','CfsYardEntry','AdBlueLog') NOT NULL",
+    # (CfsYardEntry: Our Facilities — a non-Admin's CFS / Yard rename goes through Edit Approvals)
+    "ALTER TABLE edit_approval_requests MODIFY COLUMN resource_type "
+    "ENUM('Customer','Vendor','BookingSheet','TripSheet','TripData','Trip','FuelLog','Driver','Truck','MaintenanceRecord','AdBlueLog','CfsYardEntry') NOT NULL",
+    "ALTER TABLE tyre_movement_events ADD COLUMN retread_done_by VARCHAR(200) NULL",
+    "ALTER TABLE activity_minutes ADD COLUMN first_at DATETIME NULL",
+    "ALTER TABLE activity_minutes ADD COLUMN last_at DATETIME NULL",
+    "ALTER TABLE cfs_yard_entries ADD COLUMN deleted_at DATETIME NULL",
+    "ALTER TABLE deletion_approval_requests ADD COLUMN requester_seen_at DATETIME NULL",
+    "ALTER TABLE edit_approval_requests ADD COLUMN requester_seen_at DATETIME NULL",
+    "ALTER TABLE maintenance_requests ADD COLUMN resubmit_count INT NOT NULL DEFAULT 0",
+    "ALTER TABLE maintenance_requests ADD COLUMN previous_reject_reason TEXT NULL",
+    "ALTER TABLE maintenance_requests ADD COLUMN resubmitted_at DATETIME NULL",
+    # Diesel fill mileage check (fuel_check.py, 2026-12-09).
+    "ALTER TABLE fuel_logs ADD COLUMN mileage_flag VARCHAR(10) NULL",
+    "ALTER TABLE fuel_logs ADD COLUMN mileage_pct DECIMAL(6,1) NULL",
+    "ALTER TABLE fuel_logs ADD COLUMN mileage_normal DECIMAL(6,2) NULL",
+    "ALTER TABLE fuel_logs ADD COLUMN mileage_reason VARCHAR(300) NULL",
+    "ALTER TABLE fuel_logs ADD COLUMN mileage_flag_by VARCHAR(100) NULL",
+)
+
+
 def _run_staff_history_migrations():
     """Make sure historical records survive a staff member being hard-deleted
     from "Our Staff" (routers/staff.py's DELETE is a real DELETE, not a
@@ -1245,50 +1461,14 @@ def _run_staff_history_migrations():
             conn.execute(text("ALTER TABLE compensation_transactions ADD COLUMN person_name VARCHAR(100) NULL"))
         except Exception:
             pass
-        for ddl in (
-            "ALTER TABLE tyre_inventory ADD COLUMN retread_flagged_at DATETIME NULL",
-            "ALTER TABLE tyre_inventory ADD COLUMN retread_flagged_by VARCHAR(100) NULL",
-            "ALTER TABLE tyre_inventory ADD COLUMN discarded_at DATETIME NULL",
-            "ALTER TABLE tyre_inventory ADD COLUMN discarded_by VARCHAR(100) NULL",
-            "ALTER TABLE tyre_inventory ADD COLUMN discard_reason TEXT NULL",
-            "ALTER TABLE tyre_inventory ADD COLUMN sold_with_truck_at DATETIME NULL",
-            "ALTER TABLE trucks ADD COLUMN disposal_type VARCHAR(10) NULL",
-            "ALTER TABLE trucks ADD COLUMN sold_date DATE NULL",
-            "ALTER TABLE trucks ADD COLUMN sold_odometer INT NULL",
-            "ALTER TABLE trucks ADD COLUMN sold_note TEXT NULL",
-            "ALTER TABLE trucks ADD COLUMN sold_by_name VARCHAR(100) NULL",
-            "ALTER TABLE truck_edit_events MODIFY COLUMN event ENUM('Truck Created','Truck Edited','Truck Deleted',"
-            "'Truck Restored','Truck Sold') NOT NULL",
-            "ALTER TABLE tyre_movement_events MODIFY COLUMN event ENUM('Flagged for Retreading','Moved to Inventory',"
-            "'Flagged as Discarded','Restored from Discard','Sold with Truck') NOT NULL",
-            "ALTER TABLE staff_attendance ADD COLUMN auto_closed BOOLEAN NOT NULL DEFAULT 0",
-            "ALTER TABLE staff_attendance ADD COLUMN closed_by VARCHAR(10) NULL",
-            "ALTER TABLE trips ADD COLUMN use_yard_cfs BOOLEAN NOT NULL DEFAULT 0",
-            "ALTER TABLE trips ADD COLUMN use_custom_route BOOLEAN NOT NULL DEFAULT 0",
-            "ALTER TABLE trips ADD COLUMN customer_destination_id INT NULL",
-            "ALTER TABLE trips ADD COLUMN use_custom_customer BOOLEAN NOT NULL DEFAULT 0",
-            "ALTER TABLE trips ADD COLUMN custom_customer_name VARCHAR(200) NULL",
-            "ALTER TABLE deletion_approval_requests MODIFY COLUMN resource_type "
-            "ENUM('FuelLog','MaintenanceRecord','Trip','Driver','Truck','Staff','Customer','Vendor','TyreInventory','CfsYardEntry','AdBlueLog') NOT NULL",
-            # (CfsYardEntry: Our Facilities — a non-Admin's CFS / Yard rename goes through Edit Approvals)
-            "ALTER TABLE edit_approval_requests MODIFY COLUMN resource_type "
-            "ENUM('Customer','Vendor','BookingSheet','TripSheet','TripData','Trip','FuelLog','Driver','Truck','MaintenanceRecord','AdBlueLog','CfsYardEntry') NOT NULL",
-            "ALTER TABLE tyre_movement_events ADD COLUMN retread_done_by VARCHAR(200) NULL",
-            "ALTER TABLE activity_minutes ADD COLUMN first_at DATETIME NULL",
-            "ALTER TABLE activity_minutes ADD COLUMN last_at DATETIME NULL",
-            "ALTER TABLE cfs_yard_entries ADD COLUMN deleted_at DATETIME NULL",
-            "ALTER TABLE deletion_approval_requests ADD COLUMN requester_seen_at DATETIME NULL",
-            "ALTER TABLE edit_approval_requests ADD COLUMN requester_seen_at DATETIME NULL",
-            "ALTER TABLE maintenance_requests ADD COLUMN resubmit_count INT NOT NULL DEFAULT 0",
-            "ALTER TABLE maintenance_requests ADD COLUMN previous_reject_reason TEXT NULL",
-            "ALTER TABLE maintenance_requests ADD COLUMN resubmitted_at DATETIME NULL",
-            # Diesel fill mileage check (fuel_check.py, 2026-12-09).
-            "ALTER TABLE fuel_logs ADD COLUMN mileage_flag VARCHAR(10) NULL",
-            "ALTER TABLE fuel_logs ADD COLUMN mileage_pct DECIMAL(6,1) NULL",
-            "ALTER TABLE fuel_logs ADD COLUMN mileage_normal DECIMAL(6,2) NULL",
-            "ALTER TABLE fuel_logs ADD COLUMN mileage_reason VARCHAR(300) NULL",
-            "ALTER TABLE fuel_logs ADD COLUMN mileage_flag_by VARCHAR(100) NULL",
-        ):
+        now = _SchemaNow()
+        for i, ddl in enumerate(_STAFF_HISTORY_DDL):
+            # Skip what's already in place (see _SchemaNow); unsure -> run it.
+            try:
+                if _already_in_place(ddl, now.ready()) or _undone_later(i, _STAFF_HISTORY_DDL, now):
+                    continue
+            except Exception:
+                pass
             # Re-running is expected on every deploy; only "already exists" is ignored.
             if _enum_change_drops_data(conn, ddl):
                 continue
@@ -1297,6 +1477,8 @@ def _run_staff_history_migrations():
             except Exception as exc:
                 if "Duplicate column" not in str(exc):
                     raise
+            finally:
+                now.forget()
         # Index + FK for trips.customer_destination_id — "already exists" on
         # every later start, so each is tried on its own and failures ignored.
         for ddl in (
@@ -2311,6 +2493,7 @@ app.add_middleware(
     allow_credentials=_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["ETag"],      # the page reads it to ask "changed since?" (_SameReply)
 )
 
 
@@ -2424,7 +2607,8 @@ async def notes_request_size(request: Request, call_next):
     return await call_next(request)
 
 
-_ACTIVITY_SKIP = ("/usage/heartbeat", "/activity", "/ws")
+# /auth/refresh: the page quietly renewing a login, not something a person did.
+_ACTIVITY_SKIP = ("/usage/heartbeat", "/activity", "/ws", "/auth/refresh")
 
 
 @app.middleware("http")
@@ -2511,6 +2695,61 @@ AUTH = [Depends(get_current_user)]
 FINANCE = [Depends(require_roles("Accounts"))]
 
 
+class _SameReply:
+    """"Nothing changed" replies for the lists pages re-fetch on a timer.
+
+    On this hosting pages can't get live updates, so open pages re-ask for
+    their lists every few seconds: the trip list alone is 3.5 MB (about 160 KB
+    sent compressed) every time, mostly unchanged. Each JSON reply to a GET now
+    carries a fingerprint of its text (ETag). When the page asks again with the
+    fingerprint of what it already has (If-None-Match) and the reply came out
+    exactly the same, the server answers 304 with no body and the page keeps
+    what it has. The reply is still built in full every time, so a page can
+    never miss a change: any difference at all gives a new fingerprint and the
+    whole reply (2026-12-10).
+    """
+
+    _SKIP = ("/files", "/ws")
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "GET" or scope.get("path", "").startswith(self._SKIP):
+            return await self.app(scope, receive, send)
+        asked = next((v.decode("latin-1") for k, v in scope["headers"] if k == b"if-none-match"), "")
+        start, body = None, []
+
+        async def hold(message):
+            nonlocal start
+            if message["type"] == "http.response.start":
+                ctype = dict(message.get("headers", [])).get(b"content-type", b"")
+                if message["status"] != 200 or not ctype.startswith(b"application/json"):
+                    start = False                       # not a JSON list: pass it on untouched
+                    return await send(message)
+                start = message
+                return None
+            if start is False:
+                return await send(message)
+            body.append(message.get("body", b""))
+            if message.get("more_body"):
+                return None
+            data = b"".join(body)
+            tag = '"' + hashlib.blake2b(data, digest_size=16).hexdigest() + '"'
+            headers = [(k, v) for k, v in start["headers"] if k != b"etag"] + [(b"etag", tag.encode())]
+            # Hosting in front may mark it weak (W/) or add "-gzip"; it's the same reply.
+            if tag[1:-1] in {t.strip().removeprefix("W/").strip('"').removesuffix("-gzip") for t in asked.split(",")}:
+                headers = [(k, v) for k, v in headers if k not in (b"content-length", b"content-type")]
+                await send({**start, "status": 304, "headers": headers})
+                return await send({"type": "http.response.body", "body": b""})
+            await send({**start, "headers": headers})
+            await send({"type": "http.response.body", "body": data})
+
+        await self.app(scope, receive, hold)
+
+
+app.add_middleware(_SameReply)
+
 # Added after every other middleware, so it is the outermost: the others (the
 # work report reads each save's reply to name the record) see the plain reply,
 # and only what leaves the server is compressed.
@@ -2587,6 +2826,8 @@ from routers import documents as _documents_router
 app.include_router(_documents_router.router, dependencies=AUTH)
 from routers import daily_summary as _daily_summary_router
 app.include_router(_daily_summary_router.router, dependencies=AUTH)
+from routers import quick_summary as _quick_summary_router
+app.include_router(_quick_summary_router.router, dependencies=AUTH)
 from routers import party_halt as _party_halt_router
 app.include_router(_party_halt_router.router, dependencies=AUTH)
 
@@ -2645,7 +2886,10 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     return _unexpected_error(request, exc)
 
 @app.get("/", tags=["Health"])
-def health_check():
+async def health_check():
+    # async: answered straight away on the server's main loop, not queued
+    # behind page requests waiting for a worker thread, so the Topbar's
+    # internet badge measures the connection, not how busy the server is.
     return {"status": "ok", "service": "Canaan ERP API"}
 
 

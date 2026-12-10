@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiEyeLine as Eye, RiTruckLine as TruckIcon, RiDashboard3Line as Gauge, RiHistoryLine as History, RiRecordCircleLine as CircleDot, RiShieldFlashLine as ShieldAlert, RiFileHistoryLine as FileClock } from "@remixicon/react";
+import { RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiEyeLine as Eye, RiTruckLine as TruckIcon, RiDashboard3Line as Gauge, RiHistoryLine as History, RiRecordCircleLine as CircleDot, RiShieldFlashLine as ShieldAlert, RiFileHistoryLine as FileClock, RiHandCoinLine as HandCoins, RiCalendarLine as Calendar, RiUserLine as UserIcon, RiStickyNoteLine as Note } from "@remixicon/react";
 import { getTyreLayout } from "@/lib/tyre-layouts";
 import { getComplianceStatus, isNotApplicable, type ComplianceField, type ComplianceStatus } from "@/lib/compliance";
 import { formatDate } from "@/lib/format-date";
@@ -60,7 +60,7 @@ function ComplianceChips({ truck }: { truck: Truck }) {
 
 /** Card hero — the Vehicle Identity Image (or a navy placeholder) with the
  *  truck's ID, registration and type laid over it. */
-function CardImage({ truck }: { truck: Truck }) {
+function CardImage({ truck, sold = false }: { truck: Truck; sold?: boolean }) {
   const src = truck.truckPhotosFileName ? truckImageUrl(truck, "photo") : null;
   const [broken, setBroken] = useState(false);
   useEffect(() => setBroken(false), [src]);
@@ -85,7 +85,11 @@ function CardImage({ truck }: { truck: Truck }) {
         </div>
       )}
 
-      <ComplianceChips truck={truck} />
+      {sold ? (
+        <span className="absolute left-3 top-3 flex items-center gap-1 rounded-full bg-inverse px-2.5 py-0.5 text-caption-2-semibold text-on-solid shadow-sm">
+          <HandCoins className="h-3 w-3" /> Sold
+        </span>
+      ) : <ComplianceChips truck={truck} />}
       {truck.truckType && (
         <span className="absolute right-3 top-3 rounded-full bg-background-primary-default px-2.5 py-0.5 text-caption-2-semibold text-accent-text-strong shadow-sm">
           {truck.truckType}
@@ -103,6 +107,48 @@ function CardImage({ truck }: { truck: Truck }) {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Our Fleet → Sold Trucks as cards (2026-12-10; was a table): the same photo
+ *  header as an active truck, then the sale — date, odometer, note, who sold it.
+ *  Read-only: a sold truck has no actions. */
+export function SoldTruckCards({ trucks }: { trucks: Truck[] }) {
+  return (
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      {trucks.map((truck) => (
+        <div key={truck.id}
+          className="flex flex-col gap-3.5 rounded-2xl border border-separator-border bg-background-primary-default p-4 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <CardImage truck={truck} sold />
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="flex min-w-0 items-center gap-1.5 rounded-lg bg-fill-1 px-2.5 py-1.5 font-medium text-text-primary" title="Tyre Layout">
+              <CircleDot className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
+              <span className="truncate">{getTyreLayout(truck.tyreLayout)?.label ?? (truck.tyreLayout || "—")}</span>
+            </span>
+            <span className="flex items-center gap-1.5 rounded-lg bg-fill-1 px-2.5 py-1.5 font-medium tabular-nums text-text-primary" title="Odometer at Sale">
+              <Gauge className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
+              {truck.soldOdometer != null ? `${truck.soldOdometer.toLocaleString("en-IN")} km` : "—"}
+            </span>
+          </div>
+
+          <dl className="flex flex-col gap-2 border-t border-separator-border pt-3 text-xs">
+            <div className="flex items-center justify-between gap-3">
+              <dt className="flex items-center gap-1.5 text-text-tertiary"><Calendar className="h-3.5 w-3.5" /> Sold On</dt>
+              <dd className="font-semibold tabular-nums text-text-primary">{truck.soldDate ? formatDate(truck.soldDate) : "—"}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="flex items-center gap-1.5 text-text-tertiary"><UserIcon className="h-3.5 w-3.5" /> Sold By</dt>
+              <dd className="truncate font-medium text-text-primary">{truck.soldByName || "—"}</dd>
+            </div>
+            <div className="flex items-start justify-between gap-3">
+              <dt className="flex shrink-0 items-center gap-1.5 text-text-tertiary"><Note className="h-3.5 w-3.5" /> Note</dt>
+              <dd className="line-clamp-2 text-right text-text-secondary" title={truck.soldNote ?? ""}>{truck.soldNote || "—"}</dd>
+            </div>
+          </dl>
+        </div>
+      ))}
     </div>
   );
 }

@@ -63,6 +63,7 @@ export const LOGOUT_REASON_KEY = "canaan_logout_reason";
 
 function handleUnauthorized() {
   if (typeof window === "undefined") return;
+  lastReply.clear();
   localStorage.removeItem("canaan_erp_user");
   if (!window.location.pathname.startsWith("/login")) {
     window.location.href = "/login";
@@ -74,6 +75,19 @@ function handleUnauthorized() {
 // ---------------------------------------------------------------------------
 
 const method = (o?: RequestInit) => (o?.method ?? "GET").toUpperCase();
+
+// "Changed since?" for GETs (2026-12-10). The server tags each JSON reply with
+// a fingerprint of its text (ETag). Asking again with it, an unchanged list is
+// answered "304, nothing changed" with no body, and we reuse the text we
+// already have; any change at all comes back in full. Saves re-downloading
+// lists like the 3.5 MB trip list on every refresh. Kept in memory only.
+const lastReply = new Map<string, { etag: string; text: string }>();
+const LAST_REPLY_MAX = 80;
+function rememberReply(path: string, etag: string, text: string) {
+  lastReply.delete(path);
+  lastReply.set(path, { etag, text });
+  if (lastReply.size > LAST_REPLY_MAX) lastReply.delete(lastReply.keys().next().value as string);
+}
 
 // How long to wait on a slow link before giving up. Generous so slow-but-working
 // connections still succeed; reads get less patience than writes.
@@ -97,6 +111,7 @@ async function rawReq<T>(path: string, options?: RequestInit, reuse?: (text: str
   let res: Response;
   const controller = new AbortController();
   const isWrite = method(options) !== "GET";
+  const known = isWrite ? undefined : lastReply.get(path);
   const timeout = setTimeout(
     () => controller.abort(),
     isWrite ? WRITE_TIMEOUT_MS : READ_TIMEOUT_MS,
@@ -105,7 +120,12 @@ async function rawReq<T>(path: string, options?: RequestInit, reuse?: (text: str
     res = await fetch(`${BASE}${path}`, {
       ...options,
       signal: options?.signal ?? controller.signal,
-      headers: { "Content-Type": "application/json", ...authHeaders(), ...options?.headers },
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders(),
+        ...(known ? { "If-None-Match": known.etag } : {}),
+        ...options?.headers,
+      },
     });
   } catch (err) {
     // Distinguish offline / timeout / server-unreachable so the UI can guide the user.
@@ -132,16 +152,22 @@ async function rawReq<T>(path: string, options?: RequestInit, reuse?: (text: str
     throw new Error(reason ?? "Session expired. Please log in again.");
   }
   if (res.status === 204) return undefined as T;
+  // 304: exactly what we already have (the server compared it in full).
+  const same = res.status === 304 && !!known;
+  if (same) rememberReply(path, known.etag, known.text);
+  const ok = res.ok || same;
   // Parsed from the text (same result as res.json()) so the cache can compare
   // and store a GET's response by its text instead of re-serialising it.
-  const text = await res.text();
+  const text = same ? known.text : await res.text();
+  const etag = res.status === 200 && !isWrite ? res.headers.get("ETag") : null;
+  if (etag) rememberReply(path, etag, text);
   // An unchanged GET: the cached value, without parsing (see cacheReuse).
-  if (res.ok && reuse) {
+  if (ok && reuse) {
     const hit = reuse(text);
     if (hit) return hit.data as T;
   }
   const data = JSON.parse(text);
-  if (!res.ok) {
+  if (!ok) {
     const raw = data?.detail;
     let errorMsg: string;
     if (typeof raw === "string") {
@@ -2617,6 +2643,8 @@ export type MaintenanceJobLog = {
 export type MaintenanceJobIn = {
   truck_id: number; odometer: number; maintenance_type: string; repair_type: string;
   compliant: string; remarks: string; remind_at_odometer: number | null;
+  /** Maintenance Record Date (ISO). Left out: today for a new record, kept on an edit. */
+  record_date?: string;
   lines: { repair_type: string; quoted_cost: string; maintenance_location: string;
     maintenance_by_type: string | null; vendor_id: number | null; maintenance_by: string }[];
 };
@@ -4784,6 +4812,49 @@ function toDailySummary(b: B | null): DailySummary | null {
 export const dailySummaryApi = {
   get: () => rawReq<{ summary: B | null }>("/daily-summary").then((r) => toDailySummary(r.summary)),
   live: () => rawReq<{ summary: B | null }>("/daily-summary/live").then((r) => toDailySummary(r.summary)),
+};
+
+// ── Overview → Quick Summary (backend/quick_summary.py) ─────────────────────
+/** One "Last …" line: what happened last in a department, from its own records. */
+export type QuickSummaryRow = {
+  label: string;
+  /** UTC ISO ("…Z"), or a plain date when dateOnly. null = nothing recorded yet. */
+  at: string | null;
+  date_only: boolean;
+  record: string | null;
+  text: string | null;
+  by: string | null;
+  href: string | null;
+  /** Longer than its usual gap (Sundays not counted). */
+  quiet: boolean;
+  quiet_hours: number | null;
+  /** A date still to come (next EMI, next expiry). */
+  upcoming: boolean;
+  empty: boolean;
+};
+export type QuickSummaryStat = { label: string; value: string | number; href: string | null; tone: "warn" | "danger" | null; hint: string | null };
+export type QuickSummaryDepartment = {
+  key: string; title: string; href: string | null; rows: QuickSummaryRow[]; now: QuickSummaryStat[];
+  last_at: string | null; quiet: boolean; error?: boolean;
+};
+export type QuickSummary = {
+  built_at: string;
+  today: string;
+  pulse: {
+    last: { at: string; by: string; role: string | null; work: string; record: string | null; group: string } | null;
+    online: { name: string | null; role: string | null; status: "active" | "idle"; screen: string | null; last_at: string | null }[];
+    trucks: { on_road: number; total: number };
+    staff: { present: number; total: number };
+    drivers: { at_work: number; total: number };
+  };
+  today_counts: { key: string; label: string; today: number; yesterday: number; href: string }[];
+  quiet: { department: string; label: string; at: string | null; href: string | null }[];
+  departments: QuickSummaryDepartment[];
+};
+
+export const quickSummaryApi = {
+  // Not cached: always the live picture.
+  get: () => rawReq<QuickSummary>("/quick-summary"),
 };
 
 export type PresenceStatus = "active" | "idle" | "offline";

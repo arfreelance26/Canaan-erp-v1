@@ -49,6 +49,9 @@ class JobIn(BaseModel):
     odometer: int = Field(..., ge=0, le=9_999_999)
     # Taken off the form (2026-12-08); kept for older callers and records.
     start_date: Optional[date] = None
+    # Maintenance Record Date (2026-12-10: unlocked; a past day can be picked).
+    # Left out: a new record gets today, an edit keeps its date.
+    record_date: Optional[date] = None
     maintenance_type: str = Field(..., min_length=1, max_length=200)
     repair_type: Optional[str] = Field(None, max_length=1000)
     compliant: Optional[str] = Field(None, max_length=5000)
@@ -264,6 +267,9 @@ def _check(db: Session, body: JobIn, job: Optional[models.MaintenanceJob] = None
 
     if body.start_date is not None and body.start_date.year < 2000:
         raise HTTPException(422, "Check the Maintenance Start Date.")
+    # Any day can be picked (2026-12-10); only a typo year like 0026 is stopped.
+    if body.record_date is not None and body.record_date.year < 2000:
+        raise HTTPException(422, "Check the Maintenance Record Date.")
     if not body.remarks.strip():
         raise HTTPException(422, "Enter the remarks.")
 
@@ -279,6 +285,8 @@ def _fill(db: Session, job: models.MaintenanceJob, body: JobIn, truck, type_name
     job.truck_id = truck.id
     if body.start_date is not None:          # not on the form any more: an edit keeps what's there
         job.start_date = body.start_date
+    if body.record_date is not None:
+        job.record_date = body.record_date
     job.odometer = body.odometer
     job.maintenance_type = type_name
     job.repair_type = ", ".join(picked) if known else None
@@ -360,7 +368,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), user: TokenUser = Dep
 
 @router.put("/{job_id}")
 def update_job(job_id: int, body: JobIn, db: Session = Depends(get_db), user: TokenUser = Depends(hub)) -> dict:
-    """Edit: everything on the form; the Record ID, Record Date and who created it stay."""
+    """Edit: everything on the form; the Record ID and who created it stay."""
     job = _live(db, job_id)
     _not_closed(job)
     truck, type_name, picked, known = _check(db, body, job)

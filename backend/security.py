@@ -47,6 +47,10 @@ elif len(SECRET_KEY) < 32:
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = int(os.getenv("ACCESS_TOKEN_EXPIRE_HOURS", "12"))
+# A login is renewed while it's being used (POST /auth/refresh), so someone
+# working past the 12 hours isn't thrown out mid-entry; this many days after
+# they last typed their password they must log in again (2026-12-10).
+SESSION_MAX_DAYS = int(os.getenv("SESSION_MAX_DAYS", "7"))
 
 # ---------------------------------------------------------------------------
 # Device lock. Each staff account binds to the first machine it logs in from
@@ -174,9 +178,14 @@ class TokenUser:
         return roles_of(self.role)
 
 
-def create_access_token(*, user_id: int | None, name: str, role: str, staff_id: str | None, token_version: int = 0) -> str:
+def create_access_token(*, user_id: int | None, name: str, role: str, staff_id: str | None, token_version: int = 0,
+                        login_at: int | None = None, sid: str | None = None) -> str:
+    """login_at / sid: kept from the first token when a login is renewed (see
+    SESSION_MAX_DAYS); a new login starts both afresh."""
     now = datetime.now(timezone.utc)
     payload = {
+        "login_at": login_at if login_at is not None else int(now.timestamp()),   # when the password was typed
+        "sid": sid or secrets.token_hex(16),     # the login, shared by its renewed tokens; logout ends them all
         "sub": str(user_id) if user_id is not None else "admin",
         "name": name,
         "role": role,
@@ -198,6 +207,9 @@ def decode_token(token: str) -> dict:
     payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
     jti = payload.get("jti")
     if jti and is_token_revoked(jti):
+        raise JWTError("Token has been revoked.")
+    sid = payload.get("sid")
+    if sid and is_token_revoked(sid):          # logged out: every renewed copy ends too
         raise JWTError("Token has been revoked.")
     return payload
 
@@ -243,9 +255,11 @@ def get_current_user(request: Request) -> TokenUser:
         from models import Staff
         db = SessionLocal()
         try:
-            row = db.query(Staff.token_version, Staff.frozen_at).filter(Staff.id == user_id).first()
+            row = db.query(Staff.token_version, Staff.frozen_at, Staff.deleted_at).filter(Staff.id == user_id).first()
         finally:
             db.close()
+        if row is not None and row.deleted_at is not None:
+            raise _credentials_error("This account was removed. Please contact the Admin.")
         if row is not None and row.frozen_at is not None:
             raise _credentials_error("Your account has been frozen. Please contact the Admin.")
         if row is not None and int(payload.get("tv", 0)) != int(row.token_version):

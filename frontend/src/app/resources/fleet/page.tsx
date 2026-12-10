@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { RiAddLine as Plus, RiCloseLine as X, RiDownloadLine as Download, RiFileTextLine as FileText, RiLoader4Line as Loader2, RiTruckLine as TruckLucideIcon, RiHistoryLine as History, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiArrowGoBackLine as Undo2, RiHandCoinLine as HandCoins } from "@remixicon/react";
-import { TruckTable } from "@/components/fleet/TruckTable";
+import { SoldTruckCards, TruckTable } from "@/components/fleet/TruckTable";
 import { VEHICLE_IMAGES, bustTruckImages, truckImageUrl } from "@/components/fleet/VehicleImages";
 import { TruckFormDialog, DRAFT_KEY as TRUCK_DRAFT_KEY } from "@/components/fleet/TruckFormDialog";
 import { clearFormDraft } from "@/hooks/useFormDraft";
@@ -590,35 +590,7 @@ export default function FleetPage() {
             )}
           </div>
         ) : (
-          <div className="overflow-auto rounded-2xl border border-separator-border bg-background-primary-default">
-            <table className="w-full min-w-[760px] text-left text-sm">
-              <thead className="border-b border-separator-border bg-fill-1">
-                <tr>
-                  {["Truck", "Model", "Tyre Layout", "Sold On", "Odometer at Sale", "Note", "Sold By"].map((h) => (
-                    <th key={h} className="px-4 py-3 text-caption-2-semibold text-text-tertiary">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <PagedTbody className="divide-y divide-separator-border" items={filteredSoldTrucks}>
-                {(t) => (
-                  <tr key={t.id} className="hover:bg-fill-2">
-                    <td className="px-4 py-3">
-                      <span className="block font-semibold text-text-primary">{t.registrationNumber}</span>
-                      <span className="block text-xs text-text-tertiary">{t.truckId}</span>
-                    </td>
-                    <td className="px-4 py-3 text-text-secondary">{[t.manufacturer, t.modelName].filter(Boolean).join(" ") || "—"}</td>
-                    <td className="px-4 py-3 text-text-secondary">{t.tyreLayout || "—"}</td>
-                    <td className="px-4 py-3 tabular-nums text-text-primary">{t.soldDate ? formatDate(t.soldDate) : "—"}</td>
-                    <td className="px-4 py-3 tabular-nums text-text-primary">
-                      {t.soldOdometer != null ? `${t.soldOdometer.toLocaleString("en-IN")} km` : "—"}
-                    </td>
-                    <td className="max-w-[240px] truncate px-4 py-3 text-text-secondary" title={t.soldNote ?? ""}>{t.soldNote || "—"}</td>
-                    <td className="px-4 py-3 text-text-secondary">{t.soldByName || "—"}</td>
-                  </tr>
-                )}
-              </PagedTbody>
-            </table>
-          </div>
+          <SoldTruckCards trucks={filteredSoldTrucks} />
         )}
       </div>
 

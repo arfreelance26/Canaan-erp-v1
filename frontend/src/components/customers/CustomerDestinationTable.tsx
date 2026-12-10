@@ -58,6 +58,7 @@ export function CustomerDestinationTable({ destinations, customers, onEdit, onDe
             {hasData.originAddress      && <th className="px-4 py-3 text-caption-1-semibold text-accent-text">Origin Address</th>}
             {hasData.destinationState   && <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Destination State</th>}
             {hasData.destinationAddress && <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Destination Address</th>}
+            <th className="px-4 py-3 text-right text-caption-1-semibold text-text-secondary">Approx Km (One Way)</th>
             {hasData.cargoClassification && <th className="px-4 py-3 text-caption-1-semibold text-success-text">Cargo Classification</th>}
             {hasData.containerType && <th className="px-4 py-3 text-caption-1-semibold text-success-text">Container Type</th>}
             {hasData.weightInTons && <th className="px-4 py-3 text-caption-1-semibold text-success-text">Cargo Weight (tons)</th>}
@@ -85,6 +86,11 @@ export function CustomerDestinationTable({ destinations, customers, onEdit, onDe
                 {hasData.originAddress      && <td className="px-4 py-3 text-accent-text">{entry.originAddress || "—"}</td>}
                 {hasData.destinationState   && <td className="px-4 py-3 text-text-secondary">{entry.destinationState || "—"}</td>}
                 {hasData.destinationAddress && <td className="px-4 py-3 text-text-secondary">{entry.destinationAddress || "—"}</td>}
+                <td className="px-4 py-3 text-right tabular-nums text-text-primary">
+                  {Number(entry.approxDistanceKm) > 0
+                    ? `${Number(entry.approxDistanceKm).toLocaleString("en-IN", { maximumFractionDigits: 1 })} km`
+                    : <span className="text-text-tertiary">—</span>}
+                </td>
                 {hasData.cargoClassification && <td className="px-4 py-3 text-text-secondary">{entry.cargoClassification || "—"}</td>}
                 {hasData.containerType && <td className="px-4 py-3 text-text-secondary">{entry.containerType || "—"}</td>}
                 {hasData.weightInTons && <td className="px-4 py-3 text-text-secondary">{entry.weightInTons || "—"}</td>}

@@ -10,7 +10,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel
 from database import get_db
 from security import (
-    create_access_token, decode_token, revoke_token, get_current_user, IS_PRODUCTION, TokenUser,
+    create_access_token, decode_token, revoke_token, get_current_user, IS_PRODUCTION, TokenUser, SESSION_MAX_DAYS,
     DEVICE_COOKIE, DEVICE_HEADER, DEVICE_MAX_AGE, new_device_token, hash_device_token,
     parse_devices, serialize_devices,
 )
@@ -124,7 +124,7 @@ def login(
         # Find or auto-create the Admin Staff record so attendance self-marking works
         admin_staff = (
             db.query(models.Staff)
-            .filter(models.Staff.software_designation == "Admin")
+            .filter(models.Staff.software_designation == "Admin", models.Staff.deleted_at.is_(None))
             .first()
         )
         if not admin_staff:
@@ -132,6 +132,7 @@ def login(
             existing = db.query(models.Staff).filter(models.Staff.staff_id == "ADMIN").first()
             if existing:
                 existing.software_designation = "Admin"
+                existing.deleted_at = None       # the built-in admin's own record must stay live
                 db.commit()
                 db.refresh(existing)
                 admin_staff = existing
@@ -166,6 +167,10 @@ def login(
         .filter(models.Staff.username == username)
         .first()
     )
+    # A deleted staff member can't log in (2026-12-10: a deleted Auditor still
+    # could). Answered like a wrong password, so it doesn't reveal the account.
+    if member is not None and member.deleted_at is not None:
+        member = None
     if not member or not member.password_hash or not pwd_ctx.verify(payload.password, member.password_hash):
         _record_failure(lockout_key)
         record_audit("login.failure", outcome="failure", request=request,
@@ -355,6 +360,28 @@ def reset_lockout(payload: ResetLockoutRequest, request: Request, user: TokenUse
     )
 
 
+class RefreshResponse(BaseModel):
+    access_token: str
+
+
+@router.post("/refresh", response_model=RefreshResponse)
+def refresh(request: Request, user: TokenUser = Depends(get_current_user)):
+    """A fresh token for the same login while it's in use, so people working
+    longer than the token's 12 hours aren't logged out mid-work. The current
+    token must still be valid (not expired, frozen, revoked or force-logged-
+    out: get_current_user checks all of these), and SESSION_MAX_DAYS after the
+    password was typed it stops renewing. The old token is left to run out on
+    its own: if this reply is lost on a weak connection, the page still has a
+    working one and simply tries again later."""
+    claims = decode_token(request.headers.get("Authorization", "").removeprefix("Bearer ").strip())
+    login_at = int(claims.get("login_at") or claims.get("iat") or 0)
+    if time.time() - login_at > SESSION_MAX_DAYS * 86400:
+        raise HTTPException(status_code=401, detail="Please log in again.")
+    return RefreshResponse(access_token=create_access_token(
+        user_id=user.id, name=user.name, role=user.role, staff_id=user.staff_id,
+        token_version=int(claims.get("tv", 0)), login_at=login_at, sid=claims.get("sid")))
+
+
 @router.post("/logout", status_code=204)
 def logout(request: Request, db: Session = Depends(get_db), user: TokenUser = Depends(get_current_user)):
     """Server-side logout: add this token's jti to the revocation denylist so a
@@ -362,9 +389,10 @@ def logout(request: Request, db: Session = Depends(get_db), user: TokenUser = De
     auth = request.headers.get("Authorization", "")
     token = auth.removeprefix("Bearer ").strip()
     try:
-        jti = decode_token(token).get("jti")
-        if jti:
-            revoke_token(jti)
+        claims = decode_token(token)
+        for key in ("jti", "sid"):       # sid: the tokens this login was renewed into
+            if claims.get(key):
+                revoke_token(claims[key])
     except Exception:  # noqa: BLE001 — logout is best-effort; already-invalid tokens are fine
         pass
     record_audit("logout", request=request, actor_id=user.id, actor_name=user.name, actor_role=user.role)

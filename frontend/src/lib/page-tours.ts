@@ -137,6 +137,18 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     ],
   },
 
+  "/overview/quick-summary": {
+    title: "Quick Summary",
+    about: "",
+    tour: [
+      { target: "quick-summary-header", title: "Quick Summary", text: "The company at a glance, on one page. Only Admin sees it.", expression: "happy", side: "bottom", align: "start" },
+      { target: "quick-summary-pulse", title: "Right now", text: "The last thing anyone did in the app, trucks on the road, who's present today and who's online (and on which page).", expression: "curious", side: "bottom", align: "start" },
+      { target: "quick-summary-today", title: "Today so far", text: "Today's work counted up, against yesterday at the same time of day. Click a tile to open its page.", expression: "focused", side: "bottom", align: "start" },
+      { target: "quick-summary-quiet", title: "Gone quiet", text: "Things that haven't happened for longer than they usually go (Sundays not counted), oldest first.", expression: "determined", side: "bottom", align: "start" },
+      { target: "quick-summary-departments", title: "Every department", text: "The last thing each department did: which record, who and when, plus what's waiting right now. Click any line to open its page.", expression: "happy", side: "top", align: "start" },
+    ],
+  },
+
   "/overview/recap-report": {
     title: "Recap Report",
     about: "",

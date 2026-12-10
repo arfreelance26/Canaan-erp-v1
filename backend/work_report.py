@@ -180,6 +180,7 @@ NOT_WORK = frozenset({
     "POST /auth/lockouts/reset",
     "POST /auth/login",
     "POST /auth/logout",
+    "POST /auth/refresh",
     "POST /branches",
     "DELETE /branches/{branch_id}",
     "PUT /branches/{branch_id}",
@@ -529,7 +530,8 @@ NOT_WORK_NAMES = {
 }
 # Never written to the Activity Log as a named save (the middleware skips the
 # first two; login/logout are their own kinds), so they need no name.
-NEVER_LOGGED = frozenset({"POST /activity/batch", "POST /usage/heartbeat", "POST /auth/login", "POST /auth/logout"})
+NEVER_LOGGED = frozenset({"POST /activity/batch", "POST /usage/heartbeat", "POST /auth/login", "POST /auth/logout",
+                          "POST /auth/refresh"})
 
 _LOOKUPS = {
     "trip": (models.Trip, models.Trip.trip_id, "trip_id"),

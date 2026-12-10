@@ -36,6 +36,36 @@ const AuthContext = createContext<AuthContextType | null>(null);
 const STORAGE_KEY = "canaan_erp_user";
 const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
 
+// Keeping a login alive while it's used (2026-12-10). A token lasts 12 hours;
+// people working longer were thrown out mid-entry. While someone is using the
+// app, a token with under RENEW_LEFT_MS to go is swapped for a fresh one
+// (POST /auth/refresh; the server stops renewing 7 days after the password was
+// typed). A tab nobody has touched for ACTIVE_MS isn't renewed, so a computer
+// left logged in still signs itself out when its token runs out.
+const RENEW_LEFT_MS = 6 * 60 * 60 * 1000;
+const RENEW_CHECK_MS = 5 * 60 * 1000;
+const ACTIVE_MS = 30 * 60 * 1000;
+
+/** When a token runs out (ms), read from its payload; null if unreadable. */
+function tokenExpiry(token: string): number | null {
+  try {
+    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const exp = (JSON.parse(atob(part)) as { exp?: unknown }).exp;
+    return typeof exp === "number" ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+function storedUser(): AuthUser | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [ready, setReady] = useState(false);
@@ -72,6 +102,66 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
   }, [user, ready, pathname, router]);
+
+  // Renew the login while it's in use (see RENEW_LEFT_MS).
+  useEffect(() => {
+    if (!user?.token) return;
+    let lastInput = Date.now();
+    let busy = false;
+    const onInput = () => { lastInput = Date.now(); };
+    const check = async () => {
+      if (busy || document.visibilityState !== "visible" || Date.now() - lastInput > ACTIVE_MS) return;
+      const token = storedUser()?.token;
+      const exp = token ? tokenExpiry(token) : null;
+      if (!token || exp == null || exp <= Date.now() || exp - Date.now() > RENEW_LEFT_MS) return;
+      busy = true;
+      try {
+        const res = await fetch(`${API_URL}/auth/refresh`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(20_000),
+        });
+        // Refused or lost: keep the current token; it still works until it runs out.
+        if (!res.ok) return;
+        const fresh = ((await res.json()) as { access_token?: string }).access_token;
+        const now = storedUser();
+        if (!fresh || !now || now.token !== token) return;   // logged out, or another tab renewed first
+        const next: AuthUser = {
+          ...now,
+          token: fresh,
+          photoUrl: now.photoUrl ? now.photoUrl.replace(/token=[^&]*/, `token=${encodeURIComponent(fresh)}`) : now.photoUrl,
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        setUser(next);
+      } catch {
+        /* weak connection: try again at the next check */
+      } finally {
+        busy = false;
+      }
+    };
+    // Another tab renewed it: use the new token here too.
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== STORAGE_KEY || !e.newValue) return;
+      try {
+        const next = JSON.parse(e.newValue) as AuthUser;
+        setUser((cur) => (cur && next.token && next.id === cur.id && next.token !== cur.token ? next : cur));
+      } catch {}
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") void check(); };
+    window.addEventListener("pointerdown", onInput, { passive: true });
+    window.addEventListener("keydown", onInput, { passive: true });
+    window.addEventListener("storage", onStorage);
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = window.setInterval(() => void check(), RENEW_CHECK_MS);
+    void check();
+    return () => {
+      window.removeEventListener("pointerdown", onInput);
+      window.removeEventListener("keydown", onInput);
+      window.removeEventListener("storage", onStorage);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(timer);
+    };
+  }, [user?.token]);
 
   async function login(username: string, password: string, preventRedirect: boolean = false, deviceOS?: string) {
     const res = await fetch(`${API_URL}/auth/login`, {

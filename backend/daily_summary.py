@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import median
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.orm import Session, load_only, selectinload
 
@@ -37,6 +37,9 @@ EXPIRING_DAYS = 7               # (no longer used for documents: they follow DOC
 LONG_ACTIVE_DAYS = 14           # a Maintenance Hub record active this long is called out
 REPEAT_REPAIR_DAYS = 30
 NOTIFY_EVENT = "daily_summary"
+# Repair requests waiting = what the Maintenance Approvals page counts: in-trip
+# repairs go through Trip Verification instead, so they're left out (2026-12-10).
+IN_TRIP = "IN-TRIP REPAIR"
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +304,7 @@ def _maintenance(db: Session, day: date):
                            (moves["Flagged as Discarded"], "Tyres discarded", "/maintenance/discarded-tyres")):
         if n:
             lines.append(_line(f"**{label}:** {n}", href))
-    waiting = db.query(R).filter(R.status == "Pending").order_by(R.created_at).all()
+    waiting = db.query(R).filter(R.status == "Pending", or_(R.kind.is_(None), R.kind != IN_TRIP)).order_by(R.created_at).all()
     if waiting:
         lines.append(_line(f"**Repair requests waiting:** {len(waiting)}", "/attendance/maintenance-approvals"))
     # Jobs saved to Scheduled Records without a cost: not counted anywhere yet,
@@ -541,7 +544,7 @@ def _approvals(db: Session, day: date, today: date):
         ("edit request", db.query(E.created_at, E.resource_name).filter(E.status == "Pending").order_by(E.created_at).all(), "/attendance/edit-approvals"),
         ("deletion request", db.query(X.created_at, X.resource_name).filter(X.status == "Pending").order_by(X.created_at).all(), "/attendance/deletion-approvals"),
         ("leave request", db.query(L.created_at, L.applicant_name).filter(L.status == "Pending").order_by(L.created_at).all(), "/attendance/leave-approvals"),
-        ("repair request", db.query(M.created_at, M.submitted_by_name).filter(M.status == "Pending").order_by(M.created_at).all(), "/attendance/maintenance-approvals"),
+        ("repair request", db.query(M.created_at, M.submitted_by_name).filter(M.status == "Pending", or_(M.kind.is_(None), M.kind != IN_TRIP)).order_by(M.created_at).all(), "/attendance/maintenance-approvals"),
     ]
     lines, attention = [], []
     done = [f"{n} {k}" for k, n in decided.items() if n]

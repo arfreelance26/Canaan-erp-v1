@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from database import get_db
 from excel_utils import build_excel_response
@@ -75,6 +76,44 @@ def create_deletion_approval(
     return req
 
 
+# The Archive page's kinds: their table and how a deletion names a row.
+ARCHIVE_KINDS = {
+    "Driver": (models.Driver, lambda r: f"{r.driver_id} — {r.name}"),
+    "Truck": (models.Truck, lambda r: f"{r.truck_id} — {r.registration_number}"),
+    "Staff": (models.Staff, lambda r: f"{r.staff_id} — {r.name}"),
+    "Customer": (models.Customer, lambda r: r.name),
+    "Vendor": (models.Vendor, lambda r: r.name),
+    "CfsYardEntry": (models.CfsYardEntry, lambda r: f"{r.kind} — {r.name}"),
+}
+UNLOGGED_REASON = "Deleted before the Archive kept a record, so who deleted it isn't known."
+
+
+def unlogged_deletions(db: Session, kind: str) -> list[dict]:
+    """Rows deleted with no Approved deletion record (2026-12-10: an old Auditor
+    login, 13 drivers, 4 trucks…, deleted by an early build or a script). The
+    Archive lists only recorded deletions, so these could never be restored.
+    Shown as stand-in rows: negative ids (never a real request), dated when
+    deleted. Nothing is written."""
+    if kind not in ARCHIVE_KINDS:
+        return []
+    model, name = ARCHIVE_KINDS[kind]
+    D = models.DeletionApprovalRequest
+    logged = (db.query(D.id).filter(D.resource_type == kind, D.resource_id == model.id, D.status == "Approved")
+              .exists())
+    q = db.query(model).filter(model.deleted_at.isnot(None), ~logged)
+    if kind == "Truck":                       # sold trucks live under Our Fleet → Sold Trucks
+        q = q.filter(or_(models.Truck.disposal_type.is_(None), models.Truck.disposal_type != "Sold"))
+    rows = q.all()
+    base = (list(ARCHIVE_KINDS).index(kind) + 1) * 100_000_000
+    return [{
+        "id": -(base + r.id), "resource_type": kind, "resource_id": r.id, "resource_name": name(r),
+        "log_details": None, "requested_by_staff_id": 0, "requested_by_name": "Unknown",
+        "reason": UNLOGGED_REASON, "status": "Approved", "admin_note": None,
+        "approved_by_name": None, "approved_at": r.deleted_at, "created_at": r.deleted_at,
+        "requester_seen_at": None,
+    } for r in rows]
+
+
 @router.get("", response_model=list[schemas.DeletionApprovalRequestOut])
 def list_deletion_approvals(
     status: Optional[str] = Query(None),
@@ -96,7 +135,11 @@ def list_deletion_approvals(
         q = q.filter(models.DeletionApprovalRequest.status == status)
     if resource_type:
         q = q.filter(models.DeletionApprovalRequest.resource_type == resource_type)
-    return q.all()
+    rows = q.all()
+    # The Archive page asks per kind for Approved rows: add the unrecorded deletions.
+    if status == "Approved" and resource_type in ARCHIVE_KINDS:
+        rows = [*rows, *unlogged_deletions(db, resource_type)]
+    return rows
 
 
 @router.get("/edit-events", response_model=list[schemas.DeletionApprovalEditEventListOut])
@@ -250,7 +293,10 @@ def export_archive(
             cur = latest.get(key)
             if cur is None or (r.approved_at or datetime.min) > (cur.approved_at or datetime.min):
                 latest[key] = r
-    ordered = sorted(latest.items(), key=lambda kv: kv[1].approved_at or datetime.min, reverse=True)
+        for u in unlogged_deletions(db, kind):
+            latest.setdefault((kind, u["resource_id"]), schemas.DeletionApprovalRequestOut(**u))
+    # Stand-in rows come back from the schema with a time zone; recorded ones without.
+    ordered = sorted(latest.items(), key=lambda kv: (kv[1].approved_at or datetime.min).replace(tzinfo=None), reverse=True)
     headers = ["Type", "Name", "Deleted By", "Reason", "Approved By", "Deletion Date", "Admin Note"]
     rows = [
         [kind, r.resource_name, r.requested_by_name, r.reason, r.approved_by_name or "", _fmt_ist(r.approved_at), r.admin_note or ""]

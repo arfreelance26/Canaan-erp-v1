@@ -19,6 +19,8 @@ import { PillSearch } from "@/components/ui/PillSearch";
 import { InTripExpensesDialog } from "@/components/maintenance/InTripExpensesDialog";
 import { HubEditHistoryButton } from "@/components/maintenance/HubEditHistory";
 import { ResourceReportButton } from "@/components/reports/ResourceReportButton";
+import { DateRangePill } from "@/components/ui/DateRangePill";
+import { inDateRange } from "@/lib/format-date";
 
 // Maintenance Hub → In Trip Maintenance (2026-12-09): every trip that's out or
 // on its way — Assigned, Started … Completed — until its trip sheet is marked
@@ -53,6 +55,9 @@ export default function InTripMaintenancePage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  // The period: filters this list and the View report alike (2026-12-10).
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [category, setCategory] = useState<TripCategoryChoice>("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [entering, setEntering] = useState<Trip | null>(null);
@@ -112,7 +117,9 @@ export default function InTripMaintenancePage() {
   useWebSocketEvent("trip_created", () => setRefreshKey((k) => k + 1));
   useWebSocketEvent("trip_updated", () => setRefreshKey((k) => k + 1));
 
-  const searched = trips.filter((t) => filterOf(t) !== null && tripMatchesSearch(t, search, trucks, drivers));
+  // The period goes by the trip's scheduled date (else its assigned date), as the report does.
+  const searched = trips.filter((t) => filterOf(t) !== null && tripMatchesSearch(t, search, trucks, drivers)
+    && inDateRange(t.scheduledDate || t.assignedDate, from, to));
   const counts = Object.fromEntries(FILTERS.map((f) => [f.key, searched.filter((t) => filterOf(t) === f.key && inTripCategory(t, category)).length])) as Record<Filter, number>;
   const beforeCategory = searched.filter((t) => filterOf(t) === filter);
   const shown = beforeCategory.filter((t) => inTripCategory(t, category));
@@ -133,13 +140,14 @@ export default function InTripMaintenancePage() {
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-3">
           <HubEditHistoryButton page="in-trip" />
-          <ResourceReportButton kind="hub_intrip" title="In Trip Maintenance Report" filename="In_Trip_Maintenance.xlsx" search={search} />
+          <ResourceReportButton kind="hub_intrip" title="In Trip Maintenance Report" filename="In_Trip_Maintenance.xlsx" search={search} from={from} to={to} />
         </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <PillSearch placeholder="Search by truck no., driver, trip ID…" value={search} onChange={setSearch} />
+          <DateRangePill from={from} to={to} onFromChange={setFrom} onToChange={setTo} />
           <TripCategoryFilter tour="trip-category-filter" trips={beforeCategory} value={category} onChange={setCategory} />
         </div>
         <div role="tablist" aria-label="Filter in-trip maintenance" className="flex flex-wrap items-center gap-1 rounded-xl border border-separator-border bg-fill-1 p-1">

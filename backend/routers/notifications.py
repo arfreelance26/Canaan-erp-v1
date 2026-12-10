@@ -150,9 +150,13 @@ PAY_WINDOW_DAYS = 7     # payments: alert 7 days before due
 # document starts showing, in the bell and the daily Documents Expiring pop-up.
 # RC, Road Tax and Driving Licence weren't given: they keep DOC_WINDOW_DAYS.
 DOC_WINDOWS = {"local_permit": 60, "fc": 10, "insurance": 10, "national_permit": 10, "pollution": 7}
-# Who handles renewals: the bell's renewals and the daily pop-up.
-RENEWAL_ROLES = ("Commercial Manager", "Assistant Commercial Manager")
-EXPIRY_POPUP_ROLES = ("Commercial Manager", "Assistant Commercial Manager", "Maintenance")
+# Document renewals go only to people who can open the page they link to
+# (2026-12-10), so every link works. Admin is let through separately.
+# These mirror frontend nav-config ROLE_HREFS: change them together.
+COMPLIANCE_PAGE_ROLES = ("Accounts",)                                      # "/maintenance/compliance"
+DRIVERS_PAGE_ROLES = ("Commercial Manager", "Assistant Commercial Manager")  # "/resources/drivers"
+# The daily pop-up: whoever can open Compliance & Renewals.
+EXPIRY_POPUP_ROLES = COMPLIANCE_PAGE_ROLES
 
 
 def _days_left(d: date) -> int:
@@ -188,20 +192,24 @@ def list_reminders(
     current_user: TokenUser = Depends(get_current_user),
 ):
     """Upcoming/overdue reminders, split by role:
-    - Renewals (vehicle & driver documents): Admin + Commercial Manager + Assistant Commercial Manager
+    - Truck document renewals: whoever can open Compliance & Renewals (Admin + Accounts)
+    - Driving licence renewals: whoever can open Drivers (Admin + Commercial Manager + Assistant)
     - Payments (EMI & recurring): Admin + Accounts
     Admin sees both."""
     role = current_user.role
-    show_renewals = role == "Admin" or has_role(current_user, RENEWAL_ROLES)
+    show_trucks = role == "Admin" or has_role(current_user, COMPLIANCE_PAGE_ROLES)
+    show_licences = role == "Admin" or has_role(current_user, DRIVERS_PAGE_ROLES)
+    show_renewals = show_trucks or show_licences
     show_payments = role in ("Admin", "Accounts")
     if not show_renewals and not show_payments:
         return []
 
     reminders = []
 
-    # -- Renewals (Admin + Fleet Manager) ---------------------------------
+    # -- Renewals: each only to people who can open its page --------------
     if show_renewals:
-        reminders.extend(document_reminders(db))
+        reminders.extend(r for r in document_reminders(db)
+                         if (show_trucks if r["group"] == "truck" else show_licences))
 
     # -- Payments (Admin + Finance Manager) -------------------------------
     # NOTE: EMI due/overdue reminders were removed along with emi_payment_date —

@@ -15,24 +15,25 @@ import { Dialog } from "@/components/ui/Dialog";
 import { useAuth } from "@/context/AuthContext";
 import { documentExpiryApi, type ExpiringDocument } from "@/lib/api";
 import { notify } from "@/lib/feedback";
-import { hasRole } from "@/lib/roles";
+import { canOpenPage } from "@/lib/nav-config";
 import { formatDate, todayIst } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 
 /**
  * Daily "Documents Expiring" pop-up (2026-12-09). Once a day, after attendance
- * is marked (Admin: first visit to the Dashboard), for the people who handle
- * renewals: Admin, Commercial Manager, Assistant Commercial Manager and
- * Maintenance. Truck documents and driving licences inside the client's
+ * is marked (Admin: first visit to the Dashboard), for everyone who can open
+ * the Compliance & Renewals page (2026-12-10: today Admin and Accounts), so
+ * the pop-up follows that page's access. Truck documents and driving licences inside the client's
  * windows (Local Permit 60 days, FC / Insurance / National Permit 10, PUC 7,
  * the rest 30) or already expired. Closing it is remembered on the server
  * for the day, so a refresh or another device doesn't show it again.
  * Clicking the Dashboard's truck (DashboardHero) opens it again any time.
  */
 
-/** Who gets it (backend notifications.EXPIRY_POPUP_ROLES). */
+/** Who gets it: whoever can open Compliance & Renewals (backend
+ *  notifications.EXPIRY_POPUP_ROLES mirrors this). */
 export const canSeeDocumentExpiry = (role: string | null | undefined) =>
-  role === "Admin" || hasRole(role, ["Commercial Manager", "Assistant Commercial Manager", "Maintenance"]);
+  canOpenPage(role, "/maintenance/compliance");
 
 const OPEN_EVENT = "canaan:document-expiry-open";
 /** Opens the pop-up again with a fresh list (the Dashboard truck). */
@@ -190,7 +191,7 @@ export function DocumentExpiryDialog({ enabled }: { enabled: boolean }) {
                   <span className="ml-auto text-caption-1-regular text-text-tertiary">{docs.length} document{docs.length === 1 ? "" : "s"}</span>
                 </div>
                 <ul className="divide-y divide-separator-border">
-                  {docs.map((d) => <DocRow key={d.kind} doc={d} onOpen={close} Icon={DocIcon} />)}
+                  {docs.map((d) => <DocRow key={d.kind} doc={d} role={user?.softwareDesignation} onOpen={close} Icon={DocIcon} />)}
                 </ul>
               </div>
             ))}
@@ -202,7 +203,7 @@ export function DocumentExpiryDialog({ enabled }: { enabled: boolean }) {
           <section className="flex flex-col gap-3">
             <h3 className="text-caption-1-semibold uppercase tracking-wide text-text-tertiary">Driving licences · {licences.length}</h3>
             <ul className="divide-y divide-separator-border overflow-hidden rounded-xl border border-separator-border bg-background-primary-default shadow-xs">
-              {licences.map((d) => <DocRow key={`${d.entity}-${d.dueDate}`} doc={d} onOpen={close} Icon={LicenceIcon} title={d.entity} />)}
+              {licences.map((d) => <DocRow key={`${d.entity}-${d.dueDate}`} doc={d} role={user?.softwareDesignation} onOpen={close} Icon={LicenceIcon} title={d.entity} />)}
             </ul>
           </section>
         )}
@@ -219,8 +220,8 @@ export function DocumentExpiryDialog({ enabled }: { enabled: boolean }) {
   );
 }
 
-function DocRow({ doc, onOpen, Icon, title }: {
-  doc: ExpiringDocument; onOpen: () => void; Icon: typeof DocIcon; title?: string;
+function DocRow({ doc, role, onOpen, Icon, title }: {
+  doc: ExpiringDocument; role: string | null | undefined; onOpen: () => void; Icon: typeof DocIcon; title?: string;
 }) {
   const tone = toneOf(doc.daysLeft);
   return (
@@ -234,10 +235,11 @@ function DocRow({ doc, onOpen, Icon, title }: {
         </p>
       </div>
       <span className={cn("rounded-full border px-2.5 py-0.5 text-caption-1-semibold tabular-nums", CHIP[tone])}>{whenText(doc.daysLeft)}</span>
-      <Link href={doc.href} onClick={onOpen}
+      {/* Open only to a page this person can see (e.g. Accounts can't open Drivers). */}
+      {canOpenPage(role, doc.href) && <Link href={doc.href} onClick={onOpen}
         className="flex items-center gap-1 rounded-lg border border-separator-border px-2.5 py-1 text-caption-1-semibold text-text-secondary transition-colors hover:border-accent-border-strong hover:bg-accent-surface hover:text-accent-text">
         Open <OpenIcon className="size-3.5" aria-hidden />
-      </Link>
+      </Link>}
     </li>
   );
 }

@@ -14,6 +14,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { Field, inputClass } from "@/components/ui/Field";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
 import { DecimalInput } from "@/components/ui/DecimalInput";
+import { DatePickerInput } from "@/components/ui/DatePickerInput";
 import { maintenanceCategoriesApi, maintenanceJobsApi, trucksApi, tripsApi, vendorsApi, type MaintenanceJob } from "@/lib/api";
 import { categoryLabel } from "@/lib/trip-data";
 import { formatDate, todayIst } from "@/lib/format-date";
@@ -29,8 +30,8 @@ import { REMIND_SOON_KM, splitRepairs } from "@/components/maintenance/Maintenan
  * Maintenance Hub → Assign Maintenance → "Create Maintenance Record"
  * (2026-12-08). Replaces Truck Maintenance's "Update Maintenance Record" form:
  * the same Maintenance Type, Repair Type, Compliant, Remarks and reminder
- * fields (as MaintenanceRecordFormDialog), with the date fixed to today and no
- * Proof of Payment. Each picked repair type gets its own card (RepairCard: cost,
+ * fields (as MaintenanceRecordFormDialog), with no Proof of Payment. The
+ * Record Date starts as today and any day can be picked (unlocked 2026-12-10). Each picked repair type gets its own card (RepairCard: cost,
  * place, vendor or individual); the quoted cost can be left for later.
  * With editJob it edits that record (the Record ID and Record Date stay).
  */
@@ -49,6 +50,8 @@ export function CreateMaintenanceRecordDialog({ open, onClose, onSaved, editJob 
   const [saving, setSaving] = useState(false);
   const today = todayIst();
   const [form, setForm] = useState(emptyForm);
+  // Maintenance Record Date: today for a new record; any day can be picked.
+  const [recordDate, setRecordDate] = useState(today);
   const [trucks, setTrucks] = useState<Truck[]>([]);
   const [categories, setCategories] = useState<MaintenanceCategory[]>([]);
   const [repairMissing, setRepairMissing] = useState(false);
@@ -68,6 +71,7 @@ export function CreateMaintenanceRecordDialog({ open, onClose, onSaved, editJob 
     if (!open) return;
     setRepairMissing(false);
     setSameForAll(false);
+    setRecordDate(editJob ? editJob.record_date : todayIst());
     if (editJob) {
       setForm({
         truckId: String(editJob.truck_id), odometer: String(editJob.odometer),
@@ -207,6 +211,10 @@ export function CreateMaintenanceRecordDialog({ open, onClose, onSaved, editJob 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (remindError || saving || !truck) return;
+    if (!recordDate) {
+      showError("Pick the Maintenance Record Date.", "Not saved");
+      return;
+    }
     if (repairChips.length > 0 && selectedRepairs.length === 0) {
       setRepairMissing(true);
       return;
@@ -217,6 +225,7 @@ export function CreateMaintenanceRecordDialog({ open, onClose, onSaved, editJob 
     try {
       const body = {
         truck_id: Number(truck.id),
+        record_date: recordDate,
         odometer: Number(form.odometer),
         maintenance_type: form.maintenanceType,
         repair_type: form.repairType,
@@ -244,10 +253,8 @@ export function CreateMaintenanceRecordDialog({ open, onClose, onSaved, editJob 
     <Dialog open={open} onClose={onClose} title={editJob ? `Edit Maintenance Record — ${editJob.code}` : "Create Maintenance Record"} className="sm:max-w-2xl">
       <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Maintenance Record Date">
-            <input type="text" readOnly disabled value={formatDate(editJob ? editJob.record_date : today)}
-              className={`${inputClass} cursor-not-allowed bg-fill-1 text-text-secondary`} />
-            <p className="mt-1 text-xs text-text-tertiary">{isEdit ? "The day this record was created." : "Today\u2019s date, set automatically."}</p>
+          <Field label="Maintenance Record Date" required>
+            <DatePickerInput required value={recordDate} onChange={setRecordDate} />
           </Field>
 
           <Field label="Truck" required>

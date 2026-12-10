@@ -12,7 +12,7 @@ import { useNetwork } from "react-haiku";
  * - Download speed: fetches /speedtest.bin (256 KB of random bytes, so it
  *   can't be compressed) from the frontend host — ONLY while the panel is
  *   open, since every test downloads 256 KB.
- * - Quality uses the median of the last 3 replies so one slow request
+ * - Quality uses the median of the last 5 replies so one slow request
  *   doesn't flip the colour.
  */
 
@@ -28,10 +28,12 @@ const TIMEOUT_MS = 10_000;
 const FAIR_MS = 400;
 const SLOW_MS = 1000;
 const HISTORY = 20;
-const SMOOTH = 3;
-// Two failed checks in a row before "Can't reach the server" — one dropped
-// request on a shaky mobile link shouldn't flash a red banner.
-const FAILS_FOR_UNREACHABLE = 2;
+// Median of the last 5: one or two slow replies (a big page download sharing
+// the line) don't turn the badge red (was 3, 2026-12-10).
+const SMOOTH = 5;
+// Three failed checks in a row before "Can't reach the server" — one or two
+// dropped requests on a shaky mobile link shouldn't flash a red banner (was 2).
+const FAILS_FOR_UNREACHABLE = 3;
 
 interface NetworkInformation extends EventTarget {
   effectiveType?: "slow-2g" | "2g" | "3g" | "4g";
@@ -140,7 +142,7 @@ export function useConnectionQuality(live = false) {
     return {
       quality,
       online: deviceOnline && reachable,
-      latency,                               // median of the last 3 (pill + colour)
+      latency,                               // median of the last 5 (pill + colour)
       lastReply: samples.at(-1) ?? null,     // latest (panel)
       history: samples,
       jitter,

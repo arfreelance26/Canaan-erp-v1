@@ -13,6 +13,8 @@ import { NotesLogDialog, WriteNoteDialog } from "@/components/maintenance/Mainte
 import { CloseMaintenanceDialog } from "@/components/maintenance/CloseMaintenanceDialog";
 import { HubEditHistoryButton } from "@/components/maintenance/HubEditHistory";
 import { ResourceReportButton } from "@/components/reports/ResourceReportButton";
+import { DateRangePill } from "@/components/ui/DateRangePill";
+import { inDateRange } from "@/lib/format-date";
 
 // Maintenance Hub → Active Maintenance (2026-12-08): the records marked as
 // started on Assign Maintenance (status Active). Someone writes a note for
@@ -22,6 +24,9 @@ export default function ActiveMaintenancePage() {
   const [jobs, setJobs] = useState<MaintenanceJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  // The period: filters this list and the View report alike (2026-12-10).
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [writing, setWriting] = useState<MaintenanceJob | null>(null);
   const [viewing, setViewing] = useState<MaintenanceJob | null>(null);
@@ -37,7 +42,7 @@ export default function ActiveMaintenancePage() {
   useWebSocketEvent("maintenance_job_updated", () => setRefreshKey((k) => k + 1));
 
   const q = search.trim().toLowerCase();
-  const shown = jobs.filter((j) => jobMatches(j, q));
+  const shown = jobs.filter((j) => jobMatches(j, q) && inDateRange(j.start_date || j.record_date, from, to));   // the day it started
 
   if (loading) return <PageSkeleton hasButton={false} hasSearch columns={6} />;
 
@@ -55,12 +60,13 @@ export default function ActiveMaintenancePage() {
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-3">
           <HubEditHistoryButton page="active" />
-          <ResourceReportButton kind="hub_active" title="Active Maintenance Report" filename="Active_Maintenance.xlsx" search={search} />
+          <ResourceReportButton kind="hub_active" title="Active Maintenance Report" filename="Active_Maintenance.xlsx" search={search} from={from} to={to} />
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
         <PillSearch placeholder="Search by truck no., record ID, repair, location…" value={search} onChange={setSearch} />
+        <DateRangePill from={from} to={to} onFromChange={setFrom} onToChange={setTo} />
       </div>
 
       <MaintenanceJobTable

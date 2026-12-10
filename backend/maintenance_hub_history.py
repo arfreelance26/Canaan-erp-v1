@@ -46,6 +46,7 @@ def job_code(job: models.MaintenanceJob) -> str:
 def snapshot(db: Session, job: models.MaintenanceJob) -> dict:
     """What Assign Maintenance's form holds, to compare before and after an edit."""
     out = {
+        "Record Date": f"{job.record_date:%d-%m-%Y}" if job.record_date else "—",
         "Truck": _reg(db, job.truck_id) or "—",
         "Odometer": f"{int(job.odometer or 0):,} km",
         "Maintenance Type": job.maintenance_type or "—",
@@ -79,7 +80,8 @@ def diff(before: dict, after: dict) -> str:
 def describe_job(db: Session, job: models.MaintenanceJob) -> str:
     """A new record in a few lines."""
     repairs = ", ".join(f"{l.repair_type} ({_money(l.quoted_cost)})" for l in job.lines) or "—"
-    return "\n".join([f"Truck: {_reg(db, job.truck_id) or '—'}", f"Maintenance Type: {job.maintenance_type}",
+    return "\n".join([f"Record Date: {job.record_date:%d-%m-%Y}" if job.record_date else "Record Date: —",
+                      f"Truck: {_reg(db, job.truck_id) or '—'}", f"Maintenance Type: {job.maintenance_type}",
                       f"Odometer: {int(job.odometer or 0):,} km", f"Repairs (quote): {repairs}",
                       f"Remarks: {job.remarks or '—'}"])
 
