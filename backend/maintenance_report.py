@@ -13,8 +13,9 @@ Sheets
                every repair (one row each) with a total, by type, waiting jobs
   By Vendor    each vendor / individual: jobs, trucks, cost, latest job
 
-What counts (same as everywhere else in the app): approved maintenance
-records only, dated by the day the work started. Scheduled jobs still waiting
+What counts: approved maintenance records only. A picked period goes by the
+bill's Invoice Date (2026-12-12); a record with no invoice date falls back to
+the day the work started and is marked "No invoice date". Scheduled jobs still waiting
 for a cost and records waiting for approval are listed, never added in.
 A sold truck has no records after its sale.
 """
@@ -105,6 +106,22 @@ def _period_label(start: date | None, end: date | None) -> str:
 IN_TRIP = "IN-TRIP REPAIR"
 
 
+def bill_day(rec) -> date | None:
+    """The bill's date: the record's Invoice Date, else its repairs' earliest.
+    Works on a MaintenanceRecord or a request payload (dict)."""
+    own = _day(_get(rec, "invoice_date"))
+    if own:
+        return own
+    lines = _get(rec, "items") or []
+    days = [d for d in (_day(_get(l, "invoice_date")) for l in lines) if d]
+    return min(days) if days else None
+
+
+def report_day(rec) -> date | None:
+    """The date a picked period goes by: the bill's date, else the start date."""
+    return bill_day(rec) or _day(_get(rec, "date"))
+
+
 def collect(db: Session, start: date | None, end: date | None, search: str = "", truck_id: int | None = None,
             kind: str | None = None, trip_id: int | None = None) -> dict:
     """kind: None = every record; "maintenance" = all but in-trip repairs; "in-trip" =
@@ -146,7 +163,7 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
     for t in tq.order_by(models.Truck.truck_id).all():
         if not matches(t):
             continue
-        in_period = [r for r in by_truck.get(t.id, []) if _in(r.date, start, end)]
+        in_period = [r for r in by_truck.get(t.id, []) if _in(report_day(r), start, end)]
         # On the page: trucks still on the fleet. A sold / archived truck
         # appears only when it has maintenance in the period.
         if t.deleted_at is not None and not in_period and not truck_id:
@@ -155,7 +172,7 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
 
     ids = {t.id for t in trucks}
     proof_counts: dict[int, int] = {}
-    rec_ids = [r.id for r in all_records if r.truck_id in ids and _in(r.date, start, end)]
+    rec_ids = [r.id for r in all_records if r.truck_id in ids and _in(report_day(r), start, end)]
     if rec_ids:
         from sqlalchemy import func
         proof_counts = dict(
@@ -175,7 +192,7 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
             continue
         p = req.payload or {}
         d = _day(p.get("date"))
-        if not _in(d, start, end) and not (d is None and start is None and end is None):
+        if not _in(report_day(p), start, end) and not (d is None and start is None and end is None):
             continue
         waiting_by_truck[req.truck_id].append({
             "status": "Waiting for its cost" if req.status == "Scheduled" else "Waiting for approval",
@@ -188,14 +205,18 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
         })
 
     out_trucks = []
+    undated = 0                                     # records in the period with no invoice date
     vendor: dict[str, dict] = {}
     type_tot: dict[str, dict] = {}
     for t, sheet in zip(trucks, _sheet_names([t.registration_number for t in trucks])):
         recs = by_truck.get(t.id, [])
         sold = t.sold_date if t.disposal_type == "Sold" else None
-        period = [r for r in recs if _in(r.date, start, end) and (sold is None or r.date <= sold)]
+        period = [r for r in recs if _in(report_day(r), start, end) and (sold is None or r.date <= sold)]
         rows, by_type = [], {}
         for r in period:
+            no_bill_date = bill_day(r) is None
+            if no_bill_date:
+                undated += 1
             lines = r.repair_lines
             for line in lines:
                 cost = _f(_get(line, "cost"))
@@ -212,7 +233,7 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
                     "source": (trip_nos.get(r.trip_id) or "") if kind == "in-trip"
                     else "Maintenance form" if (r.source or "") == "Web" else (r.source or ""),
                     "proofs": int(proof_counts.get(r.id, 0)), "remarks": r.description or "",
-                    "record_id": r.id,
+                    "record_id": r.id, "no_invoice_date": no_bill_date,
                 })
                 bt = by_type.setdefault(r.maintenance_type or "Other", {"type": r.maintenance_type or "Other", "jobs": 0, "cost": 0.0})
                 bt["cost"] += cost
@@ -289,7 +310,8 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
           "last_date": _iso(v["last_date"])} for v in vendor.values()),
         key=lambda x: -x["cost"])
     return {
-        "period": {"start": _iso(start), "end": _iso(end), "label": _period_label(start, end)},
+        "period": {"start": _iso(start), "end": _iso(end),
+                   "label": _period_label(start, end) + (" (by invoice date)" if start or end else "")},
         "generated_at": datetime.now(IST).strftime("%d-%m-%Y %I:%M %p"),
         "as_of": as_of.isoformat(),
         "search": search or "",
@@ -308,6 +330,7 @@ def collect(db: Session, start: date | None, end: date | None, search: str = "",
             "pending": sum(1 for w in waiting if w["status"].endswith("approval")),
             "pending_cost": round(sum(w["cost"] for w in waiting if w["status"].endswith("approval")), 2),
             "period_open": bool(end and end >= today and (start is None or start <= today)),
+            "no_invoice_date": undated,
         },
         "top_trucks": sorted(serviced, key=lambda x: -x["cost"])[:5],
         "by_type": by_type,
@@ -431,16 +454,18 @@ def _summary(wb: Workbook, rep: dict) -> Sheet:
         ("Records waiting for approval", t["pending"], None),
         ("  their cost (₹)", t["pending_cost"], MONEY),
     ])
-    s.put(r, 1, "Each truck's sheet lists them under \"Waiting\". They're counted once approved, on the day the work was done.", color="6B7280")
+    s.put(r, 1, "Each truck's sheet lists them under \"Waiting\". They're counted once approved, by their invoice date.", color="6B7280")
     r += 2
 
     _band(s, r, "WORTH KNOWING")
     notes = [
-        "Only approved maintenance bills are counted. A bill is dated by the day the work started, so approving it later still puts it in the right month.",
+        "Only approved maintenance bills are counted. A bill is dated by its Invoice Date, so approving it later still puts it in the right month. A record with no invoice date goes by the day the work started and is marked \"No invoice date\".",
         "Normal monthly maintenance is the truck's average over the 12 months up to the end of the period — compare it with this period to spot an unusual month.",
         "A reminder (\"Notify me when this is due again\") stays open until the same maintenance type is recorded again; \"Overdue\" means the truck's odometer has passed it.",
         "A sold truck appears only if it had maintenance in the period, and nothing after its sale date is counted.",
     ]
+    if t["no_invoice_date"]:
+        notes.insert(0, f"{t['no_invoice_date']} record{'s' if t['no_invoice_date'] != 1 else ''} in this file {'have' if t['no_invoice_date'] != 1 else 'has'} no invoice date, so the day the work started was used. Add the invoice date to place {'them' if t['no_invoice_date'] != 1 else 'it'} correctly.")
     if t["period_open"]:
         notes.insert(0, "The period isn't over yet — bills for the rest of it may still come in.")
     for i, n in enumerate(notes, 1):
@@ -568,7 +593,10 @@ def _truck_sheet(wb: Workbook, x: dict, rep: dict) -> Sheet:
         s.put(r, 6, row["by_type"])
         s.put(r, 7, row["by"])
         s.put(r, 8, row["invoice_number"])
-        s.put(r, 9, _d(row["invoice_date"]), fmt=DATE)
+        if row.get("no_invoice_date") and not row["invoice_date"]:
+            s.put(r, 9, "No invoice date", color="B45309")
+        else:
+            s.put(r, 9, _d(row["invoice_date"]), fmt=DATE)
         s.put(r, 10, row["odometer"] or None, fmt=KM)
         s.put(r, 11, row["cost"], fmt=MONEY)
         s.put(r, 12, row["record_total"], fmt=MONEY)

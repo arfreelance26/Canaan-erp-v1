@@ -111,3 +111,34 @@ def test_sheet_names_are_valid_and_unique():
     for n in names:
         assert len(n) <= 31 and not any(ch in n for ch in "[]:*?/\\'")
     assert names[1] != "Summary"
+
+
+def test_dates_go_by_the_invoice_date(api, client, auth):
+    """2026-12-12: a picked period goes by the bill's Invoice Date (the record's,
+    else its repairs' earliest); no invoice date falls back to the start date."""
+    a = _truck(api)
+    old = (DAY - timedelta(days=40)).isoformat()
+    _record(api, a, 100, "Started early, billed in", day=old, invoice_date=ISO)
+    _record(api, a, 200, "Billed early", invoice_date=old)
+    _record(api, a, 300, "No bill date")
+    _record(api, a, 400, "Repair billed in", day=old, items=[
+        {"repair_type": "Oil", "cost": 150, "invoice_date": ISO},
+        {"repair_type": "Filter", "cost": 250, "invoice_date": (DAY + timedelta(days=1)).isoformat()},
+    ])
+    api.post("/maintenance-requests", json={       # waiting: also by its invoice date
+        "truck_id": a["id"], "date": old, "odometer": 49_100, "maintenance_type": "Clutch", "cost": 50, "invoice_date": ISO})
+
+    rep = _preview(api, search=a["registration_number"])["report"]
+    (t,) = rep["trucks"]
+    assert t["cost"] == 800 and t["records"] == 3              # 100 + 300 + 400; the early bill is out
+    assert {r["maintenance_type"] for r in t["rows"]} == {"Started early, billed in", "No bill date", "Repair billed in"}
+    assert [r["no_invoice_date"] for r in t["rows"] if r["maintenance_type"] == "No bill date"] == [True]
+    assert not any(r["no_invoice_date"] for r in t["rows"] if r["maintenance_type"] != "No bill date")
+    assert rep["totals"]["no_invoice_date"] == 1
+    assert rep["period"]["label"].endswith("(by invoice date)")
+    assert [w["maintenance_type"] for w in t["waiting"]] == ["Clutch"]
+
+    res = client.get("/exports/maintenance-report", params={"from_date": ISO, "to_date": ISO, "search": a["registration_number"]},
+                     headers=auth("Admin"))
+    ws = load_workbook(BytesIO(res.content))[a["registration_number"]]
+    assert "No invoice date" in [c.value for row in ws.iter_rows() for c in row]

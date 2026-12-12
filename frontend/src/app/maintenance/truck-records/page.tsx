@@ -13,7 +13,7 @@ import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { ReportViewButton } from "@/components/ui/ReportViewButton";
 import type { MaintenanceReport } from "@/lib/maintenance-report-pdf";
 import { DateRangePill } from "@/components/ui/DateRangePill";
-import { formatDate, inDateRange } from "@/lib/format-date";
+import { formatDate, inDateRange, maintenanceReportDate } from "@/lib/format-date";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
@@ -102,7 +102,7 @@ export default function TruckMaintenanceRecordPage() {
   useWebSocketEvent("truck_updated", () => setRefreshKey((k) => k + 1));
 
   const datedRecords = useMemo(
-    () => records.filter((r) => inDateRange(r.date, exportFrom, exportTo)),
+    () => records.filter((r) => inDateRange(maintenanceReportDate(r), exportFrom, exportTo)),   // by invoice date (2026-12-12)
     [records, exportFrom, exportTo],
   );
 

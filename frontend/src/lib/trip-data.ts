@@ -29,8 +29,18 @@ export function generateBookingReferenceNo(existing: Trip[], bookingDate: string
   const [year, month, day] = bookingDate.split("-");
   const ddmmyy = `${day}${month}${year.slice(2)}`;
 
-  const sameDayCount = existing.filter((trip) => trip.bookingCreatedDate === bookingDate).length;
-  const sequence = String(sameDayCount + 1).padStart(3, "0");
+  // The next number after the HIGHEST already used for this date (2026-12-12),
+  // never a count: a deleted trip, or one whose date was edited later, keeps
+  // its number. The server has the final say (GET /trips/next-booking-ref and
+  // when saving), since this list may not hold every trip.
+  const prefix = `CGI/${ddmmyy}/`;
+  const top = existing.reduce((max, trip) => {
+    const ref = trip.bookingReferenceNo ?? "";
+    if (!ref.startsWith(prefix)) return max;
+    const n = parseInt(ref.slice(prefix.length).split("/")[0], 10);
+    return Number.isFinite(n) ? Math.max(max, n) : max;
+  }, 0);
+  const sequence = String(top + 1).padStart(3, "0");
 
   const yearNum = parseInt(year, 10);
   const monthNum = parseInt(month, 10);

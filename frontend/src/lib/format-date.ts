@@ -86,3 +86,16 @@ export function formatDateTime(value: string | null | undefined): string {
     return String(value);
   }
 }
+
+/**
+ * Maintenance date pickers go by the bill (2026-12-12): the record's Invoice
+ * Date, else its repairs' earliest, else the Maintenance Start Date. Mirrors
+ * backend maintenance_report.report_day.
+ */
+export function maintenanceBillDate(r: { invoiceDate?: string | null; repairLines?: { invoiceDate?: string | null }[] }): string {
+  if (r.invoiceDate) return r.invoiceDate;
+  const days = (r.repairLines ?? []).map((l) => l.invoiceDate).filter((d): d is string => !!d).sort();
+  return days[0] ?? "";
+}
+export const maintenanceReportDate = (r: { date?: string | null; invoiceDate?: string | null; repairLines?: { invoiceDate?: string | null }[] }) =>
+  maintenanceBillDate(r) || r.date || "";

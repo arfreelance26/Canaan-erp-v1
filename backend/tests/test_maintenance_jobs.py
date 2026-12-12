@@ -337,7 +337,7 @@ def test_close_maintenance(api, api_as, db, truck):
         api.post(url, json=bad(lines=[*lines[:3], {**lines[3], "added_at_close": False}]), expect=422)  # unknown repair
         api.post(url, json=bad(lines=[*lines[:3], {**lines[3], "maintenance_type": None}]), expect=422)  # no type
         api.post(url, json=bad(lines=[*lines[:3], {**lines[3], "maintenance_type": cat.name}]), expect=422)  # not under it
-        api.post(url, json=bad(end_date=(today + timedelta(days=1)).isoformat()), expect=422)
+        api.post(url, json=bad(end_date="1999-12-31"), expect=422)            # any date but a typo year (2026-12-12)
         api.post(url, json=bad(end_odometer=100), expect=422)
         api.post(url, json=bad(lines=[{"repair_type": n, "not_done": True} for n in ("Major", "Minor", "Paint")]), expect=422)
         api_as("Accounts").post(url, json=good, expect=403)

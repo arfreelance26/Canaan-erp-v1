@@ -33,7 +33,7 @@ const REPORTS: Record<TruckReportKind, {
     title: "Truck Maintenance Report",
     path: "/exports/maintenance-report",
     filename: "Truck_Maintenance.xlsx",
-    about: "Truck by truck: every job in the period with its parts and cost, the last service, jobs still waiting for a cost or approval, and open service reminders. Jobs are dated by when the work started.",
+    about: "Truck by truck: every job in the period with its parts and cost, the last service, jobs still waiting for a cost or approval, and open service reminders. Jobs are dated by their invoice date (the start date when there is none).",
     pdf: (report, file) => import("@/lib/maintenance-report-pdf").then((m) => m.downloadMaintenanceReportPdf({ report: report as MaintenanceReport, filename: file })),
   },
   fuel: {

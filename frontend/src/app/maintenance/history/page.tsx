@@ -18,7 +18,7 @@ import { DateRangePill } from "@/components/ui/DateRangePill";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { Dialog } from "@/components/ui/Dialog";
 import { cn } from "@/lib/utils";
-import { formatDateTime, inDateRange } from "@/lib/format-date";
+import { formatDateTime, inDateRange, maintenanceReportDate } from "@/lib/format-date";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import dynamic from "next/dynamic";
@@ -113,7 +113,7 @@ export default function MaintenanceHistoryPage() {
   if (loading) return <PageSkeleton hasButton={false} hasSearch columns={4} />;
 
   const hasRange = Boolean(exportFrom || exportTo);
-  const datedRecords = records.filter((r) => inDateRange(r.date, exportFrom, exportTo));
+  const datedRecords = records.filter((r) => inDateRange(maintenanceReportDate(r), exportFrom, exportTo));   // by invoice date (2026-12-12)
   const filteredTrucks = trucks.filter(
     (t) =>
       (!hasRange || datedRecords.some((r) => r.truckId === t.id)) &&

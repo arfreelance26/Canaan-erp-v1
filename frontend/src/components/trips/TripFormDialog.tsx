@@ -522,6 +522,21 @@ export function TripFormDialog({
 
   // Preserve unsaved "Add Trip" input across close/reopen — only for a genuinely new trip,
   // never when editing (editing always loads real data from initialData above).
+  // A new trip's Booking Reference No from the server (2026-12-12): it sees every
+  // trip, deleted and date-edited ones too, so the number shown is the one saved.
+  // The local guess stays if the server can't be reached; saving still settles it.
+  const bookingDate = form.bookingCreatedDate;
+  useEffect(() => {
+    if (!open || initialData || !bookingDate) return;
+    let live = true;
+    tripsApi.nextBookingRef(bookingDate)
+      .then(({ booking_reference_no }) => {
+        if (live) setForm((prev) => (prev.bookingCreatedDate === bookingDate ? { ...prev, bookingReferenceNo: booking_reference_no } : prev));
+      })
+      .catch(() => { /* keep the local guess */ });
+    return () => { live = false; };
+  }, [open, initialData, bookingDate]);
+
   useFormDraft(TRIP_DRAFT_KEY, open && !initialData, form, (draft) => {
     // Always re-derive date defaults so a stale draft doesn't restore old values
     const todayStr = todayIst();

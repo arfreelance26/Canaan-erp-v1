@@ -266,7 +266,7 @@ def _report_dates(from_date: Optional[str], to_date: Optional[str]):
 
 @router.get("/maintenance-report", dependencies=MAINTENANCE_REPORT)
 def export_maintenance_report(
-    from_date: Optional[str] = Query(None, description="Range start YYYY-MM-DD (inclusive, by the work's start date)"),
+    from_date: Optional[str] = Query(None, description="Range start YYYY-MM-DD (inclusive, by the bill's invoice date, else the start date)"),
     to_date: Optional[str] = Query(None, description="Range end YYYY-MM-DD (inclusive)"),
     search: str = Query("", max_length=100, description="Truck Maintenance's search box (registration or truck ID)"),
     truck_id: Optional[int] = Query(None, description="One truck (trucks.id) — its View Record dialog"),

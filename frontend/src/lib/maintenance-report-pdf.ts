@@ -18,6 +18,8 @@ type RepairRow = {
   date: string | null; end_date: string | null; maintenance_type: string; repair_type: string; location: string; by: string;
   by_type: string; invoice_number: string; invoice_date: string | null; odometer: number; cost: number; record_total: number;
   entered_by: string; source: string; proofs: number; remarks: string;
+  /** The record has no invoice date: placed by its start date instead. */
+  no_invoice_date?: boolean;
 };
 type Waiting = { status: string; date: string | null; maintenance_type: string; repair_type: string; cost: number; submitted_by: string };
 type ReportTruck = {
@@ -42,6 +44,8 @@ export type MaintenanceReport = {
     trucks: number; serviced: number; idle: number; records: number; repairs: number; cost: number;
     avg_per_serviced: number; overdue: number; due_soon: number;
     scheduled: number; scheduled_cost: number; pending: number; pending_cost: number; period_open: boolean;
+    /** Records in the period with no invoice date (placed by their start date). */
+    no_invoice_date?: number;
   };
   top_trucks: ReportTruck[];
   by_type: { type: string; records: number; repairs: number; cost: number; share: number }[];
@@ -136,7 +140,8 @@ export async function downloadMaintenanceReportPdf({ report, filename, deliver }
   yB += 8;
   const notes = [
     ...(t.period_open ? ["The period isn't over yet: bills for the rest of it may still come in."] : []),
-    "Only approved bills count, dated by the day the work started.",
+    ...(t.no_invoice_date ? [`${t.no_invoice_date} record${t.no_invoice_date === 1 ? " has" : "s have"} no invoice date, so the day the work started was used.`] : []),
+    "Only approved bills count, dated by their invoice date.",
     "A reminder stays open until the same maintenance type is done again.",
     "Sold trucks appear only if they had maintenance in the period.",
   ];
@@ -201,7 +206,7 @@ export async function downloadMaintenanceReportPdf({ report, filename, deliver }
         { header: "Repair", width: 32, cell: (r) => r.repair_type },
         { header: "Done by", width: 30, cell: (r) => r.by || "-" },
         { header: "Location", width: 20, cell: (r) => r.location || "-" },
-        { header: "Invoice", width: 18, cell: (r) => (r.invoice_number ? `${r.invoice_number}${r.invoice_date ? ` | ${dmy(r.invoice_date)}` : ""}` : "-") },
+        { header: "Invoice", width: 18, cell: (r) => (r.no_invoice_date && !r.invoice_date ? `${r.invoice_number ? `${r.invoice_number} | ` : ""}No invoice date` : r.invoice_number ? `${r.invoice_number}${r.invoice_date ? ` | ${dmy(r.invoice_date)}` : ""}` : "-") },
         { header: "Odometer", width: 14, align: "right", cell: (r) => (r.odometer ? num(r.odometer) : "-") },
         { header: "Cost (Rs.)", width: 18, align: "right", cell: (r) => money(r.cost) },
         { header: rep.kind === "in-trip" ? "Trip" : "Source", width: 14, cell: (r) => (r.source === "Maintenance form" ? "Form" : r.source || "-") },

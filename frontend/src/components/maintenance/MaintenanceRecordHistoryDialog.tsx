@@ -14,7 +14,7 @@ import { ReportViewButton } from "@/components/ui/ReportViewButton";
 import type { MaintenanceReport } from "@/lib/maintenance-report-pdf";
 import type { MaintenanceRecord } from "@/types/truck-maintenance";
 import type { Truck } from "@/types/truck";
-import { formatDate } from "@/lib/format-date";
+import { formatDate, inDateRange, maintenanceBillDate, maintenanceReportDate } from "@/lib/format-date";
 import { useAuth } from "@/context/AuthContext";
 import { editApprovalsApi, maintenanceApi, maintenanceJobsApi, maintenanceRecordChanges, maintenanceRequestsApi, type MaintenanceJob } from "@/lib/api";
 import type { MaintenanceRequest } from "@/types/maintenance-request";
@@ -231,10 +231,14 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
   }, [records, truck]);
 
-  // Dates are YYYY-MM-DD, so plain string comparison is a correct date comparison.
+  // By the bill's Invoice Date, else the start date (2026-12-12; same as the report).
   const inRange = useMemo(
-    () => truckRecords.filter((r) => (!fromDate || r.date >= fromDate) && (!toDate || r.date <= toDate)),
+    () => truckRecords.filter((r) => inDateRange(maintenanceReportDate(r), fromDate, toDate)),
     [truckRecords, fromDate, toDate],
+  );
+  const shownPending = useMemo(
+    () => pending.filter((r) => inDateRange(maintenanceReportDate(r), fromDate, toDate)),
+    [pending, fromDate, toDate],
   );
   const inTripCount = useMemo(() => inRange.filter((r) => r.inTrip).length, [inRange]);
   const tabRecords = useMemo(
@@ -402,13 +406,13 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
           </div>
         </div>
 
-        {tab === "maintenance" && pending.length > 0 && (
+        {tab === "maintenance" && shownPending.length > 0 && (
           <div className="mb-3 rounded-xl border border-warning-border bg-warning-surface/60 px-4 py-3">
             <p className="mb-2 flex items-center gap-1.5 text-caption-2-semibold text-warning-text">
-              <Clock className="h-3 w-3" /> Pending approval ({pending.length}) · not counted yet
+              <Clock className="h-3 w-3" /> Pending approval ({shownPending.length}) · not counted yet
             </p>
             <ul className="flex flex-col gap-1.5">
-              {pending.map((r) => (
+              {shownPending.map((r) => (
                 <li key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-background-primary-default px-3 py-2 text-xs ring-1 ring-warning-border">
                   <span className="tabular-nums text-text-secondary">{formatDate(r.date)}</span>
                   <span className="font-medium text-text-primary">{r.maintenanceType}{r.repairType ? ` · ${r.repairType}` : ""}</span>
@@ -539,7 +543,9 @@ export function MaintenanceRecordHistoryDialog({ open, onClose, truck, records, 
                       <PerRepair lines={record.repairLines ?? []} render={(l) => l.invoiceNumber} />
                     </td>
                     <td className="px-4 py-2.5 tabular-nums text-text-secondary">
-                      <PerRepair lines={record.repairLines ?? []} render={invoiceDatesText} />
+                      {maintenanceBillDate(record)
+                        ? <PerRepair lines={record.repairLines ?? []} render={invoiceDatesText} />
+                        : <span className="text-caption-1-semibold text-warning-text" title="Placed by its start date in date filters and reports">No invoice date</span>}
                     </td>
                     <td className="px-4 py-2.5 text-text-secondary">
                       {record.description || <span className="italic text-text-tertiary">—</span>}

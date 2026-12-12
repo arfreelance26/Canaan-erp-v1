@@ -3129,6 +3129,9 @@ export const tripsApi = {
     return req<TripPnlSummaryData>(`/trips/pnl-summary?${qs.toString()}`);
   },
   getInvoice: (dbId: string) => req<Record<string, unknown>>(`/trips/${dbId}/invoice`),
+  /** The Booking Reference No a new trip on this date gets (preview; settled on save). */
+  nextBookingRef: (date: string) =>
+    req<{ booking_reference_no: string }>(`/trips/next-booking-ref?date=${encodeURIComponent(date)}`),
   getNextInvoiceNo: (type: string) => req<{ invoice_no: string }>(`/trips/invoices/next-seq?invoice_type=${encodeURIComponent(type)}`),
   // Combined invoicing — one invoice number spans several trips for the same customer.
   invoiceCombined: (payload: Record<string, unknown>) =>

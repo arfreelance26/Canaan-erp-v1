@@ -189,7 +189,10 @@ export default function AssignTripsPage() {
         const created = await tripsApi.create(trip);
         setTrips((prev) => [...prev, created]);
         clearTripDraft();
-        showSuccess("Trip assigned successfully.");
+        // The number on the form was taken meanwhile: the server gave the next free one.
+        showSuccess(created.bookingReferenceNo && created.bookingReferenceNo !== trip.bookingReferenceNo
+          ? `Trip assigned. Booking Reference No is ${created.bookingReferenceNo} (the one shown was just taken).`
+          : "Trip assigned successfully.");
       }
       setDialogOpen(false);
       setEditingTrip(null);

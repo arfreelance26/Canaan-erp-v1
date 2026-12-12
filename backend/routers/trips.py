@@ -1334,17 +1334,50 @@ def _stamp_km_source(trip, before, user: TokenUser) -> None:
         trip.approx_km_by = (user.name or "")[:120] or None
 
 
+_BOOKING_REF = re.compile(r"^CGI/(\d{6})/(\d{3,})/\d{2}-\d{2}$")
+
+
+def next_booking_reference(db: Session, booking_date) -> str:
+    """CGI/<ddmmyy>/<next number>/<financial year> for that booking date
+    (2026-12-12). The number follows the HIGHEST already used for that date —
+    deleted trips and trips whose date was edited later included — never a
+    count, so a moved or deleted trip can't make it hand out a taken number."""
+    ddmmyy = booking_date.strftime("%d%m%y")
+    used = [ref for (ref,) in db.query(models.Trip.booking_reference_no)
+            .filter(models.Trip.booking_reference_no.like(f"CGI/{ddmmyy}/%"))]
+    top = max((int(m.group(2)) for m in map(_BOOKING_REF.match, used) if m and m.group(1) == ddmmyy), default=0)
+    fy = booking_date.year if booking_date.month >= 4 else booking_date.year - 1
+    return f"CGI/{ddmmyy}/{top + 1:03d}/{str(fy)[2:]}-{str(fy + 1)[2:]}"
+
+
+@router.get("/next-booking-ref")
+def get_next_booking_reference(date_: date_type = Query(..., alias="date"), db: Session = Depends(get_db)):
+    """The Booking Reference No a new trip on this booking date will get. A
+    preview: the number is settled when the trip is saved (create_trip)."""
+    return {"booking_reference_no": next_booking_reference(db, date_)}
+
+
 @router.post("", response_model=schemas.TripOut, status_code=201)
 def create_trip(
     payload: schemas.TripCreate,
     db: Session = Depends(get_db),
     current_user: TokenUser = Depends(get_current_user),
 ):
+    # The reference is made by the app, so a taken one (someone booked the same
+    # date a moment ago, or an older trip kept the number after its date was
+    # edited) just moves on to the next free number for that date (2026-12-12).
+    ref = payload.booking_reference_no or ""
+    taken = db.query(models.Trip.id).filter(models.Trip.booking_reference_no == ref).first() is not None
+    m = _BOOKING_REF.match(ref)
+    wrong_day = bool(m) and payload.booking_created_date is not None \
+        and m.group(1) != payload.booking_created_date.strftime("%d%m%y")
+    # Only the app's own CGI/… numbers move; any other taken reference is
+    # refused just below (check_trip_duplicates).
+    if m and (taken or wrong_day) and payload.booking_created_date is not None:
+        payload.booking_reference_no = next_booking_reference(db, payload.booking_created_date)
     check_trip_duplicates(db, payload)
     if db.query(models.Trip).filter(models.Trip.trip_id == payload.trip_id).first():
         raise HTTPException(400, f"Trip ID {payload.trip_id} already exists")
-    if db.query(models.Trip).filter(models.Trip.booking_reference_no == payload.booking_reference_no).first():
-        raise HTTPException(400, f"Booking reference {payload.booking_reference_no} already exists")
     _check_driver_truck_conflict(db, payload.driver_id, payload.vehicle_id)
     trip = models.Trip(**payload.model_dump(exclude={"edit_context"}))
     _stamp_km_source(trip, None, current_user)

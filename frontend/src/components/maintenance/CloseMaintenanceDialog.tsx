@@ -290,7 +290,7 @@ export function CloseMaintenanceDialog({ job, onClose, onClosed }: Props) {
             {/* End details */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="Maintenance End Date" required>
-                <DatePickerInput required value={endDate} onChange={setEndDate} minDate={job.start_date ?? undefined} maxDate={today} className={inputClass} />
+                <DatePickerInput required value={endDate} onChange={setEndDate} className={inputClass} />
               </Field>
               <Field label="Odometer when it left (km)" required>
                 <DecimalInput type="number" required min="0" value={endOdo} onChange={(e) => setEndOdo(e.target.value)}
