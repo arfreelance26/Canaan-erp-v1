@@ -179,7 +179,61 @@ def list_driver_attendance(
             q = q.filter(models.DriverAttendance.date <= date_to)
     if driver_id:
         q = q.filter(models.DriverAttendance.driver_id == driver_id)
-    return q.order_by(models.DriverAttendance.date.asc(), models.DriverAttendance.id.asc()).all()
+    rows = q.order_by(models.DriverAttendance.date.asc(), models.DriverAttendance.id.asc()).all()
+    return _with_proof(db, rows)
+
+
+def _proof_query(db: Session, pairs: set):
+    """The newest app selfie per (driver, day), without the picture itself."""
+    P = models.DriverAttendancePhoto
+    if not pairs:
+        return {}
+    days = {d for _, d in pairs}
+    found = {}
+    for p in (db.query(P).filter(P.date.in_(days), P.driver_id.in_({d for d, _ in pairs}))
+              .order_by(P.created_at.asc(), P.id.asc()).all()):
+        if (p.driver_id, p.date) in pairs:
+            found[(p.driver_id, p.date)] = p   # newest wins
+    return found
+
+
+def _with_proof(db: Session, rows):
+    """Driver Attendance rows as DriverAttendanceOut, each with its Proof."""
+    found = _proof_query(db, {(r.driver_id, r.date) for r in rows})
+    out = []
+    for r in rows:
+        item = schemas.DriverAttendanceOut.model_validate(r)
+        p = found.get((r.driver_id, r.date))
+        if p is not None:
+            item.proof = schemas.DriverAttendanceProofOut(
+                taken_at=p.created_at.replace(tzinfo=timezone.utc) if p.created_at else None,
+                latitude=float(p.latitude) if p.latitude is not None else None,
+                longitude=float(p.longitude) if p.longitude is not None else None,
+                accuracy_m=p.accuracy_m,
+            )
+        out.append(item)
+    return out
+
+
+@router.get("/drivers/{record_id}/photo")
+def driver_attendance_photo(record_id: int, db: Session = Depends(get_db)):
+    """The selfie the driver sent from the app for this day (Proof column)."""
+    from fastapi import Response
+    from routers.files import _sniff_mime
+
+    row = db.get(models.DriverAttendance, record_id)
+    if row is None:
+        raise HTTPException(404, "Attendance record not found")
+    P = models.DriverAttendancePhoto
+    data = (db.query(P.photo).filter(P.driver_id == row.driver_id, P.date == row.date)
+            .order_by(P.created_at.desc(), P.id.desc()).limit(1).scalar())
+    if not data:
+        raise HTTPException(404, "No photo uploaded for this day")
+    return Response(content=data, media_type=_sniff_mime(data) or "image/jpeg", headers={
+        "Content-Disposition": 'inline; filename="attendance-selfie.jpg"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    })
 
 
 def _vehicle_type_for(status: str, container_specification: Optional[str]) -> Optional[str]:
@@ -230,7 +284,7 @@ def mark_driver_attendance(payload: schemas.DriverAttendanceCreate, db: Session 
         db.commit()
         db.refresh(existing)
         emit("attendance_updated", {})
-        return existing
+        return _with_proof(db, [existing])[0]
     record = models.DriverAttendance(**values)
     db.add(record)
     db.add(models.DriverAttendanceEditEvent(
@@ -240,7 +294,7 @@ def mark_driver_attendance(payload: schemas.DriverAttendanceCreate, db: Session 
     db.commit()
     db.refresh(record)
     emit("attendance_updated", {})
-    return record
+    return _with_proof(db, [record])[0]
 
 
 @router.put("/drivers/{record_id}", response_model=schemas.DriverAttendanceOut, dependencies=[Depends(require_roles("Commercial Manager", "Assistant Commercial Manager"))])
@@ -265,7 +319,7 @@ def update_driver_attendance(record_id: int, payload: schemas.DriverAttendanceUp
     db.commit()
     db.refresh(record)
     emit("attendance_updated", {})
-    return record
+    return _with_proof(db, [record])[0]
 
 
 @router.get("/drivers/late-entry-log", response_model=list[schemas.DriverLateEntryLogOut])

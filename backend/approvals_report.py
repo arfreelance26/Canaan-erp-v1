@@ -33,7 +33,7 @@ STATUS_FILL = {"Pending": "FFEB9C", "Approved": "C6EFCE", "Rejected": "FFC7CE", 
                "Used": "C6EFCE", "Withdrawn": "EDEDED", "Approved — active": "C6EFCE", "Approved — time up": "EDEDED"}
 TYPE_LABEL = {
     "BookingSheet": "Booking Sheet", "TripSheet": "Trip Sheet", "TripData": "Trip Data", "FuelLog": "Fuel Log",
-    "MaintenanceRecord": "Maintenance Record", "AdBlueLog": "AdBlue Log", "TyreInventory": "Tyre", "CfsYardEntry": "CFS / Yard",
+    "MaintenanceRecord": "Maintenance Record", "AdBlueLog": "AdBlue Log", "TyreInventory": "Tyre", "CfsYardEntry": "Facility",
 }
 LEAVE_GROUPS = ["Driver", "Commercial Manager", "Assistant Commercial Manager", "Accounts", "Maintenance",
                 "Trip Sheet Register", "Yard Supervisor", "Yard Coordinator", "Auditor"]

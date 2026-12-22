@@ -47,9 +47,9 @@ export function PlaceSearchInput({ state, value, picked, onPick, onType, require
 
   useEffect(() => { setMounted(true); return () => { if (blurTimer.current) clearTimeout(blurTimer.current); }; }, []);
 
-  // Search as you type (a short pause), in this state only.
+  // Search as you type (a short pause), in this state only - from the first letter.
   useEffect(() => {
-    if (!open || !canSearch || typed.length < 2) { setHits([]); setLoading(false); return; }
+    if (!open || !canSearch || typed.length < 1) { setHits([]); setLoading(false); return; }
     let stale = false;
     setLoading(true);
     const t = setTimeout(() => {
@@ -153,7 +153,7 @@ export function PlaceSearchInput({ state, value, picked, onPick, onType, require
         {loading && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-text-tertiary" />}
       </div>
 
-      {open && mounted && canSearch && typed.length >= 2 && (rows > 0 || !loading) && createPortal(
+      {open && mounted && canSearch && typed.length >= 1 && (rows > 0 || !loading) && createPortal(
         <div
           style={style}
           className="overflow-y-auto rounded-xl border border-separator-border bg-background-primary-default p-1 shadow-[0_10px_40px_rgba(0,0,0,0.12)] custom-scrollbar"

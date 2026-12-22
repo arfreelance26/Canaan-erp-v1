@@ -134,8 +134,8 @@ export async function generateLR(
 
   // ── Vehicle & Driver ──────────────────────────────────────────────────────
   sectionHeader("Vehicle & Driver");
-  twoCol("Vehicle No", truck?.registrationNumber ?? trip.vehicleId ?? "—", "Vehicle Type", truck?.truckType ?? "—");
-  twoCol("Driver", driver?.name ?? trip.driverId ?? "—", "Driver License", driver?.licenseNumber ?? "—");
+  twoCol("Vehicle No", truck?.registrationNumber ?? trip.truckRegistration ?? trip.vehicleId ?? "—", "Vehicle Type", truck?.truckType ?? "—");
+  twoCol("Driver", driver?.name ?? trip.driverName ?? trip.driverId ?? "—", "Driver License", driver?.licenseNumber ?? "—");
   divider();
   y += 2;
 

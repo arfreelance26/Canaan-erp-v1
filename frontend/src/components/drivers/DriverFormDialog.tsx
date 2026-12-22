@@ -28,6 +28,17 @@ type DriverFormDialogProps = {
   initialData: Driver | null;
 };
 
+/** The username a contact number gives: its first mobile number as 10 digits
+ *  (spaces, dashes, +91 and a leading 0 dropped). Drivers log in to the driver
+ *  app with this number (backend routers/driver_app.py reads it the same way). */
+function usernameFromContact(contact: string): string {
+  const first = contact.split(/[,/;]|\s{2,}/)[0] ?? "";
+  let digits = first.replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  return digits;
+}
+
 const emptyForm: Omit<Driver, "id" | "driverId"> = {
   photoUrl: null,
   name: "",
@@ -99,24 +110,27 @@ export function DriverFormDialog({
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
-  function handleEmailChange(value: string) {
+  function handleContactChange(value: string) {
     setForm((prev) => {
       const shouldSyncUsername = prev.username === lastAutoUsername.current;
-      lastAutoUsername.current = shouldSyncUsername ? value : lastAutoUsername.current;
+      const auto = usernameFromContact(value);
+      lastAutoUsername.current = shouldSyncUsername ? auto : lastAutoUsername.current;
       return {
         ...prev,
-        email: value,
-        username: shouldSyncUsername ? value : prev.username,
+        contactNumber: value,
+        username: shouldSyncUsername ? auto : prev.username,
       };
     });
   }
 
-  function resetUsernameToEmail() {
-    lastAutoUsername.current = form.email;
-    update("username", form.email);
+  const contactUsername = usernameFromContact(form.contactNumber);
+
+  function resetUsernameToContact() {
+    lastAutoUsername.current = contactUsername;
+    update("username", contactUsername);
   }
 
-  const usernameIsSynced = form.username === form.email && form.email !== "";
+  const usernameIsSynced = form.username === contactUsername && contactUsername !== "";
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -211,7 +225,7 @@ export function DriverFormDialog({
             <input
               type="email"
               value={form.email}
-              onChange={(e) => handleEmailChange(e.target.value)}
+              onChange={(e) => update("email", e.target.value)}
               className={inputClassLower}
               placeholder="name@company.com"
             />
@@ -222,7 +236,7 @@ export function DriverFormDialog({
               type="tel"
               required
               value={form.contactNumber}
-              onChange={(e) => update("contactNumber", e.target.value)}
+              onChange={(e) => handleContactChange(e.target.value)}
               className={inputClass}
               placeholder="+91 90000 00000"
             />
@@ -351,7 +365,7 @@ export function DriverFormDialog({
         <div className="rounded-lg border border-separator-border p-4 flex flex-col gap-4">
           <p className={sectionHeadingClass}>Software Credentials</p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Username (auto-filled from email)">
+            <Field label="Username (auto-filled from contact number)">
               <input
                 type="text"
                 value={form.username}
@@ -359,18 +373,18 @@ export function DriverFormDialog({
                   lastAutoUsername.current = "";
                   update("username", e.target.value);
                 }}
-                className={inputClassLower}
-                placeholder="Auto-filled from email"
+                className={inputClass}
+                placeholder="Auto-filled from contact number"
               />
               {usernameIsSynced ? (
-                <p className="mt-1 text-xs text-success-text">&#10003; Synced with email</p>
-              ) : form.email ? (
+                <p className="mt-1 text-xs text-success-text">&#10003; Synced with contact number</p>
+              ) : contactUsername ? (
                 <button
                   type="button"
-                  onClick={resetUsernameToEmail}
+                  onClick={resetUsernameToContact}
                   className="mt-1 text-xs text-accent-text underline hover:text-accent-text-strong"
                 >
-                  Reset to email
+                  Reset to contact number
                 </button>
               ) : null}
             </Field>

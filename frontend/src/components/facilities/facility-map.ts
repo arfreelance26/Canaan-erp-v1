@@ -8,7 +8,7 @@ export const FACILITY_ATTRIBUTION =
 /** Tuticorin port area: where the maps open with no pins yet. */
 export const FACILITY_START: [number, number] = [8.78, 78.15];
 /** Fixed pin colours (they sit on the light map in both themes). */
-export const FACILITY_COLOUR = { CFS: "#2563eb", YARD: "#9333ea" } as const;
+export const FACILITY_COLOUR = { CFS: "#2563eb", YARD: "#9333ea", FUEL: "#d97706" } as const;
 
 /** A teardrop map pin as HTML, for Leaflet's divIcon. */
 export function facilityPinHtml(colour: string): string {

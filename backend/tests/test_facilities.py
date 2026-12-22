@@ -178,3 +178,42 @@ def test_admin_adds_a_place_with_its_pin_code_and_spot(api, api_as, db):
     assert at == {"lat": 8.7641, "lon": 78.1348}
     api.get("/places/map-link?url=https://example.com/8.1,78.1", expect=422)
     api_as("Commercial Manager").get("/places/map-link?url=https://www.google.com/maps/@8.1,78.1,1z", expect=403)
+
+
+def test_fuel_stations_are_the_fuel_log_list_and_never_a_trip_place(api, api_as):
+    """Our Facilities → Fuel Stations (2026-12-20): the Fuel Station dropdown on
+    fuel logs, kept out of the Assign Trip place boxes."""
+    name = f"PYTEST FUEL {tag()}"
+    e = api.post("/cfs-yard", json={"kind": "FUEL", "name": name, "pincode": "628102"}, expect=201)
+    assert e["kind"] == "FUEL" and e["added_from"] is None
+    assert name in api_as("Accounts").get("/maintenance/fuel-stations")
+    assert not any(h["name"] == name.upper() for h in api.get("/places/search?q=628102"))
+    api.delete(f"/cfs-yard/{e['id']}")
+    assert name not in api.get("/maintenance/fuel-stations")
+
+
+def test_a_new_name_in_a_fuel_log_joins_the_fuel_stations(api, db):
+    from datetime import date
+    import models
+    from world import create_truck
+
+    truck = create_truck(api)
+    name = f"Pytest Pump {tag()}"
+
+    def fill(odo, station):
+        return api.post("/maintenance/fuel-logs", json={
+            "truck_id": truck["id"], "date": date.today().isoformat(), "odometer": odo, "litres": 100,
+            "price_per_litre": 100, "total_cost": 10000, "fuel_station": station})
+
+    log = fill(10_000, f"  {name}  ")
+    assert log["fuel_station"] == name
+    entry = db.query(models.CfsYardEntry).filter_by(kind="FUEL", name=name).one()
+    assert entry.added_from.startswith("Added from a fuel log by ")
+    events = api.get("/cfs-yard/edit-events")
+    assert any(v["entry_id"] == entry.id and v["event"] == "Created" and v["detail"] == "Added from a fuel log" for v in events)
+    # The same name in other capitals is the same station: saved with the list's spelling, not added again.
+    assert fill(10_400, name.upper())["fuel_station"] == name
+    db.expire_all()
+    assert db.query(models.CfsYardEntry).filter_by(kind="FUEL", name=name).count() == 1
+    # Left blank: blank.
+    assert fill(10_800, "  ")["fuel_station"] is None

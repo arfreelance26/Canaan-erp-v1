@@ -84,11 +84,14 @@ function PartRows({ part }: { part: SalaryStatementPart }) {
 
 /** Driver Compensation → Salary Record: the driver's final pay for a period
  *  (backend finance.salary_statement). Trip Salary Record is one part of it. */
-export function SalaryStatementDialog({ open, onClose, driver, onShowGuide }: {
+export function SalaryStatementDialog({ open, onClose, driver, onShowGuide, rangeFrom, rangeTo }: {
   open: boolean;
   onClose: () => void;
   driver: CompensationPerson | null;
   onShowGuide?: () => void;
+  /** The page's date range: the record opens filtered to it (blank: the usual default). */
+  rangeFrom?: string;
+  rangeTo?: string;
 }) {
   const [filterMode, setFilterMode] = useState<FilterMode>("thisMonth");
   const [customFrom, setCustomFrom] = useState("");
@@ -104,9 +107,10 @@ export function SalaryStatementDialog({ open, onClose, driver, onShowGuide }: {
 
   useEffect(() => {
     if (open) {
-      setFilterMode("thisMonth");
-      setCustomFrom("");
-      setCustomTo("");
+      // Opened from Driver Compensation: the page's date range (client, 2026-12-21).
+      setFilterMode(rangeFrom || rangeTo ? "custom" : "thisMonth");
+      setCustomFrom(rangeFrom ?? "");
+      setCustomTo(rangeTo ?? "");
       setExpanded(null);
     }
   }, [open, driverId]);

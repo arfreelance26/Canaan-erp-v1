@@ -18,14 +18,20 @@ the PDF (lib/resource-report-pdf.ts) are shared:
                statuses and warning windows), every truck side by side, and
                the renewals coming up
   staffcomp    Staff Compensation: a sheet per staff member, month by month
+  drivernontrip  Driver Compensation → Download For All Drivers → All Drivers
+               Non-Trip Earnings: the office's monthly sheet, one row per
+               driver - attendance days and the batta paid on them
+  drivercombined  … → All Drivers Combined Earnings: the same, plus Total
+               Trip Pay (the Trip Salary Record's Total Net Payable)
 
 Money only, no cost per km. IDs and bank numbers are masked to their last 4.
 """
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 import models
@@ -60,17 +66,19 @@ def _drivercomp(db: Session, search: str, today: date, role: str = "", opts: dic
                if (d.deleted_at is None or d.id in entries)
                and (not term or term in (d.name or "").lower() or term in (d.driver_id or "").lower())]
 
-    people = []
+    people, everyone = [], []
     for d in drivers:
         st = salary_statement(db, d.driver_id, s_iso, e_iso)
         part = {p["key"]: p for p in st["parts"]}
         recorded = entries.get(d.id, [])
+        everyone.append((d, st, part, recorded))
         if not any(p["count"] for p in st["parts"]) and not recorded:
-            continue                       # nothing for this driver in the period
+            continue                       # nothing for this driver in the period: no sheet of their own
         people.append((d, st, part, recorded))
     people.sort(key=lambda x: (-x[1]["net_payable"], x[0].name or ""))
 
-    names = _sheet_names([clean(d.name) or d.driver_id for d, *_ in people])
+    # The two filterable sheets go first (2026-12-21, for the monthly driver pay).
+    names = _sheet_names([REGISTER_SHEET, LINES_SHEET] + [clean(d.name) or d.driver_id for d, *_ in people])[2:]
     tot = defaultdict(float)
     by_driver, items = [], []
     for (d, st, part, recorded), sheet in zip(people, names):
@@ -91,8 +99,6 @@ def _drivercomp(db: Session, search: str, today: date, role: str = "", opts: dic
                   {"v": 0, "tone": "warn"} if r["batta_excluded"] else r["regular_pay"], r["advance"], r["expenses"],
                   {"v": round(r["net_payable"], 2), "tone": "bad" if r["net_payable"] < 0 else None}]
                  for r in part["trips"]["rows"]]
-        halts = [[r["date"], r["trip_id"], clean(r["truck_registration"]), r["company_days"], r["party_days"], r["amount"]]
-                 for r in part["halt"]["rows"]]
 
         def days(key):
             return [[r["date"], r["status"], clean(r["truck_registration"]), clean(r["branch"]), r["amount"]] for r in part[key]["rows"]]
@@ -106,9 +112,7 @@ def _drivercomp(db: Session, search: str, today: date, role: str = "", opts: dic
                    ("Advance (₹)", "money"), ("Driver expenses (₹)", "money"), ("Net payable (₹)", "money")],
                   trips, total=["TOTAL", f"{len(trips)} trips", "", "", sum(r[4]["v"] if isinstance(r[4], dict) else r[4] for r in trips),
                                 sum(r[5] for r in trips), sum(r[6] for r in trips), vals["trips"]]),
-            table("HALT PAY OWED", [("Completed", "date"), ("Trip", "text"), ("Truck", "text"), ("Company halt days", "num"),
-                                    ("Party halt days", "num"), ("Amount (₹)", "money")],
-                  halts, total=["TOTAL", f"{len(halts)} trips", "", sum(r[3] for r in halts), sum(r[4] for r in halts), vals["halt"]]),
+            table("HALT BATTA — by attendance day (On Halt)", day_cols, days("halt"), total=["TOTAL", f"{part['halt']['count']} days", "", "", vals["halt"]]),
             table("CLEANER BATTA — by attendance day", day_cols, days("cleaner"), total=["TOTAL", f"{part['cleaner']['count']} days", "", "", vals["cleaner"]]),
             table("WORKSHOP BATTA — by attendance day", day_cols, days("workshop"), total=["TOTAL", f"{part['workshop']['count']} days", "", "", vals["workshop"]]),
             table("WORKSHOP ADVANCE — taken off", day_cols, days("workshopAdvance"),
@@ -124,7 +128,7 @@ def _drivercomp(db: Session, search: str, today: date, role: str = "", opts: dic
                                ("Bank", clean(d.bank_name)), ("Account (last 4)", mask(d.account_number)),
                                ("Status", "Removed" if d.deleted_at else "Active", "text", "warn" if d.deleted_at else None)]),
                 box("SALARY RECORD", [("Trip Salary Record (net payable)", vals["trips"], "money"),
-                                      ("+ Halt pay owed", vals["halt"], "money"),
+                                      ("+ Halt Batta", vals["halt"], "money"),
                                       ("+ Cleaner Batta", vals["cleaner"], "money"),
                                       ("+ Workshop Batta", vals["workshop"], "money"),
                                       ("− Workshop Advance", vals["workshopAdvance"], "money", "warn" if vals["workshopAdvance"] else None),
@@ -135,35 +139,113 @@ def _drivercomp(db: Session, search: str, today: date, role: str = "", opts: dic
             "tables": tables,
         })
 
+    items = _drivercomp_register(everyone, start, end) + items
     negative = [r for r in by_driver if r[8]["v"] < 0]
     return {
         "period": {"start": s_iso, "end": e_iso, "label": _label(start, end)},
         "kpis": [{"label": "Final Net Payable", "value": _inr(tot["net"]), "tone": "bad" if tot["net"] < 0 else "good" if tot["net"] else None,
                   "note": f"{len(people)} drivers"},
                  {"label": "Trip salary (net)", "value": _inr(tot["trips"]), "note": "after trip advances and expenses"},
-                 {"label": "Halt pay + batta", "value": _inr(tot["halt"] + tot["cleaner"] + tot["workshop"]),
+                 {"label": "Halt + cleaner + workshop batta", "value": _inr(tot["halt"] + tot["cleaner"] + tot["workshop"]),
                   "note": f"halt {_inr(tot['halt'])}, cleaner {_inr(tot['cleaner'])}, workshop {_inr(tot['workshop'])}"},
                  {"label": "Owing the company", "value": str(len(negative)), "tone": "bad" if negative else None,
                   "note": "drivers whose net payable is below zero"}],
         "tables": [
             table("BY DRIVER — click a name to open their Salary Record",
-                  [("Driver", "link"), ("Driver ID", "text"), ("Trips", "num"), ("Trip salary (₹)", "money"), ("Halt pay (₹)", "money"),
+                  [("Driver", "link"), ("Driver ID", "text"), ("Trips", "num"), ("Trip salary (₹)", "money"), ("Halt Batta (₹)", "money"),
                    ("Cleaner Batta (₹)", "money"), ("Workshop Batta (₹)", "money"), ("Workshop Advance (₹)", "money"),
                    ("Final Net Payable (₹)", "money"), ("Salary recorded (₹)", "money", False), ("Advances recorded (₹)", "money", False)],
                   by_driver, total=["TOTAL", "", sum(r[2] for r in by_driver), tot["trips"], tot["halt"], tot["cleaner"], tot["workshop"],
                                     tot["workshopAdvance"], tot["net"], tot["rec_salary"], tot["rec_adv"]]),
         ],
         "notes": [
-            "Final Net Payable = Trip Salary Record's net payable + halt pay owed + Cleaner Batta + Workshop Batta − Workshop Advance — "
+            "Final Net Payable = Trip Salary Record's net payable + Halt Batta + Cleaner Batta + Workshop Batta − Workshop Advance — "
             "the same Salary Record as on the Driver Compensation page.",
             "A trip's net payable = its regular pay − (advance − driver expenses). A Return Load without batta pays no batta (marked amber) "
-            "but its advance is still taken off. Trips and halt pay follow the trip sheet's completed date; batta and advances the attendance day.",
+            "but its advance is still taken off. Trips follow the trip sheet's completed date; Halt, Cleaner and Workshop Batta and advances the attendance day. "
+            "A day's fee is for the container type picked in attendance, else the type of the trip the driver was on that day.",
             "Advances and salary recorded on the page are listed for each driver as entered; they aren't taken off the net payable again, "
             "because trip advances are already inside each trip's line.",
             "Bank account numbers are masked to their last 4.",
+            f"{REGISTER_SHEET}: every driver, their pay in its parts. {LINES_SHEET}: every pay line of every driver in one table. "
+            "Both have a filter on the headings (pick a driver, a pay type, a date); the TOTAL row adds only the rows left showing. "
+            f"A driver's {LINES_SHEET} amounts add up to their Final Net Payable.",
         ],
         "items": items,
     }
+
+
+REGISTER_SHEET, LINES_SHEET = "Driver Register", "Pay Lines"
+
+
+def _drivercomp_register(everyone: list, start: date | None, end: date | None) -> list:
+    """Driver Compensation → View, the two sheets to filter for paying drivers
+    (client, 2026-12-21: "the entire register of the drivers along with their
+    bifurcated pay, so that Sunder could filter the xl"):
+
+      Driver Register  one row per driver - every active driver, even with
+                       nothing this period - and the pay in its parts
+      Pay Lines        one row per pay line of every driver (a trip, a halt, a
+                       cleaner / workshop day, a workshop advance taken off);
+                       a driver's lines add up to their Final Net Payable
+    Same figures as each driver's Salary Record (routers/finance.py)."""
+    period = _label(start, end)
+    reg, lines = [], []
+    for d, st, part, recorded in sorted(everyone, key=lambda x: ((x[0].name or "").lower(), x[0].driver_id or "")):
+        name = clean(d.name) or d.driver_id
+        vals = {k: part[k]["amount"] for k in part}
+        rec_salary = sum(float(t.amount or 0) for t in recorded if t.type == "Salary")
+        rec_adv = sum(float(t.amount or 0) for t in recorded if t.type == "Advance")
+        net = st["net_payable"]
+        reg.append([name, d.driver_id, clean(d.contact_number), clean(d.bank_name), mask(d.account_number),
+                    {"v": "Removed", "tone": "warn"} if d.deleted_at else "Active",
+                    part["trips"]["count"], vals["trips"], part["halt"]["count"], vals["halt"],
+                    part["cleaner"]["count"], vals["cleaner"], part["workshop"]["count"], vals["workshop"],
+                    part["workshopAdvance"]["count"], vals["workshopAdvance"],
+                    {"v": net, "tone": "bad" if net < 0 else None}, rec_salary, rec_adv])
+        who = [name, d.driver_id]
+        for r in part["trips"]["rows"]:
+            pay = 0 if r["batta_excluded"] else r["regular_pay"]
+            lines.append(who + [r["date"], "Trip salary", r["trip_id"], clean(r["truck_registration"]),
+                                rr.CAT.get(r["trip_category"] or "", clean(r["trip_category"])), "",
+                                {"v": pay, "tone": "warn"} if r["batta_excluded"] else pay, r["advance"], r["expenses"],
+                                {"v": round(r["net_payable"], 2), "tone": "bad" if r["net_payable"] < 0 else None}])
+        for r in part["halt"]["rows"]:
+            lines.append(who + [r["date"], "Halt Batta", r.get("trip_id") or "", clean(r["truck_registration"]), "",
+                                " · ".join(x for x in (clean(r["status"]), clean(r["branch"])) if x), "", "", "", r["amount"]])
+        for key, label, sign in (("cleaner", "Cleaner Batta", 1), ("workshop", "Workshop Batta", 1),
+                                 ("workshopAdvance", "Workshop Advance (taken off)", -1)):
+            for r in part[key]["rows"]:
+                amt = sign * float(r["amount"] or 0)
+                lines.append(who + [r["date"], label, "", clean(r["truck_registration"]), "",
+                                    " · ".join(x for x in (clean(r["status"]), clean(r["branch"])) if x), "", "", "",
+                                    {"v": amt, "tone": "warn"} if amt < 0 else amt])
+    lines.sort(key=lambda x: (x[0].lower(), x[1] or "", x[2] or ""))
+
+    def col_sum(rows, i):
+        return sum((v["v"] if isinstance(v, dict) else v) or 0 for v in (r[i] for r in rows) if v != "")
+
+    register = table(
+        f"EVERY DRIVER — pay in its parts · {period}",
+        [("Driver", "text"), ("Driver ID", "text"), ("Phone", "text"), ("Bank", "text"), ("Account (last 4)", "text"),
+         ("Status", "text"), ("Trips", "num"), ("Trip salary, net (₹)", "money"), ("Halt days", "num"), ("Halt Batta (₹)", "money"),
+         ("Cleaner days", "num"), ("Cleaner Batta (₹)", "money"), ("Workshop days", "num"), ("Workshop Batta (₹)", "money"),
+         ("Workshop advance days", "num"), ("Workshop Advance (₹)", "money"), ("Final Net Payable (₹)", "money"),
+         ("Salary recorded (₹)", "money", False), ("Advances recorded (₹)", "money", False)],
+        reg, total=["TOTAL", f"{len(reg)} drivers", "", "", "", ""] + [col_sum(reg, i) for i in range(6, 19)], filter=True)
+    pay_lines = table(
+        f"EVERY PAY LINE · {period} — Amount is what the line adds to (or takes off) the driver's pay",
+        [("Driver", "text"), ("Driver ID", "text"), ("Date", "date"), ("Pay type", "text"), ("Trip", "text"), ("Truck", "text"),
+         ("Category", "text"), ("Details", "text"), ("Regular pay (₹)", "money"), ("Trip advance (₹)", "money"),
+         ("Driver expenses (₹)", "money"), ("Amount (₹)", "money")],
+        lines, total=["TOTAL", f"{len(lines)} lines", "", "", "", "", "", "", col_sum(lines, 8), col_sum(lines, 9),
+                      col_sum(lines, 10), col_sum(lines, 11)], filter=True)
+    return [
+        {"sheet": REGISTER_SHEET, "title": "Driver Register", "subtitle": f"Every driver, their pay in its parts · {period}",
+         "boxes": [], "tables": [register], "pdf": False},
+        {"sheet": LINES_SHEET, "title": "Pay Lines", "subtitle": f"Every pay line of every driver · {period} · filter by driver or pay type",
+         "boxes": [], "tables": [pay_lines], "pdf": False},
+    ]
 
 
 # ── EMI Tracking ─────────────────────────────────────────────────────────────
@@ -613,6 +695,119 @@ def _staffcomp(db: Session, search: str, today: date, role: str = "", opts: dict
     }
 
 
+# ── All Drivers Non-Trip Earnings ────────────────────────────────────────────
+
+NON_TRIP_DAYS = ("On Trip", "On Halt", "On Workshop", "Leave")   # the Attendance Report's counts
+
+
+def _drivernontrip(db: Session, search: str, today: date, role: str = "", opts: dict | None = None,
+                   combined: bool = False) -> dict:
+    """Driver Compensation → Download For All Drivers → All Drivers Non-Trip
+    Earnings (client, 2026-12-22): the office's monthly sheet. Per driver:
+    S.No, Name, the Attendance Report's On Trip / On Halt / On Workshop / On
+    Leave days, then Driver Compensation's Cleaner Batta, Halt Batta (Halt Pay
+    Record) and Workshop Batta, the Workshop Advance taken off, and the Total.
+    Money from salary_statement, so it matches each driver's Salary Record.
+    No dates given: this month.
+
+    combined (All Drivers Combined Earnings, 2026-12-22): one more column
+    before the Total - Total Trip Pay, the Trip Salary Record's Total Net
+    Payable for the period (by the trip sheet's completed date) - and the
+    Total adds it."""
+    from routers.finance import salary_statement
+    start, end = (opts or {}).get("start"), (opts or {}).get("end")
+    if not start and not end:
+        start = today.replace(day=1)
+        end = (start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    s_iso, e_iso = _iso(start), _iso(end)
+    term = search.lower()
+
+    att = db.query(models.DriverAttendance.driver_id, models.DriverAttendance.status, func.count()).filter(
+        models.DriverAttendance.status.in_(NON_TRIP_DAYS))
+    if start:
+        att = att.filter(models.DriverAttendance.date >= start)
+    if end:
+        att = att.filter(models.DriverAttendance.date <= end)
+    days = defaultdict(lambda: dict.fromkeys(NON_TRIP_DAYS, 0))
+    for driver_id, status, n in att.group_by(models.DriverAttendance.driver_id, models.DriverAttendance.status):
+        days[driver_id][status] = n
+
+    rows = []
+    for d in db.query(models.Driver).all():
+        if term and term not in (d.name or "").lower() and term not in (d.driver_id or "").lower():
+            continue
+        st = salary_statement(db, d.driver_id, s_iso, e_iso)
+        part = {p["key"]: p["amount"] for p in st["parts"]}
+        c = days.get(d.driver_id, dict.fromkeys(NON_TRIP_DAYS, 0))
+        money = [part["cleaner"], part["halt"], part["workshop"], part["workshopAdvance"]]
+        trip_pay = round(part["trips"], 2) if combined else 0
+        # A removed driver is listed only when the period has something for them.
+        if d.deleted_at is not None and not any(c.values()) and not any(money) and not trip_pay:
+            continue
+        total = round(money[0] + money[1] + money[2] - money[3] + trip_pay, 2)
+        rows.append((clean(d.name) or d.driver_id, d.driver_id, [c[k] for k in NON_TRIP_DAYS], money, trip_pay, total,
+                     d.deleted_at is not None))
+    rows.sort(key=lambda x: (x[0].lower(), x[1] or ""))
+
+    body = []
+    for i, (name, _id, c, money, trip_pay, total, removed) in enumerate(rows, 1):
+        body.append([i, {"v": f"{name} (removed)", "tone": "warn"} if removed else name, *c,
+                     money[0], money[1], money[2], {"v": money[3], "tone": "warn"} if money[3] else 0,
+                     *([{"v": trip_pay, "tone": "bad" if trip_pay < 0 else None}] if combined else []),
+                     {"v": total, "tone": "bad" if total < 0 else None}])
+
+    def col(i):
+        return sum((v["v"] if isinstance(v, dict) else v) or 0 for v in (r[i] for r in body))
+
+    totals = {k: col(i) for k, i in (("cleaner", 6), ("halt", 7), ("workshop", 8), ("advance", 9))}
+    totals["trip"] = col(10) if combined else 0
+    totals["total"] = col(11 if combined else 10)
+    label = _label(start, end)
+    heading = "ALL DRIVERS COMBINED EARNINGS" if combined else "ALL DRIVERS NON-TRIP EARNINGS"
+    trip_col = [("Total Trip Pay (₹)", "money")] if combined else []
+    return {
+        "period": {"start": s_iso, "end": e_iso, "label": label},
+        "widths": [7, 34, 10, 10, 13, 10, 15, 14, 16, 18] + ([16] if combined else []) + [16],
+        "kpis": [{"label": "Total Amount", "value": _inr(totals["total"]), "tone": "good" if totals["total"] > 0 else None,
+                  "note": f"{len(body)} drivers"},
+                 *([{"label": "Total Trip Pay", "value": _inr(totals["trip"]), "tone": "bad" if totals["trip"] < 0 else None,
+                     "note": "the Trip Salary Records' Total Net Payable"}] if combined else []),
+                 {"label": "Cleaner Batta", "value": _inr(totals["cleaner"])},
+                 {"label": "Halt Batta", "value": _inr(totals["halt"])},
+                 {"label": "Workshop Batta", "value": _inr(totals["workshop"])},
+                 {"label": "Workshop Advance (taken off)", "value": _inr(totals["advance"]),
+                  "tone": "warn" if totals["advance"] else None}],
+        "tables": [table(
+            f"{heading} · {label}",
+            [("S.No", "num"), ("Name", "text"), ("On Trip", "num"), ("On Halt", "num"), ("On Workshop", "num"),
+             ("On Leave", "num"), ("Cleaner Batta (₹)", "money"), ("Halt Batta (₹)", "money"), ("Workshop Batta (₹)", "money"),
+             ("Workshop Advance (₹)", "money"), *trip_col, ("Total Amount (₹)", "money")],
+            body, total=["", "TOTAL", col(2), col(3), col(4), col(5), totals["cleaner"], totals["halt"], totals["workshop"],
+                         totals["advance"], *([totals["trip"]] if combined else []), totals["total"]], filter=True)],
+        "notes": [
+            ("Total Amount = Cleaner Batta + Halt Batta + Workshop Batta − Workshop Advance + Total Trip Pay." if combined else
+             "Total Amount = Cleaner Batta + Halt Batta + Workshop Batta − Workshop Advance."),
+            *(["Total Trip Pay is the Total Net Payable of the driver's Trip Salary Record on the Driver Compensation page, "
+               "for trips whose trip sheet was completed in this period: each trip's regular pay − (advance − driver expenses). "
+               "It can be below zero when a driver still holds advance money."] if combined else []),
+            "On Trip, On Halt, On Workshop and On Leave are the days marked in Driver Attendance in this period — "
+            "the same counts as the Attendance Report.",
+            "Halt Batta, Cleaner Batta, Workshop Batta and Workshop Advance follow the attendance day: Halt Batta is each On Halt day "
+            "at the branch's Halt Fee, so it always matches the On Halt column.",
+            "Each day's fee is for the container type picked in Driver Attendance, else the container type of the trip the driver was on that day.",
+            "The money is the same as each driver's Salary Record on the Driver Compensation page.",
+            "Every active driver is listed, even with nothing in the period; a removed driver only when the period has days or batta for them.",
+            "The table has a filter on the headings; the TOTAL row adds only the rows left showing.",
+        ],
+        "items": [],
+    }
+
+
+def _drivercombined(db: Session, search: str, today: date, role: str = "", opts: dict | None = None) -> dict:
+    """Driver Compensation → Download For All Drivers → All Drivers Combined Earnings."""
+    return _drivernontrip(db, search, today, role, opts, combined=True)
+
+
 # ── Register with the Resource Hub report ────────────────────────────────────
 
 rr.KINDS.update({
@@ -621,8 +816,10 @@ rr.KINDS.update({
     "detention": (_detention, "Customer Detention", "Customer Detention"),
     "compliance": (_compliance, "Compliance & Renewals", "Compliance & Renewals"),
     "staffcomp": (_staffcomp, "Staff Compensation", "Staff Compensation"),
+    "drivernontrip": (_drivernontrip, "All Drivers Non-Trip Earnings", "All Drivers Non-Trip Earnings"),
+    "drivercombined": (_drivercombined, "All Drivers Combined Earnings", "All Drivers Combined Earnings"),
 })
-rr.KIND_ROLES.update({"drivercomp": ("Admin", "Accounts"), "emi": ("Admin", "Accounts"), "detention": ("Admin", "Accounts"),
+rr.KIND_ROLES.update({"drivercomp": ("Admin", "Accounts"), "drivernontrip": ("Admin", "Accounts"), "drivercombined": ("Admin", "Accounts"), "emi": ("Admin", "Accounts"), "detention": ("Admin", "Accounts"),
                       "compliance": ("Admin", "Accounts"),
                       "staffcomp": ("Admin",)})
-rr.WITH_OPTS = tuple(dict.fromkeys(rr.WITH_OPTS + ("drivercomp", "emi", "detention", "compliance", "staffcomp")))
+rr.WITH_OPTS = tuple(dict.fromkeys(rr.WITH_OPTS + ("drivercomp", "emi", "detention", "compliance", "staffcomp", "drivernontrip", "drivercombined")))

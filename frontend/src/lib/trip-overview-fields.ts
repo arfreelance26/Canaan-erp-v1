@@ -134,6 +134,9 @@ const EXTRA: Record<string, string> = {
   customer_destination_id: "Route", use_custom_route: "Custom route", use_custom_customer: "Custom customer",
   use_yard_cfs: "Yard / CFS", origin_lat: "Origin pin", origin_lon: "Origin pin", destination_lat: "Destination pin",
   destination_lon: "Destination pin", transport_method: "Transport Method",
+  driver_received_advance: "Received Advance (driver app, ₹)",
+  driver_end_advance: "Advance confirmed at the end (driver app, ₹)",
+  driver_halt_days: "Halt Days Count Entered by the driver",
 };
 
 /** "approx_km" → "Approximate KM"; unknown names made readable. */

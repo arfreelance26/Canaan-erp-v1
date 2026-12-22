@@ -1,0 +1,273 @@
+/* Driver Enrollment form: printed on paper, so it uses the brand's own colours
+   (like the ID card and invoices), not the app's screen tokens. Mostly white
+   with thin navy and gold lines, to go easy on printer ink.
+   Real size: A4, 210 × 297 mm. 1 --u = 1 mm on screen. */
+.page {
+  --u: 3.4px;
+  --navy: #1f3354;
+  --gold: #c9a23a;
+  --gold-ink: #8a6d1f;   /* gold dark enough for small text on white */
+  --ink: #1b2433;
+  --muted: #5b6b85;
+  --line: #9aa6b8;
+  --tint: #f4f6fa;
+  width: calc(210 * var(--u));
+  height: calc(297 * var(--u));
+  padding: calc(11 * var(--u)) calc(13 * var(--u)) calc(9 * var(--u));
+  background: #fff;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: calc(2.9 * var(--u));
+  line-height: 1.35;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 1px 2px rgba(22, 37, 63, 0.12), 0 12px 32px -12px rgba(22, 37, 63, 0.35);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+.page, .page * { box-sizing: border-box; }
+
+/* ── Page 1 header ─────────────────────────────────── */
+.header { display: flex; gap: calc(6 * var(--u)); align-items: flex-start; }
+.brand { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.logoRow { display: flex; align-items: center; gap: calc(4 * var(--u)); }
+.logo { width: calc(30 * var(--u)); height: auto; display: block; }
+.company { font-size: calc(4.4 * var(--u)); font-weight: 700; letter-spacing: 0.04em; color: var(--navy); line-height: 1.15; }
+.companyLine { margin-top: calc(1 * var(--u)); font-size: calc(2.5 * var(--u)); color: var(--muted); line-height: 1.4; }
+.title {
+  margin-top: calc(5 * var(--u));
+  font-size: calc(6.4 * var(--u));
+  font-weight: 800;
+  color: var(--navy);
+  line-height: 1.05;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.titleRule { margin-top: calc(2.2 * var(--u)); width: calc(22 * var(--u)); height: calc(0.9 * var(--u)); background: var(--gold); border-radius: 99px; }
+.intro { margin-top: calc(2.6 * var(--u)); font-size: calc(2.8 * var(--u)); color: var(--muted); max-width: calc(115 * var(--u)); }
+
+/* Passport photo: 35 × 45 mm, the usual size. */
+.photoBox {
+  flex: none;
+  width: calc(35 * var(--u));
+  height: calc(45 * var(--u));
+  border: calc(0.35 * var(--u)) dashed var(--line);
+  border-radius: calc(1.5 * var(--u));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: calc(1 * var(--u));
+  color: var(--muted);
+  font-size: calc(2.4 * var(--u));
+  line-height: 1.3;
+}
+.photoBox strong { color: var(--navy); font-size: calc(2.7 * var(--u)); }
+
+/* ── Later pages: a slim running header ────────────── */
+.runHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: calc(2.5 * var(--u));
+  border-bottom: calc(0.3 * var(--u)) solid var(--navy);
+}
+.runLogo { width: calc(20 * var(--u)); height: auto; display: block; }
+.runTitle { font-size: calc(3.4 * var(--u)); font-weight: 700; color: var(--navy); }
+.runName { font-size: calc(2.6 * var(--u)); color: var(--muted); }
+
+/* ── Sections ──────────────────────────────────────── */
+.body { flex: 1; display: flex; flex-direction: column; gap: calc(5.2 * var(--u)); margin-top: calc(6 * var(--u)); }
+.section { display: flex; flex-direction: column; gap: calc(2.6 * var(--u)); }
+.sectionHead { display: flex; align-items: center; gap: calc(2.4 * var(--u)); }
+.num {
+  flex: none;
+  width: calc(6.4 * var(--u));
+  height: calc(6.4 * var(--u));
+  border-radius: 50%;
+  background: var(--navy);
+  color: #fff;
+  font-size: calc(3 * var(--u));
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.sectionTitle { font-size: calc(3.9 * var(--u)); font-weight: 700; color: var(--navy); line-height: 1.2; }
+.sectionNote { margin-left: auto; font-size: calc(2.4 * var(--u)); color: var(--muted); text-align: right; line-height: 1.35; }
+.sectionRule { flex: 1; height: calc(0.25 * var(--u)); background: var(--gold); opacity: 0.7; }
+
+/* A row of fields; each field is a label over a writing line. */
+.row { display: grid; gap: calc(2.2 * var(--u)) calc(5 * var(--u)); }
+/* The label grows, so in a row whose labels wrap differently the writing
+   lines still line up at the bottom. */
+.field { display: flex; flex-direction: column; min-width: 0; }
+.field > .label { flex: 1; }
+.label { font-size: calc(2.45 * var(--u)); font-weight: 600; color: var(--muted); line-height: 1.3; }
+.label em { font-style: normal; font-weight: 400; }
+.write { height: calc(7.2 * var(--u)); border-bottom: calc(0.3 * var(--u)) solid var(--line); }
+.write2 { height: calc(14.4 * var(--u)); background-image: linear-gradient(to bottom, transparent calc(7.2 * var(--u) - 1px), var(--line) calc(7.2 * var(--u) - 1px), var(--line) calc(7.2 * var(--u)), transparent calc(7.2 * var(--u))); border-bottom: calc(0.3 * var(--u)) solid var(--line); }
+/* Character boxes (Aadhaar, IFSC...): one letter per box. */
+.boxes { display: flex; gap: calc(0.8 * var(--u)); margin-top: calc(1.4 * var(--u)); }
+.box { width: calc(5.6 * var(--u)); height: calc(6.6 * var(--u)); border: calc(0.3 * var(--u)) solid var(--line); border-radius: calc(0.6 * var(--u)); }
+.boxGap { width: calc(1.6 * var(--u)); }
+.prefix { align-self: center; font-weight: 700; color: var(--navy); margin-right: calc(0.8 * var(--u)); }
+
+/* Tick boxes. */
+.ticks { display: flex; flex-wrap: wrap; gap: calc(1.6 * var(--u)) calc(5 * var(--u)); margin-top: calc(1.8 * var(--u)); }
+.tick { display: inline-flex; align-items: center; gap: calc(1.6 * var(--u)); white-space: nowrap; }
+.tick::before {
+  content: "";
+  flex: none;
+  width: calc(3.8 * var(--u));
+  height: calc(3.8 * var(--u));
+  border: calc(0.35 * var(--u)) solid var(--navy);
+  border-radius: calc(0.6 * var(--u));
+}
+.inlineField { display: flex; align-items: flex-end; gap: calc(2 * var(--u)); }
+.inlineField .write { flex: 1; }
+
+/* ── The app page ──────────────────────────────────── */
+.lead { font-size: calc(3 * var(--u)); color: var(--ink); }
+.appGrid { display: grid; grid-template-columns: 1fr 1fr; gap: calc(3 * var(--u)); }
+.appItem {
+  border: calc(0.3 * var(--u)) solid #d9dfe8;
+  border-left: calc(1 * var(--u)) solid var(--gold);
+  border-radius: calc(1.6 * var(--u));
+  padding: calc(2.8 * var(--u)) calc(3.4 * var(--u));
+  background: var(--tint);
+}
+.appItemHead { display: flex; align-items: center; gap: calc(2 * var(--u)); font-weight: 700; color: var(--navy); font-size: calc(3.2 * var(--u)); }
+.appItemHead svg { width: calc(4.6 * var(--u)); height: calc(4.6 * var(--u)); color: var(--gold-ink); flex: none; }
+.appItem p { margin: calc(1.4 * var(--u)) 0 0; font-size: calc(2.75 * var(--u)); line-height: 1.45; }
+.appWide { grid-column: 1 / -1; }
+.bullets { margin: calc(1.4 * var(--u)) 0 0; padding-left: calc(4.4 * var(--u)); font-size: calc(2.75 * var(--u)); line-height: 1.5; }
+.bullets li { margin-top: calc(0.4 * var(--u)); }
+.not { font-weight: 700; }
+
+/* Consent / declaration lines: a tick box before each. */
+.consents { display: flex; flex-direction: column; gap: calc(2.2 * var(--u)); }
+.consent { display: flex; gap: calc(2.4 * var(--u)); align-items: flex-start; font-size: calc(2.85 * var(--u)); line-height: 1.45; }
+.consent::before {
+  content: "";
+  flex: none;
+  margin-top: calc(0.3 * var(--u));
+  width: calc(3.8 * var(--u));
+  height: calc(3.8 * var(--u));
+  border: calc(0.35 * var(--u)) solid var(--navy);
+  border-radius: calc(0.6 * var(--u));
+}
+
+/* Signatures: driver signs, or gives the left thumb impression. */
+.signRow { display: grid; grid-template-columns: 1fr 1fr calc(34 * var(--u)); gap: calc(6 * var(--u)); align-items: end; }
+.signLine { height: calc(14 * var(--u)); border-bottom: calc(0.3 * var(--u)) solid var(--ink); }
+.thumb {
+  flex-direction: column;
+  gap: calc(0.8 * var(--u));
+  height: calc(38 * var(--u));
+  border: calc(0.35 * var(--u)) dashed var(--line);
+  border-radius: calc(1.5 * var(--u));
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: calc(1.6 * var(--u));
+  text-align: center;
+  font-size: calc(2.3 * var(--u));
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+/* Office use: a tinted panel, so it stands apart from the driver's part. */
+.office {
+  border: calc(0.35 * var(--u)) solid var(--navy);
+  border-radius: calc(2 * var(--u));
+  padding: calc(3.6 * var(--u)) calc(4.4 * var(--u)) calc(4 * var(--u));
+  background: var(--tint);
+  display: flex;
+  flex-direction: column;
+  gap: calc(2.4 * var(--u));
+}
+.officeHead { font-size: calc(3.3 * var(--u)); font-weight: 700; color: var(--navy); letter-spacing: 0.02em; }
+
+/* ── Footer ────────────────────────────────────────── */
+.footer {
+  margin-top: calc(4 * var(--u));
+  padding-top: calc(2.2 * var(--u));
+  border-top: calc(0.25 * var(--u)) solid #d9dfe8;
+  display: flex;
+  justify-content: space-between;
+  font-size: calc(2.3 * var(--u));
+  color: var(--muted);
+}
+
+/* ── Tamil ─────────────────────────────────────────────
+   The app's font (Inter) has no Tamil letters: name good Tamil fonts so the
+   screen and the PDF look the same (Windows has Nirmala UI and Latha;
+   Android and Linux Noto Sans Tamil). No letter-spacing: Tamil letters join. */
+.ta {
+  font-family: "Noto Sans Tamil", "Nirmala UI", "Latha", "Tamil Sangam MN", sans-serif;
+  letter-spacing: 0;
+  font-weight: inherit;
+  /* Tamil letters draw larger than Latin ones at the same size. */
+  font-size: 0.92em;
+}
+.ta .ta { font-size: 1em; }
+.label .ta { color: var(--navy); font-weight: 500; }
+.sectionTa { font-size: 0.82em; font-weight: 600; color: var(--gold-ink); margin-left: calc(1 * var(--u)); }
+.titleTa { margin-top: calc(1.2 * var(--u)); font-size: calc(4.6 * var(--u)); font-weight: 700; color: var(--gold-ink); line-height: 1.3; }
+.runTa { display: block; text-align: center; font-size: 0.8em; font-weight: 600; color: var(--gold-ink); }
+.officeTa { font-size: 0.8em; font-weight: 600; color: var(--muted); margin-left: calc(1.4 * var(--u)); }
+
+/* A paragraph and its Tamil under it. */
+.para p { margin: 0; }
+.para p + p { margin-top: calc(0.6 * var(--u)); }
+.appItem .para { margin-top: calc(1.4 * var(--u)); }
+.appItem .para p { margin: 0; }
+.appItem .para p + p { margin-top: calc(0.5 * var(--u)); }
+.bullets .ta { display: inline-block; margin-top: calc(0.3 * var(--u)); }
+.consent .para { font-size: inherit; }
+
+/* Languages: six equal columns, so the three rows line up like a table. */
+.langRow { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: calc(2 * var(--u)); margin-top: calc(1.6 * var(--u)); }
+.langTick { display: flex; align-items: center; gap: calc(1.6 * var(--u)); line-height: 1.25; }
+.langTick::before {
+  content: "";
+  flex: none;
+  width: calc(3.8 * var(--u));
+  height: calc(3.8 * var(--u));
+  border: calc(0.35 * var(--u)) solid var(--navy);
+  border-radius: calc(0.6 * var(--u));
+}
+.thumb > span { display: block; }
+
+/* Tamil beside English sits in gold brackets. Drawn by CSS (html2canvas
+   draws ::before/::after too), in the Latin font so they match the English. */
+.bk::before, .bk::after {
+  color: var(--gold);
+  font-family: inherit;
+  font-weight: 600;
+}
+.bk::before { content: "("; margin-right: 0.08em; }
+.bk::after { content: ")"; margin-left: 0.08em; }
+
+/* Tamil-only form: the Tamil title takes the English title's place. */
+.titleTaOnly { margin-top: calc(5 * var(--u)); font-size: calc(6.4 * var(--u)); font-weight: 800; color: var(--navy); line-height: 1.25; }
+.titleTaOnly.ta { font-size: calc(6.4 * var(--u)); }
+
+/* Staff form: the role under the title, and the office's pre-filled ERP role. */
+.roleLine {
+  margin-top: calc(3 * var(--u));
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: baseline;
+  gap: calc(1.2 * var(--u));
+  padding: calc(1.2 * var(--u)) calc(3.2 * var(--u));
+  border: calc(0.3 * var(--u)) solid var(--gold);
+  border-radius: 99px;
+  font-size: calc(3 * var(--u));
+  color: var(--muted);
+}
+.roleLine strong { color: var(--navy); font-size: calc(3.4 * var(--u)); }
+.prefilled { display: flex; align-items: flex-end; padding-bottom: calc(0.8 * var(--u)); font-weight: 700; color: var(--navy); font-size: calc(3 * var(--u)); }

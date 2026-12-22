@@ -18,7 +18,8 @@ import { useFormDraft, clearFormDraft } from "@/hooks/useFormDraft";
 import { computeHaltPay, haltRatesFor } from "@/lib/halt-pay";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 
-import { RiErrorWarningLine as WarnIcon } from "@remixicon/react";
+import { RiErrorWarningLine as WarnIcon, RiInformationLine as InfoIcon } from "@remixicon/react";
+import { DriverReportedAdvance } from "@/components/trips/ReceivedAdvanceNote";
 const readonlyClass =
   "w-full rounded-lg border border-separator-border bg-fill-1 px-3 py-2 text-sm text-text-primary cursor-not-allowed";
 
@@ -275,6 +276,27 @@ export function CloseTripDialog({ open, trip, driver, truck, onClose, onSubmit }
         <section className="flex flex-col gap-5">
           <p className={sectionHeadingClass}>4. Billing</p>
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            {/* The advance first: what the office gave beside what the driver reported (user, 2026-12-20). */}
+            <Field label="Driver Advance (₹)">
+              <DecimalInput type="number"
+                value={form.driverAdvance}
+                readOnly
+                disabled
+                className={readonlyClass}
+              />
+            </Field>
+            {/* What the driver typed in the driver app; shown only when he did. */}
+            {(trip?.driverReceivedAdvance != null || trip?.driverEndAdvance != null) && (
+              <Field label="Advance Reported by Driver (₹)">
+                <DriverReportedAdvance
+                  received={trip?.driverReceivedAdvance}
+                  endAdvance={trip?.driverEndAdvance}
+                  driverAdvance={form.driverAdvance}
+                  additionalAdvance={form.additionalDriverAdvance}
+                  inputClassName={readonlyClass}
+                />
+              </Field>
+            )}
             <Field label="Hire Amount (₹)">
               <input readOnly disabled value={form.hireAmount} className={readonlyClass} />
             </Field>
@@ -283,14 +305,6 @@ export function CloseTripDialog({ open, trip, driver, truck, onClose, onSubmit }
             </Field>
             <Field label="Customer Advance Amount (₹)">
               <input readOnly disabled value={form.advanceAmount} className={readonlyClass} />
-            </Field>
-            <Field label="Driver Advance (₹)">
-              <DecimalInput type="number"
-                value={form.driverAdvance}
-                readOnly
-                disabled
-                className={readonlyClass}
-              />
             </Field>
             <Field label="Additional Driver Advance (₹)">
               <DecimalInput type="number"
@@ -340,6 +354,17 @@ export function CloseTripDialog({ open, trip, driver, truck, onClose, onSubmit }
         {/* 5. Halt Information */}
         <section className="flex flex-col gap-5">
           <p className={sectionHeadingClass}>5. Halt Information</p>
+          {/* Days the driver marked On Halt in the driver app during this trip:
+              information for filling the halt days below (user, 2026-12-21). */}
+          {(trip.driverHaltDays ?? 0) > 0 && (
+            <div className="flex items-start gap-2 rounded-lg border border-accent-border bg-accent-surface px-4 py-3 text-sm text-accent-text-strong">
+              <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+              <p>
+                <span className="font-semibold">Halt Days Count Entered by the driver: {trip.driverHaltDays}</span>
+                <span className="text-accent-text"> · marked On Halt in the driver app during this trip</span>
+              </p>
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             <Field label="Company Halt Days (Driver)">
               <input

@@ -5,9 +5,9 @@ import dynamic from "next/dynamic";
 import {
   RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2,
   RiBuilding2Line as CfsIcon, RiStore2Line as YardIcon, RiMapPin2Line as MapPin,
-  RiMap2Line as MapIcon,
+  RiMap2Line as MapIcon, RiGasStationLine as FuelIcon,
 } from "@remixicon/react";
-import type { CfsYardEntry } from "@/types/cfs-yard";
+import { facilityNoun, facilityPlural, type CfsYardEntry } from "@/types/cfs-yard";
 import { cfsYardApi } from "@/lib/api";
 import { confirmAction, showError, showSuccess } from "@/lib/feedback";
 import { PillSearch } from "@/components/ui/PillSearch";
@@ -45,7 +45,8 @@ type Props = {
  * deletion request — the backend checks too.
  */
 export function FacilityList({ kind, entries, loading, isAdmin, canEdit, onRequestEdit, onRequestDelete, onChanged, view, onViewChange }: Props) {
-  const noun = kind === "CFS" ? "CFS" : "Yard";
+  const noun = facilityNoun(kind);
+  const plural = facilityPlural(kind);
   const [search, setSearch] = useState("");
   // The form window: closed, adding (entry null) or editing an entry.
   const [form, setForm] = useState<{ entry: CfsYardEntry | null } | null>(null);
@@ -78,13 +79,13 @@ export function FacilityList({ kind, entries, loading, isAdmin, canEdit, onReque
     }
   }
 
-  const KindIcon = kind === "CFS" ? CfsIcon : YardIcon;
+  const KindIcon = kind === "CFS" ? CfsIcon : kind === "YARD" ? YardIcon : FuelIcon;
 
   return (
     <div className="flex flex-col gap-4">
       {/* Toolbar: search on the left, Add New on the right */}
       <div className="flex flex-wrap items-center gap-3">
-        <PillSearch placeholder={`Search ${noun === "CFS" ? "CFS" : "yards"} by name or address…`} value={search} onChange={setSearch} />
+        <PillSearch placeholder={`Search ${plural} by name or address…`} value={search} onChange={setSearch} />
         <div data-tour="facilities-view">
           <Segmented<FacilityView>
             value={view}
@@ -116,7 +117,7 @@ export function FacilityList({ kind, entries, loading, isAdmin, canEdit, onReque
         <EmptyState
           size="compact"
           illustration={entries.length === 0 ? "no-data" : "not-found"}
-          title={entries.length === 0 ? `No ${noun === "CFS" ? "CFS" : "yards"} yet` : "Nothing matches this search"}
+          title={entries.length === 0 ? `No ${plural} yet` : "Nothing matches this search"}
           description={entries.length === 0 ? `Press "Add New ${noun}" to add the first one.` : undefined}
         />
       ) : (
@@ -143,6 +144,9 @@ export function FacilityList({ kind, entries, loading, isAdmin, canEdit, onReque
                   </span>
                   <div className="min-w-0 flex-1 pt-0.5">
                     <p className="line-clamp-2 text-body-semibold leading-snug text-text-primary" title={entry.name}>{entry.name}</p>
+                    {entry.addedFrom && (
+                      <p className="mt-0.5 text-caption-1-regular text-warning-text" title="Typed in a fuel log, not added here. Check the name.">{entry.addedFrom}</p>
+                    )}
                     {approved && (
                       <span className="mt-1 inline-block rounded-full bg-success-surface px-2 py-0.5 text-caption-2-semibold text-success-text">Edit approved</span>
                     )}

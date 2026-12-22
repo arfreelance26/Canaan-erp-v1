@@ -22,6 +22,12 @@ type AdBlueLogFormDialogProps = {
   log?: AdBlueLog | null;
   /** An edit that goes to approval instead of saving: asks for a reason. */
   requiresApproval?: boolean;
+  /** Start from a driver's AdBlue fill (no draft is kept for it). */
+  initial?: { date: string; odometer: string; litres: string; pricePerLitre?: string };
+  title?: string;
+  /** Shown above the form (e.g. the driver's fill and its photos). */
+  header?: React.ReactNode;
+  saveLabel?: string;
 };
 
 const inputClass =
@@ -66,15 +72,20 @@ function totalOf(litres: string, price: string): string {
   return !isNaN(l) && l > 0 && !isNaN(p) && p >= 0 ? (l * p).toFixed(2) : "";
 }
 
-export function AdBlueLogFormDialog({ open, onClose, onSave, truck, manufacturer, log, requiresApproval }: AdBlueLogFormDialogProps) {
+export function AdBlueLogFormDialog({ open, onClose, onSave, truck, manufacturer, log, requiresApproval, initial, title, header, saveLabel }: AdBlueLogFormDialogProps) {
   // Lazy initializer — a fresh object per mount, with "today" computed at
   // open-time rather than once at module load.
-  const [form, setForm] = useState(() => (log ? formFromLog(log) : emptyForm()));
+  const [form, setForm] = useState(() => {
+    if (log) return formFromLog(log);
+    if (!initial) return emptyForm();
+    const price = initial.pricePerLitre ?? "";
+    return { ...emptyForm(), date: initial.date, odometer: initial.odometer, litres: initial.litres, pricePerLitre: price, totalCost: totalOf(initial.litres, price) };
+  });
   const [reason, setReason] = useState("");
 
   // Drafts are for new entries only; an edit always starts from the saved log.
   const draftKey = `erp_adblue_log_draft_${truck.id}`;
-  useFormDraft(draftKey, open && !log, form, setForm);
+  useFormDraft(draftKey, open && !log && !initial, form, setForm);
 
   // Where the pre-filled Cost Per Litre came from (shown under the field).
   const [priceSource, setPriceSource] = useState<string | null>(null);
@@ -130,13 +141,14 @@ export function AdBlueLogFormDialog({ open, onClose, onSave, truck, manufacturer
     }, reason.trim());
     setSaving(false);
     // Refused (e.g. odometer not past the last fill): keep everything typed.
-    if (!saved || log) return;
+    if (!saved || log || initial) return;
     clearFormDraft(draftKey);
     setForm(emptyForm());
   }
 
   return (
-    <Dialog tour="adblue-log" open={open} onClose={onClose} title={log ? "Edit AdBlue Log" : "Enter AdBlue Log"}>
+    <Dialog tour="adblue-log" open={open} onClose={onClose} title={title ?? (log ? "Edit AdBlue Log" : "Enter AdBlue Log")}>
+      {header}
       <div className="mb-6 flex items-center gap-3 rounded-lg border border-separator-border bg-fill-1 p-3">
         <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-surface-strong/50 text-accent-text">
           <Droplets className="h-5 w-5" />
@@ -234,7 +246,7 @@ export function AdBlueLogFormDialog({ open, onClose, onSave, truck, manufacturer
         <div className="flex justify-end gap-3 border-t border-separator-border pt-4">
           <button
             type="button"
-            onClick={() => { if (!log) clearFormDraft(draftKey); onClose(); }}
+            onClick={() => { if (!log && !initial) clearFormDraft(draftKey); onClose(); }}
             className="rounded-lg border border-border-button-default bg-background-primary-default px-4 py-2 text-body-medium text-text-primary hover:bg-fill-2"
           >
             Cancel
@@ -245,7 +257,7 @@ export function AdBlueLogFormDialog({ open, onClose, onSave, truck, manufacturer
             className="flex items-center gap-2 rounded-lg bg-accent-solid px-4 py-2 text-body-medium text-on-solid shadow-sm hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Save className="h-4 w-4" />
-            {requiresApproval ? "Submit Request" : log ? "Save Changes" : "Save AdBlue Log"}
+            {saveLabel ?? (requiresApproval ? "Submit Request" : log ? "Save Changes" : "Save AdBlue Log")}
           </button>
         </div>
       </form>

@@ -6,7 +6,7 @@ import {
   RiLoader4Line as Loader2, RiMapPin2Line as MapPinIcon, RiMap2Line as MapIcon,
   RiCloseLine as X,
 } from "@remixicon/react";
-import type { CfsYardEntry } from "@/types/cfs-yard";
+import { facilityNoun, type CfsYardEntry } from "@/types/cfs-yard";
 import { cfsYardApi, type MapPin } from "@/lib/api";
 import { Dialog } from "@/components/ui/Dialog";
 import { Field, inputClass } from "@/components/ui/Field";
@@ -35,7 +35,7 @@ const samePin = (a: MapPin | null, b: MapPin | null) =>
  * again on save.
  */
 export function FacilityFormDialog({ open, kind, entry, onClose, onSaved }: Props) {
-  const noun = kind === "CFS" ? "CFS" : "Yard";
+  const noun = facilityNoun(kind);
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
   const [pincode, setPincode] = useState("");
@@ -114,7 +114,7 @@ export function FacilityFormDialog({ open, kind, entry, onClose, onSaved }: Prop
               onChange={(e) => setName(e.target.value)}
               maxLength={200}
               className={inputClass}
-              placeholder={kind === "CFS" ? "e.g. Hari & Co. – CFS" : "e.g. Harbour Container Yard"}
+              placeholder={kind === "CFS" ? "e.g. Hari & Co. – CFS" : kind === "YARD" ? "e.g. Harbour Container Yard" : "e.g. Bharat Petroleum – Tuticorin Bypass"}
             />
           </Field>
           <Field label="Address">

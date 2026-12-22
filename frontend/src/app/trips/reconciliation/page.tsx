@@ -1,5 +1,6 @@
 "use client";
 
+import { reloadTripAndSheet } from "@/lib/trip-reload";
 import { useEffect, useState, useMemo, useRef } from "react";
 import { tripsApi, driversApi, trucksApi, customersApi, editApprovalsApi, deletionApprovalsApi, type TripEditEventRow } from "@/lib/api";
 import { useGlobalSearchQuery, containerRef } from "@/lib/trip-search";
@@ -342,6 +343,7 @@ export default function TripReconciliationPage() {
     try {
       const saved = await tripsApi.upsertSheet(selectedTrip.id, data);
       setSheets((prev) => new Map([...prev, [selectedTrip.id, saved]]));
+      void reloadTripAndSheet(selectedTrip.id, setTrips, setSheets);
       setSelectedTrip(null);
       showSuccess("Trip sheet saved successfully.");
     } catch (err: unknown) {
@@ -354,6 +356,7 @@ export default function TripReconciliationPage() {
     try {
       const updated = await tripsApi.close(bookingSheetTrip.id, data);
       setClosures((prev) => new Map([...prev, [bookingSheetTrip.id, updated]]));
+      void reloadTripAndSheet(bookingSheetTrip.id, setTrips, setSheets);
       setBookingSheetTrip(null);
       showSuccess("Booking sheet saved successfully.");
     } catch (err: unknown) {

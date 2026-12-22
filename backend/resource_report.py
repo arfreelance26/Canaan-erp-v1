@@ -126,11 +126,13 @@ def box(title, pairs):
                                        "tone": p[3] if len(p) > 3 else None} for p in pairs]}
 
 
-def table(title, columns, rows, total=None, link_col=None):
+def table(title, columns, rows, total=None, link_col=None, filter=False):
     """columns: [(heading, kind)] — kind: text|date|money|km|num|link; rows: lists of values,
-    a value may be {"v": …, "tone": "bad|warn|good"}."""
+    a value may be {"v": …, "tone": "bad|warn|good"}. filter: the Excel gets a
+    filter on the headings (one per sheet) and its totals count only the rows
+    a filter shows."""
     return {"title": title, "columns": [{"label": c[0], "kind": c[1], "pdf": c[2] if len(c) > 2 else True} for c in columns],
-            "rows": rows, "total": total, "link_col": link_col}
+            "rows": rows, "total": total, "link_col": link_col, "filter": filter}
 
 
 # ── Fleet ────────────────────────────────────────────────────────────────────
@@ -730,7 +732,7 @@ def _staff(db: Session, search: str, today: date, role: str = "", opts: dict | N
 
 ARCHIVE_TYPES = {"Driver": ("Drivers", models.Driver), "Truck": ("Trucks", models.Truck), "Staff": ("Staff", models.Staff),
                  "Customer": ("Customers", models.Customer), "Vendor": ("Vendors", models.Vendor),
-                 "CfsYardEntry": ("CFS and Yards", models.CfsYardEntry)}
+                 "CfsYardEntry": ("Facilities", models.CfsYardEntry)}
 
 
 def _archive(db: Session, search: str, today: date, role: str = "", opts: dict | None = None) -> dict:
@@ -769,7 +771,7 @@ def _archive(db: Session, search: str, today: date, role: str = "", opts: dict |
         oldest = max((r[6]["v"] for r in rows if r[6]["v"] is not None), default=None)
         by_type.append([{"v": ARCHIVE_TYPES[kind][0], "link": sheet}, len(rows), sum(1 for r in rows if r[6]["v"] is not None and r[6]["v"] <= 30), oldest])
         items.append({
-            "sheet": sheet, "title": f"Archived {ARCHIVE_TYPES[kind][0].lower()}" if kind != "CfsYardEntry" else "Archived CFS and Yards",
+            "sheet": sheet, "title": f"Archived {ARCHIVE_TYPES[kind][0].lower()}" if kind != "CfsYardEntry" else "Archived facilities (CFS, yards, fuel stations)",
             "subtitle": f"{len(rows)} in the archive · newest first",
             "boxes": [box("THIS TYPE", [("In the archive", len(rows), "num"),
                                         ("Deleted in the last 30 days", by_type[-1][2], "num"),
@@ -1054,7 +1056,11 @@ def _table(s: Sheet, r: int, t: dict) -> int:
     if not t["rows"]:
         s.put(r, 1, "Nothing to show.", color="6B7280")
         r += 1
-    elif t.get("total"):
+    if t.get("filter") and t["rows"]:
+        # Filter buttons on the headings; the headings stay in view on scroll.
+        s.ws.auto_filter.ref = f"A{first - 1}:{get_column_letter(len(cols))}{r - 1}"
+        s.ws.freeze_panes = f"A{first}"
+    if t["rows"] and t.get("total"):
         r += 1
         for c in range(1, len(cols) + 1):
             s.ws.cell(row=r, column=c).fill = _fill(TOTAL_FILL)
@@ -1063,7 +1069,9 @@ def _table(s: Sheet, r: int, t: dict) -> int:
                 continue
             if col["kind"] in ("money", "km", "num") and isinstance(v, (int, float)) and i > 0:
                 L = get_column_letter(i + 1)
-                s.put(r, i + 1, round(v, 2), formula=f"=SUM({L}{first}:{L}{r - 2})", fmt=FMT.get(col["kind"]), bold=True, fill=TOTAL_FILL)
+                # With a filter, SUBTOTAL(109) adds only the rows left showing.
+                f = f"=SUBTOTAL(109,{L}{first}:{L}{r - 2})" if t.get("filter") else f"=SUM({L}{first}:{L}{r - 2})"
+                s.put(r, i + 1, round(v, 2), formula=f, fmt=FMT.get(col["kind"]), bold=True, fill=TOTAL_FILL)
             else:
                 s.put(r, i + 1, v, bold=True, fill=TOTAL_FILL)
         r += 1
@@ -1106,7 +1114,7 @@ def build(db: Session, kind: str, search: str = "", role: str = "", **opts):
     _band(s, r, "WORTH KNOWING", 2)
     for i, n in enumerate(rep["notes"], 1):
         s.put(r + i, 1, f"{i}. {n}")
-    s.widths([30, 18, 22, 14, 13, 14, 16, 14, 16])
+    s.widths(rep.get("widths") or [30, 18, 22, 14, 13, 14, 16, 14, 16])
     s.ws.sheet_view.showGridLines = False
     sheets = [("Summary", s)]
     for it in rep["items"]:

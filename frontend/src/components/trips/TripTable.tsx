@@ -6,7 +6,7 @@ import type { Trip } from "@/types/trip";
 import type { Driver } from "@/types/driver";
 import type { Truck } from "@/types/truck";
 import type { Customer } from "@/types/customer";
-import { formatDate } from "@/lib/format-date";
+import { formatDate, formatDateTime } from "@/lib/format-date";
 import { generateLR } from "@/lib/generate-lr";
 import { stageRowClass, stageBadgeClass, type StageColor } from "@/lib/stage-colors";
 
@@ -15,6 +15,8 @@ import { RouteLine } from "@/components/trips/RouteLine";
 import { TripCategoryTag } from "@/components/trips/TripCategoryTag";
 import { getRouteStep, ROUTE_STEPS } from "@/lib/trip-stage";
 import { tripCustomerName } from "@/lib/trip-data";
+import { containerRef } from "@/lib/trip-search";
+import { ReceivedAdvanceNote } from "@/components/trips/ReceivedAdvanceNote";
 const PAGE_SIZE = 10;
 
 // Trip lifecycle → color/label for the row tint + status badge, in the
@@ -45,9 +47,11 @@ type TripTableProps = {
   emptyStateMessage?: string;
   /** A page's own buttons, after the built-in ones (In Trip Maintenance → Enter In-Trip Expenses). */
   extraActions?: (trip: Trip) => ReactNode;
+  /** A small "Started by driver" / "Completed by driver" note under the status of trips the driver started or completed in the app. */
+  showDriverStarted?: boolean;
 };
 
-export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkStarted, onMarkCompleted, onCancel, onDelete, onDeleteRequest, onCloseTrip, closedTripIds, emptyStateMessage, extraActions }: TripTableProps) {
+export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkStarted, onMarkCompleted, onCancel, onDelete, onDeleteRequest, onCloseTrip, closedTripIds, emptyStateMessage, extraActions, showDriverStarted }: TripTableProps) {
   const [page, setPage] = useState(1);
 
   if (trips.length === 0) {
@@ -105,6 +109,23 @@ export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkSta
                     <div className="flex flex-col items-start gap-1.5">
                       <span className={stageBadgeClass(stage.color)}>{stage.label}</span>
                       {routeStep !== null && <RouteLine step={routeStep} />}
+                      {showDriverStarted && trip.status === "Started" && trip.driverStartedAt && (
+                        <span className="text-caption-2-regular text-text-tertiary" title="Started by the driver in the driver app">
+                          Started by driver · {formatDateTime(trip.driverStartedAt)}
+                        </span>
+                      )}
+                      {showDriverStarted && (
+                        <ReceivedAdvanceNote
+                          received={trip.driverReceivedAdvance}
+                          endAdvance={trip.driverEndAdvance}
+                          driverAdvance={trip.driverAdvance}
+                        />
+                      )}
+                      {showDriverStarted && trip.status === "Completed" && trip.driverCompletedAt && (
+                        <span className="text-caption-2-regular text-text-tertiary" title="Completed by the driver in the driver app">
+                          Completed by driver · {formatDateTime(trip.driverCompletedAt)}
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td className="px-4 py-3 font-medium text-text-primary">{trip.truckRegistration ?? truck?.registrationNumber ?? "—"}</td>
@@ -119,13 +140,7 @@ export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkSta
                     {trip.origin} <span className="text-text-tertiary">→</span> {trip.destination}
                   </td>
                   <td className="px-4 py-3 text-text-secondary">
-                    {trip.containerSpecification === "2 X 20 FEET CONTAINERS"
-                      ? `${trip.containerNumber1} / ${trip.containerNumber2}`
-                      : trip.containerSpecification === "20 FT CONTAINER" || trip.containerSpecification === "40 FT CONTAINER"
-                      ? trip.containerNumber
-                      : trip.containerSpecification === "OPEN LOAD CARGO"
-                      ? trip.cargoReference
-                      : "—"}
+                    {containerRef(trip)}
                   </td>
                   <td className="px-4 py-3 text-text-secondary">{formatDate(trip.scheduledDate)}</td>
                   <td className="px-4 py-3 text-text-secondary">{formatDate(trip.assignedDate)}</td>

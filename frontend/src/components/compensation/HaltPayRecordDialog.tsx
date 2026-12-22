@@ -25,6 +25,9 @@ type Props = {
   trucks: Truck[];
   /** Opens Driver Compensation's "How is this Calculated?" guide on this record's tab. */
   onShowGuide?: () => void;
+  /** The page's date range: the record opens filtered to it (blank: the usual default). */
+  rangeFrom?: string;
+  rangeTo?: string;
 };
 
 type FilterMode = "all" | "thisMonth" | "custom";
@@ -72,7 +75,7 @@ type Row = {
  * Amounts come from what was saved at Close Trip: the rate is the total halt
  * compensation ÷ total halt days (the same split the Trip Sheet uses).
  */
-export function HaltPayRecordDialog({ open, onClose, driver, trips, trucks, onShowGuide }: Props) {
+export function HaltPayRecordDialog({ open, onClose, driver, trips, trucks, onShowGuide, rangeFrom, rangeTo }: Props) {
   const [closures, setClosures] = useState<Map<string, TripClosureData>>(new Map());
   const [loading, setLoading] = useState(false);
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
@@ -94,9 +97,10 @@ export function HaltPayRecordDialog({ open, onClose, driver, trips, trucks, onSh
 
   useEffect(() => {
     if (!open || !driver) return;
-    setFilterMode("all");
-    setCustomFrom("");
-    setCustomTo("");
+    // Opened from Driver Compensation: the page's date range (client, 2026-12-21).
+    setFilterMode(rangeFrom || rangeTo ? "custom" : "all");
+    setCustomFrom(rangeFrom ?? "");
+    setCustomTo(rangeTo ?? "");
     setTypeFilter("All");
     setSearch("");
     if (driverTrips.length === 0) {

@@ -20,6 +20,7 @@ UNKNOWN = "999999"
 PUBLIC = {
     ("GET", "/"),                                   # health check (internet status pill)
     ("POST", "/auth/login"),
+    ("POST", "/driver-app/login"),     # the driver app's own login
     ("GET", "/files/{entity}/{entity_id}/{field}"),  # <img src> — token comes as ?token=, checked inside
     ("GET", "/compliance-records/{record_id}/file"),  # same: ?token= checked inside
 }

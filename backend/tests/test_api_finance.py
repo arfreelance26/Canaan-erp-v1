@@ -125,36 +125,51 @@ def test_only_admin_undoes_a_renewal(api_as):
 
 
 def test_salary_record_adds_up_every_part(api, api_as, world, db):
-    """Final Net Payable = Trip Salary Record + halt pay + Cleaner Batta + Workshop Batta − Workshop Advance,
+    """Final Net Payable = Trip Salary Record + Halt Batta + Cleaner Batta + Workshop Batta − Workshop Advance,
     each part exactly what its own record shows for the period."""
     import models
     trip = sheeted_trip(api, world)
     driver_id = trip["driver_id"]
     closure = db.query(models.TripClosure).filter_by(trip_id=trip["id"]).one()
+    # The trip sheet's halt days no longer pay the driver (2026-12-22): Halt Batta is the On Halt days.
     closure.company_halt_days, closure.party_halt_days, closure.driver_halt_compensation = 1, 2, 750
+    closure.trip_completed_date = date.today()
     sheet = db.query(models.TripSheet).filter_by(trip_id=trip["id"]).one()
     sheet.trip_completed_date = date.today()  # the Trip Salary Record counts a trip by its sheet's completed date
+    db.query(models.Trip).filter_by(id=trip["id"]).update({"scheduled_date": date.today() - timedelta(days=2)})
+    vehicle = db.query(models.Trip.vehicle_id).filter_by(id=trip["id"]).scalar()
+    db.query(models.Truck).filter_by(truck_id=vehicle).update({"branch_registered_to": world.branch["name"]})   # the fees' branch
     db.commit()
-    today, yesterday = _iso(), _iso(-1)
+    today, yesterday, halt_day = _iso(), _iso(-1), _iso(-2)
+    # On Halt with no container type picked (older days, the driver app): priced at the trip's type
+    # (40 FT → the branch's 700, not 20 FT's 500). The page now asks for a type, so it goes in directly.
+    db.add(models.DriverAttendance(driver_id=driver_id, date=date.today() - timedelta(days=2), status="On Halt"))
+    db.commit()
     api.post("/attendance/drivers", json={"driver_id": driver_id, "date": yesterday, "status": "Present",
                                           "container_specification": "20 FT CONTAINER"})
     api.post("/attendance/drivers", json={"driver_id": driver_id, "date": today, "status": "On Workshop", "workshop_advance": 200})
 
-    period = {"driver_id": driver_id, "from_date": yesterday, "to_date": today}
+    period = {"driver_id": driver_id, "from_date": halt_day, "to_date": today}
     s = api.get("/finance/compensation/salary-statement", params=period)
     part = {p["key"]: p for p in s["parts"]}
-    in_period = lambda rows: [r for r in rows if yesterday <= r["date"] <= today]
+    in_period = lambda rows: [r for r in rows if halt_day <= r["date"] <= today]
     record = lambda path: sum(r["amount"] for r in in_period(api.get(f"/finance/compensation/{path}", params={"driver_id": driver_id})["rows"]))
 
     month = api.get("/finance/compensation/drivers/monthly-net-payable", params={"month": today[:7], "driver_ids": driver_id})
-    if yesterday[:7] == today[:7]:
+    if halt_day[:7] == today[:7]:
         assert part["trips"]["amount"] == month[driver_id]
     assert [r["trip_id"] for r in part["trips"]["rows"]] == [trip["trip_id"]]
-    assert part["halt"]["amount"] == 750 and part["halt"]["rows"][0]["party_days"] == 2
-    assert part["cleaner"]["amount"] == record("cleaner-batta") and part["cleaner"]["count"] == 1
+    (halt,) = part["halt"]["rows"]
+    assert halt["date"] == halt_day and halt["container_specification"] == "40 FT CONTAINER" and halt["trip_id"] == trip["trip_id"]
+    assert part["halt"]["amount"] == record("halt-batta") == 700 and part["halt"]["unit"] == "day"
+    # The trip sheet's halt days (the old way) come along for the cross-check card.
+    (sheet_halt,) = api.get("/finance/compensation/halt-batta", params={"driver_id": driver_id})["trip_halts"]
+    assert (sheet_halt["trip_id"], sheet_halt["company_days"], sheet_halt["party_days"], sheet_halt["amount"]) == (trip["trip_id"], 1, 2, 750)
+    # Cleaner: the Present day, and the On Halt day (still a cleaner day) at the trip's type.
+    assert part["cleaner"]["amount"] == record("cleaner-batta") and part["cleaner"]["count"] == 2
     assert part["workshop"]["amount"] == record("workshop-batta") and part["workshop"]["count"] == 1
     assert part["workshopAdvance"]["amount"] == record("workshop-advance") == 200 and part["workshopAdvance"]["sign"] == -1
-    expected = part["trips"]["amount"] + 750 + part["cleaner"]["amount"] + part["workshop"]["amount"] - 200
+    expected = part["trips"]["amount"] + 700 + part["cleaner"]["amount"] + part["workshop"]["amount"] - 200
     assert s["net_payable"] == round(expected, 2)
 
     before = api.get("/finance/compensation/salary-statement", params={**period, "to_date": _iso(-5), "from_date": _iso(-9)})
@@ -165,7 +180,7 @@ def test_salary_record_adds_up_every_part(api, api_as, world, db):
     from io import BytesIO
     from openpyxl import load_workbook
     wb = load_workbook(BytesIO(api.get("/finance/compensation/salary-statement/export", params=period).content))
-    assert wb.sheetnames == ["Salary Record", "Trips", "Halt Pay", "Cleaner Batta", "Workshop Batta", "Workshop Advance"]
+    assert wb.sheetnames == ["Salary Record", "Trips", "Halt Batta", "Cleaner Batta", "Workshop Batta", "Workshop Advance"]
     last = list(wb["Salary Record"].values)[-1]
     assert last[0] == "Final Net Payable" and last[3] == s["net_payable"]
 

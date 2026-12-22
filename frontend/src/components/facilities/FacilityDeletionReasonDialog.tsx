@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { RiAlertLine as AlertTriangle, RiCloseLine as X } from "@remixicon/react";
-import type { CfsYardEntry } from "@/types/cfs-yard";
+import { facilityNoun, type CfsYardEntry } from "@/types/cfs-yard";
 import { showError } from "@/lib/feedback";
 
 /**
@@ -61,7 +61,7 @@ export function FacilityDeletionReasonDialog({
 
         <div className="border-b border-separator-border bg-fill-1 px-5 py-3">
           <p className="mb-1.5 text-caption-2-semibold text-text-tertiary">Entry to delete</p>
-          <p className="text-xs text-text-primary">{entry.kind === "CFS" ? "CFS" : "Yard"} — {entry.name}</p>
+          <p className="text-xs text-text-primary">{facilityNoun(entry.kind)} — {entry.name}</p>
         </div>
 
         <div className="flex flex-col gap-4 px-5 py-5">

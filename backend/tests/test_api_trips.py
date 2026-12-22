@@ -59,6 +59,11 @@ def test_sheet_lr_verification_and_invoice(api, closed_trip):
     api.get("/trips/invoice-group", params={"invoice_no": invoice["invoice_no"]})
     api.get("/trips/invoices/next-seq", params={"invoice_type": "Tax Invoice"})
     assert invoiced["id"] == tid
+    # The invoice number comes with the trip (list and single), so the trip
+    # pages' search can find a trip by it (2026-12-21).
+    assert invoiced["invoice_no"] == invoice["invoice_no"]
+    listed = next(t for t in api.get("/trips") if t["id"] == tid)
+    assert listed["invoice_no"] == invoice["invoice_no"]
 
 
 def test_return_trip_batta_is_not_derived_from_hire(api, world, spec):

@@ -6,7 +6,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { DatePickerInput } from "@/components/ui/DatePickerInput";
 import { PillSearch } from "@/components/ui/PillSearch";
 import { ExportPreviewDialog, type PreviewSheet } from "@/components/ui/ExportPreviewDialog";
-import { financeApi, type BattaRow } from "@/lib/api";
+import { financeApi, type BattaRow, type TripHaltRow } from "@/lib/api";
 import { containerLabel } from "@/lib/halt-pay";
 import { showError } from "@/lib/feedback";
 import { cn } from "@/lib/utils";
@@ -14,10 +14,21 @@ import type { CompensationPerson } from "./CompensationTable";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
-export type BattaKind = "cleaner" | "workshop" | "workshopAdvance";
+export type BattaKind = "halt" | "cleaner" | "workshop" | "workshopAdvance";
 
 /** What differs between the daily records. */
 const KIND = {
+  halt: {
+    title: "Halt Pay Record",
+    feeLabel: "Halt Fee",
+    amountLabel: "Amount",
+    totalLabel: "Total Halt Batta",
+    totalCardLabel: "Total Halt Batta Owed",
+    empty: "No On Halt days for this driver.",
+    showVehicleType: true,
+    showFee: true,
+    load: financeApi.getDriverHaltBatta,
+  },
   cleaner: {
     title: "Cleaner Batta Record",
     feeLabel: "Cleaner Batta Fee",
@@ -60,6 +71,9 @@ type Props = {
   driver: CompensationPerson | null;
   /** Opens Driver Compensation's "How is this Calculated?" guide on this record's tab. */
   onShowGuide?: () => void;
+  /** The page's date range: the record opens filtered to it (blank: the usual default). */
+  rangeFrom?: string;
+  rangeTo?: string;
 };
 
 type FilterMode = "all" | "thisMonth" | "custom";
@@ -95,10 +109,12 @@ const STATUS_STYLE: Record<string, string> = {
  * the fee that applied that day. View-only — admins handle the payments.
  * Worked out by the backend (finance._daily_batta_rows).
  */
-export function BattaRecordDialog({ kind, open, onClose, driver, onShowGuide }: Props) {
+export function BattaRecordDialog({ kind, open, onClose, driver, onShowGuide, rangeFrom, rangeTo }: Props) {
   const cfg = KIND[kind];
   const [rows, setRows] = useState<BattaRow[]>([]);
   const [statuses, setStatuses] = useState<string[]>([]);
+  /** Halt only: the trip sheets' halt days, for the cross-check card. */
+  const [tripHalts, setTripHalts] = useState<TripHaltRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [customFrom, setCustomFrom] = useState("");
@@ -111,14 +127,20 @@ export function BattaRecordDialog({ kind, open, onClose, driver, onShowGuide }: 
 
   useEffect(() => {
     if (!open || !driverCode) return;
-    setFilterMode("all");
-    setCustomFrom("");
-    setCustomTo("");
+    // Opened from Driver Compensation: the page's date range (client, 2026-12-21).
+    setFilterMode(rangeFrom || rangeTo ? "custom" : "all");
+    setCustomFrom(rangeFrom ?? "");
+    setCustomTo(rangeTo ?? "");
     setSearch("");
     setRows([]);
+    setTripHalts([]);
     setLoading(true);
     cfg.load(driverCode)
-      .then((res) => { setRows(res.rows); setStatuses(res.statuses); })
+      .then((res) => {
+        setRows(res.rows);
+        setStatuses(res.statuses);
+        setTripHalts((res as { trip_halts?: TripHaltRow[] }).trip_halts ?? []);
+      })
       .catch(() => showError(`Could not load the ${cfg.title}.`))
       .finally(() => setLoading(false));
   }, [open, driverCode, cfg]);
@@ -140,6 +162,20 @@ export function BattaRecordDialog({ kind, open, onClose, driver, onShowGuide }: 
   }, [rows, filterMode, customFrom, customTo, search]);
 
   const total = visible.reduce((s, r) => s + r.amount, 0);
+
+  // Halt: the trip sheets' halt days in the same period (by the trip's completed
+  // date) - how halt was paid before 2026-12-22 - to cross-check the On Halt days.
+  const sheetHalts = useMemo(() => {
+    if (kind !== "halt") return null;
+    const { from, to } = filterMode === "all" ? { from: "", to: "" }
+      : filterMode === "thisMonth" ? thisMonthRange() : { from: customFrom, to: customTo };
+    const inRange = tripHalts.filter((t) => t.date && (!from || t.date >= from) && (!to || t.date <= to));
+    return {
+      trips: inRange.length,
+      days: inRange.reduce((s, t) => s + t.company_days + t.party_days, 0),
+      pay: inRange.reduce((s, t) => s + t.amount, 0),
+    };
+  }, [kind, tripHalts, filterMode, customFrom, customTo]);
   const missing = visible.filter((r) => r.note).length;
   const fileBase = `${cfg.title.replace(/\s+/g, "_")}_${(driver?.name ?? "Driver").replace(/\s+/g, "_")}_${filterMode}`;
 
@@ -298,7 +334,7 @@ export function BattaRecordDialog({ kind, open, onClose, driver, onShowGuide }: 
             </div>
 
             {/* Summary */}
-            <div className={cn("grid grid-cols-1 gap-3", cfg.showFee ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
+            <div className={cn("grid grid-cols-1 gap-3", sheetHalts ? "sm:grid-cols-2 lg:grid-cols-4" : cfg.showFee ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
               <div className="rounded-xl border border-separator-border bg-background-primary-default px-4 py-3">
                 <p className="text-caption-2-semibold text-text-tertiary">Days counted</p>
                 <p className="mt-1 text-title-3-semibold tabular-nums text-text-primary">{visible.length}</p>
@@ -309,6 +345,22 @@ export function BattaRecordDialog({ kind, open, onClose, driver, onShowGuide }: 
                     Days without a fee
                   </p>
                   <p className={cn("mt-1 text-title-3-semibold tabular-nums", missing > 0 ? "text-warning-text" : "text-text-primary")}>{missing}</p>
+                </div>
+              )}
+              {sheetHalts && (
+                <div
+                  className={cn("rounded-xl border px-4 py-3", sheetHalts.days !== visible.length ? "border-warning-border bg-warning-surface/60" : "border-separator-border bg-background-primary-default")}
+                  title="The halt days entered on the trip sheets (Close Trip → Halt Information) for trips completed in this period, and the pay worked out there. Shown to check against the On Halt days; the driver is paid on the On Halt days."
+                >
+                  <p className={cn("text-caption-2-semibold", sheetHalts.days !== visible.length ? "text-warning-text" : "text-text-tertiary")}>
+                    Halt days on trip sheets
+                  </p>
+                  <p className={cn("mt-1 text-title-3-semibold tabular-nums", sheetHalts.days !== visible.length ? "text-warning-text" : "text-text-primary")}>
+                    {sheetHalts.days}
+                  </p>
+                  <p className="mt-0.5 text-caption-1-regular text-text-secondary">
+                    {sheetHalts.trips} {sheetHalts.trips === 1 ? "trip" : "trips"} · {fmtCur(sheetHalts.pay)}
+                  </p>
                 </div>
               )}
               <div className="rounded-xl bg-accent-solid px-4 py-3">

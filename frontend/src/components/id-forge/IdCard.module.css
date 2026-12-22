@@ -1,0 +1,231 @@
+/* ID Forge card. Printed artwork, so it uses the brand's own colours
+   (like the invoices), not the app's screen tokens.
+   Real size: 54 × 85.6 mm (CR80 portrait). 1 --u = 1 mm on screen at scale 1. */
+.card {
+  --u: 6px;
+  --navy: #1f3354;
+  --navy-deep: #16253f;
+  --gold: #c9a23a;
+  --gold-soft: #e3c46a;
+  --gold-ink: #a8862b; /* gold dark enough to read as small text on white */
+  --ink: #1f3354;
+  --ink-soft: #5b6b85;
+  width: calc(54 * var(--u));
+  height: calc(85.6 * var(--u));
+  border-radius: calc(3.2 * var(--u));
+  overflow: hidden;
+  position: relative;
+  font-family: inherit;
+  box-shadow: 0 1px 2px rgba(22, 37, 63, 0.12), 0 12px 32px -12px rgba(22, 37, 63, 0.35);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.card, .card * { box-sizing: border-box; }
+
+/* ── Front ─────────────────────────────────────────────── */
+.front { background: #fff; color: var(--ink); }
+
+/* Company logo (watermark-free copy of companylogo.png, trimmed). */
+.frontLogo {
+  display: block;
+  width: calc(25 * var(--u));
+  height: auto;
+  margin: calc(3.6 * var(--u)) auto 0;
+}
+
+.photoWrap {
+  margin: calc(3 * var(--u)) auto 0;
+  width: calc(20 * var(--u));
+  height: calc(24 * var(--u));
+  border-radius: calc(2.4 * var(--u));
+  padding: calc(0.6 * var(--u));
+  background: linear-gradient(160deg, var(--gold-soft), var(--gold));
+}
+.photo {
+  width: 100%;
+  height: 100%;
+  border-radius: calc(1.9 * var(--u));
+  object-fit: cover;
+  background: #eef1f6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #a3aec0;
+}
+.photo svg { width: 55%; height: 55%; }
+
+.name {
+  margin-top: calc(2.4 * var(--u));
+  text-align: center;
+  font-size: calc(3.6 * var(--u));
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  padding: 0 calc(3 * var(--u));
+  color: var(--navy);
+}
+.designation {
+  margin-top: calc(0.8 * var(--u));
+  text-align: center;
+  font-size: calc(2.2 * var(--u));
+  font-weight: 600;
+  color: var(--gold-ink);
+}
+
+/* The navy panel: its curved top follows the bow of the logo. */
+.panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(31 * var(--u));
+  color: #fff;
+}
+.panelCurve { position: absolute; left: 0; top: 0; width: 100%; height: calc(7.4 * var(--u)); display: block; max-width: none; }
+.panelBody {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(6.8 * var(--u));
+  bottom: 0;
+  background: var(--navy);
+  padding: calc(1.8 * var(--u)) calc(4.5 * var(--u)) calc(2.6 * var(--u));
+  display: flex;
+  gap: calc(3 * var(--u));
+}
+.details { flex: 1; display: flex; flex-direction: column; gap: calc(1.9 * var(--u)); min-width: 0; }
+.label {
+  font-size: calc(1.35 * var(--u));
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.62);
+  line-height: 1.2;
+  margin-bottom: calc(0.65 * var(--u));
+}
+.value {
+  font-size: calc(2.2 * var(--u));
+  font-weight: 600;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+/* Right column: a slim blood group strip, then the seal above Issuing Authority. */
+.side {
+  flex: none;
+  width: calc(15 * var(--u));
+  display: flex;
+  flex-direction: column;
+  /* The strip at the top, the seal at the bottom: the space left goes between. */
+  justify-content: space-between;
+  gap: calc(1 * var(--u));
+}
+.blood {
+  height: calc(4.6 * var(--u));
+  border-radius: calc(1.3 * var(--u));
+  border: calc(0.3 * var(--u)) solid var(--gold);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(1 * var(--u));
+  /* A little more room below: the PDF export (html2canvas) draws text a touch lower. */
+  padding: 0 calc(1.3 * var(--u)) calc(0.2 * var(--u));
+}
+.bloodLabel { font-size: calc(1.05 * var(--u)); font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--gold-soft); line-height: 1.15; }
+.bloodValue { font-size: calc(2.8 * var(--u)); font-weight: 800; line-height: 1.2; color: #fff; white-space: nowrap; }
+
+/* The seal sits on a white tile, like a stamp on paper, so the usual blue
+   or violet seal ink reads on the navy. Its window is 14 × 9.4 mm
+   (SEAL_FRAME in PhotoAdjuster: the adjuster's frame has the same shape). */
+.authority { display: flex; flex-direction: column; align-items: center; gap: calc(0.6 * var(--u)); }
+.seal {
+  width: 100%;
+  height: calc(10.4 * var(--u));
+  border-radius: calc(1.6 * var(--u));
+  background: #fff;
+  padding: calc(0.5 * var(--u));
+}
+.seal img { display: block; width: 100%; height: 100%; object-fit: contain; max-width: none; }
+.sealEmpty {
+  background: transparent;
+  border: calc(0.25 * var(--u)) dashed rgba(227, 196, 106, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(1.3 * var(--u));
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.45);
+}
+.authorityLabel {
+  font-size: calc(1.2 * var(--u));
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--gold-soft);
+}
+
+/* ── Back ──────────────────────────────────────────────
+   Mirrors the front: white top for the logo (its lettering is navy),
+   the gold curve flipped, and a navy panel with the contact details. */
+.back { background: #fff; color: var(--ink); text-align: center; }
+
+.backTop { padding: calc(6 * var(--u)) calc(4.5 * var(--u)) 0; }
+.backLogo { display: block; width: calc(32 * var(--u)); height: auto; margin: 0 auto; }
+.backName {
+  margin-top: calc(3.6 * var(--u));
+  font-size: calc(2.5 * var(--u));
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--navy);
+}
+.motto {
+  margin-top: calc(1 * var(--u));
+  font-size: calc(1.45 * var(--u));
+  font-weight: 600;
+  color: var(--gold-ink);
+  letter-spacing: 0.12em;
+}
+
+.backPanel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(44 * var(--u));
+  color: #fff;
+}
+.backBody {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(6.8 * var(--u));
+  bottom: 0;
+  background: var(--navy);
+  padding: calc(2.6 * var(--u)) calc(5 * var(--u)) calc(3.6 * var(--u));
+  display: flex;
+  flex-direction: column;
+}
+
+.contact { display: flex; flex-direction: column; gap: calc(1.9 * var(--u)); width: 100%; text-align: left; }
+.contactRow { display: flex; gap: calc(1.8 * var(--u)); align-items: flex-start; }
+.contactRow svg { flex: none; width: calc(2.6 * var(--u)); height: calc(2.6 * var(--u)); color: var(--gold); margin-top: calc(0.1 * var(--u)); }
+.contactText { font-size: calc(1.75 * var(--u)); line-height: 1.4; color: rgba(255, 255, 255, 0.92); }
+
+.returnNote {
+  margin-top: auto;
+  font-size: calc(1.45 * var(--u));
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+/* Edit Profile's seal adjuster: a white frame, like the seal's tile on the card.
+   (Doubled class: wins over the frame's own background class.) */
+.sealFrame.sealFrame { background: #fff; }

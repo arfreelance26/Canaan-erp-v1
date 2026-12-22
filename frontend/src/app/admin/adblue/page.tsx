@@ -2,10 +2,11 @@
 
 import { useAuth } from "@/context/AuthContext";
 import { useEffect, useState } from "react";
-import { RiDropLine as Droplets, RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiLoader4Line as Loader2, RiTruckLine as TruckIcon, RiDashboard3Line as Gauge, RiMapPin2Line as MapPin, RiHistoryLine as History, RiStickyNoteLine as NotebookPen, RiBuilding3Line as Factory } from "@remixicon/react";
-import { adblueApi, adblueLogsApi, trucksApi, type AdBlueManufacturer, type AdBlueLogEditEventRow } from "@/lib/api";
+import { RiDropLine as Droplets, RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiLoader4Line as Loader2, RiTruckLine as TruckIcon, RiHistoryLine as History, RiBuilding3Line as Factory, RiSmartphoneLine as PhoneIcon } from "@remixicon/react";
+import { adblueApi, adblueLogsApi, driverAdBlueApi, trucksApi, type AdBlueManufacturer, type AdBlueLogEditEventRow, type AdBlueStats } from "@/lib/api";
 import type { Truck } from "@/types/truck";
-import { getTyreLayout } from "@/lib/tyre-layouts";
+import { TruckViewToggle, useTruckView } from "@/components/fleet/TruckTiles";
+import { AdBlueTruckTiles } from "@/components/fleet/AdBlueTruckTiles";
 import { showError, showSuccess } from "@/lib/feedback";
 import { Dialog } from "@/components/ui/Dialog";
 import { TruckManufacturersDialog, manufacturerRate } from "@/components/fleet/TruckManufacturersDialog";
@@ -21,10 +22,11 @@ import { formatDateTime, inDateRange } from "@/lib/format-date";
 import { EmptyState } from "@/components/ui/EmptyState";
 import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
-import { hasRole } from "@/lib/roles";
+import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const AdBlueLogFormDialog = dynamic(() => import("@/components/fleet/AdBlueLogFormDialog").then((m) => m.AdBlueLogFormDialog));
+const DriverFuelFillsDialog = dynamic(() => import("@/components/maintenance/DriverFuelFillsDialog").then((m) => m.DriverFuelFillsDialog));
 const AdBlueHistoryViewDialog = dynamic(() => import("@/components/fleet/AdBlueHistoryViewDialog").then((m) => m.AdBlueHistoryViewDialog));
 const EDIT_EVENT_ICON: Record<AdBlueLogEditEventRow["event"], typeof Plus> = {
   "Log Created": Plus,
@@ -61,6 +63,9 @@ export default function AdblueManagementPage() {
   const [editHistoryLoading, setEditHistoryLoading] = useState(false);
   const [editHistorySearch, setEditHistorySearch] = useState("");
   const [manufacturersOpen, setManufacturersOpen] = useState(false);
+  // Cards or List, like Truck's Fuel History (remembered per browser).
+  const [view, setView] = useTruckView("adblue-history");
+  const [stats, setStats] = useState<Record<string, AdBlueStats> | null>(null);
 
   // Fetched fresh every time it's opened.
   function openEditHistory() {
@@ -77,6 +82,15 @@ export default function AdblueManagementPage() {
 
   // View History dialog
   const [historyTruck, setHistoryTruck] = useState<Truck | null>(null);
+
+  // AdBlue fills drivers sent from the app, waiting to be added (Driver Fills).
+  const [driverFillsOpen, setDriverFillsOpen] = useState(false);
+  const [driverFillsWaiting, setDriverFillsWaiting] = useState(0);
+  const [driverFillsKey, setDriverFillsKey] = useState(0);
+  useEffect(() => {
+    driverAdBlueApi.list().then((rows) => setDriverFillsWaiting(rows.length)).catch(() => {});
+  }, [driverFillsKey]);
+  useWebSocketEvent("driver_adblue_updated", () => setDriverFillsKey((k) => k + 1));
 
   /** True when saved — the form keeps what was typed if the server refuses it. */
   async function handleSaveAdBlueLog(log: Omit<AdBlueLog, "id" | "createdAt" | "enteredByName" | "version">): Promise<boolean> {
@@ -101,12 +115,13 @@ export default function AdblueManagementPage() {
       .finally(() => setLoading(false));
   }, [reloadKey]);
 
-  // The logs are only needed to work out which trucks were filled in the date range.
+  // Every log: each card's last fill, and which trucks were filled in the date range.
+  // The km per litre comes worked out from the server (the Running Cost figure).
   const hasRange = Boolean(exportFrom || exportTo);
   useEffect(() => {
-    if (!hasRange) return;
-    adblueLogsApi.listLogs().then(setAdblueLogs).catch(() => {});
-  }, [hasRange, reloadKey]);
+    adblueLogsApi.listLogs().then(setAdblueLogs).catch(() => setAdblueLogs([]));
+    adblueApi.getAllStats().then(setStats).catch(() => setStats({}));
+  }, [reloadKey]);
 
   // The API cache answers instantly and refreshes in the background; show the fresher copy when it lands.
   useEffect(() => onRevalidated(() => setReloadKey((k) => k + 1)), []);
@@ -122,16 +137,14 @@ export default function AdblueManagementPage() {
   const otherTrucks = trucks.filter((t) => !knownManufacturers.has((t.manufacturer ?? "").trim().toLowerCase()) && matches(t));
 
   const renderGrid = (list: Truck[]) => (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      {list.map((truck) => (
-        <TruckCard
-          key={truck.id}
-          truck={truck}
-          onViewHistory={() => setHistoryTruck(truck)}
-          onEnterLog={() => setLogTarget(truck)}
-        />
-      ))}
-    </div>
+    <AdBlueTruckTiles
+      trucks={list}
+      view={view}
+      logs={adblueLogs}
+      stats={stats}
+      onViewHistory={setHistoryTruck}
+      onEnterLog={setLogTarget}
+    />
   );
 
   return (
@@ -148,6 +161,17 @@ export default function AdblueManagementPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setDriverFillsOpen(true)}
+            className="flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-border-button-default bg-background-primary-default px-4 text-body-semibold text-text-primary shadow-sm transition duration-300 hover:bg-fill-2"
+          >
+            <PhoneIcon className="h-4 w-4" />
+            Driver Fills
+            {driverFillsWaiting > 0 && (
+              <span className="ml-0.5 rounded-full bg-warning-solid px-1.5 py-0.5 text-caption-2-semibold text-on-solid">{driverFillsWaiting}</span>
+            )}
+          </button>
         {isAdmin && (
 <button
           type="button"
@@ -172,6 +196,7 @@ export default function AdblueManagementPage() {
       {/* Toolbar: search on the left, date range + download on the right */}
       <div className="flex flex-wrap items-center gap-3">
         <PillSearch placeholder="Search trucks..." value={searchQuery} onChange={setSearchQuery} />
+        <TruckViewToggle view={view} onChange={setView} />
         <div className="ml-auto flex flex-wrap items-center gap-3">
           <DateRangePill from={exportFrom} to={exportTo} onFromChange={setExportFrom} onToChange={setExportTo} />
           {/* The designed report (record_reports.py). */}
@@ -268,6 +293,17 @@ export default function AdblueManagementPage() {
         />
       )}
 
+      {driverFillsOpen && (
+        <DriverFuelFillsDialog
+          open
+          fluid="ADBLUE"
+          manufacturers={manufacturers}
+          onClose={() => setDriverFillsOpen(false)}
+          trucks={trucks}
+          onChanged={() => { setDriverFillsKey((k) => k + 1); setReloadKey((k) => k + 1); }}
+        />
+      )}
+
       <TruckManufacturersDialog
         open={manufacturersOpen}
         onClose={() => setManufacturersOpen(false)}
@@ -340,102 +376,6 @@ export default function AdblueManagementPage() {
           })()}
         </div>
       </Dialog>
-    </div>
-  );
-}
-
-function totalTyresFromLayout(id: string): number {
-  return id.split("+").reduce((sum, part) => sum + (parseInt(part) || 0), 0);
-}
-
-function TruckCard({
-  truck,
-  onViewHistory,
-  onEnterLog,
-}: {
-  truck: Truck;
-  onViewHistory: () => void;
-  onEnterLog: () => void;
-}) {
-  const { user: authUser } = useAuth();
-  const isAdmin = authUser?.softwareDesignation === "Admin";
-  // AdBlue history is open to the Maintenance team as well as Admin.
-  const canViewAdblueHistory = isAdmin || hasRole(authUser?.softwareDesignation, "Maintenance");
-  const layout = truck.tyreLayout ? getTyreLayout(truck.tyreLayout) : null;
-  const totalTyres = layout ? totalTyresFromLayout(layout.id) : null;
-
-  return (
-    <div className="flex flex-col gap-3 rounded-xl border border-separator-border bg-background-primary-default p-4 shadow-sm transition hover:border-accent-border hover:shadow-md">
-      {/* Top row: reg number + truck ID */}
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <p className="text-body-semibold text-text-primary">{truck.registrationNumber || "—"}</p>
-          <p className="mt-0.5 text-caption-2-medium text-text-tertiary">{truck.truckId}</p>
-        </div>
-        {truck.truckType && (
-          <span className="shrink-0 rounded-full bg-accent-surface px-2 py-0.5 text-caption-2-semibold uppercase text-accent-text">
-            {truck.truckType}
-          </span>
-        )}
-      </div>
-
-      {/* Model name */}
-      {truck.modelName && (
-        <p className="text-[12px] font-semibold text-text-primary">{truck.modelName}</p>
-      )}
-
-      {/* Details row */}
-      <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-        {truck.odometer && (
-          <div className="flex items-center gap-1 text-[11px] text-text-secondary">
-            <Gauge className="h-3 w-3 text-text-tertiary" />
-            {parseInt(truck.odometer).toLocaleString()} km
-          </div>
-        )}
-        {truck.branchRegisteredTo && (
-          <div className="flex items-center gap-1 text-[11px] text-text-secondary">
-            <MapPin className="h-3 w-3 text-text-tertiary" />
-            {truck.branchRegisteredTo}
-          </div>
-        )}
-        {truck.yearOfManufacture && (
-          <div className="text-[11px] text-text-secondary">
-            {truck.yearOfManufacture}
-          </div>
-        )}
-      </div>
-
-      {/* Tyre layout */}
-      {layout && (
-        <div className="flex items-center gap-2">
-          <span className="rounded-md bg-fill-2 px-2 py-0.5 text-caption-2-semibold text-text-secondary">
-            {layout.id}
-          </span>
-          <span className="text-[11px] text-text-secondary">{totalTyres} tyres total</span>
-        </div>
-      )}
-
-      {/* Actions */}
-      <div className="mt-1 flex gap-2 border-t border-separator-border pt-3">
-        {canViewAdblueHistory && (
-<button
-          type="button"
-          onClick={onViewHistory}
-          className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-separator-border py-1.5 text-caption-2-semibold text-text-secondary transition hover:border-accent-border hover:bg-accent-surface-strong hover:text-accent-text"
-        >
-          <History className="h-3.5 w-3.5" />
-          View History
-        </button>
-)}
-        <button
-          type="button"
-          onClick={onEnterLog}
-          className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent-solid py-1.5 text-caption-2-semibold text-on-solid transition hover:bg-accent-solid-hover"
-        >
-          <NotebookPen className="h-3.5 w-3.5" />
-          Enter Log
-        </button>
-      </div>
     </div>
   );
 }

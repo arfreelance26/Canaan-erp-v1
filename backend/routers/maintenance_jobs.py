@@ -570,13 +570,17 @@ def close_job(job_id: int, body: CloseIn, db: Session = Depends(get_db), user: T
     if job.status != "Active":
         raise HTTPException(409, f"{label} is {job.status}, not in progress. The list has been refreshed.")
     today = today_ist()
-    gaps = missing_days(job, today)
+    # Any end date from the start date on (2026-12-21, user's call; before: any
+    # date). Daily notes are needed only up to the end date: a truck that left
+    # on the 12th needs no notes for the days after it.
+    if body.end_date.year < 2000:
+        raise HTTPException(422, "Check the Maintenance End Date.")
+    if job.start_date and body.end_date < job.start_date:
+        raise HTTPException(422, f"The Maintenance End Date can't be before it started ({job.start_date.strftime('%d-%m-%Y')}).")
+    gaps = [d for d in missing_days(job, today) if d <= body.end_date]
     if gaps:
         days = ", ".join(d.strftime("%d-%m-%Y") for d in gaps)
         raise HTTPException(409, f"{label} can't be closed yet: no daily note for {days}. Write {'it' if len(gaps) == 1 else 'them'} first (Log Note).")
-    # Any end date may be picked (2026-12-12, user's call); only a typo year is refused.
-    if body.end_date.year < 2000:
-        raise HTTPException(422, "Check the Maintenance End Date.")
     if body.end_odometer < job.odometer:
         raise HTTPException(422, f"The odometer when it left can't be below the reading during the repair ({job.odometer:,} km).")
 

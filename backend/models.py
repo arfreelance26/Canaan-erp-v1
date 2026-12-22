@@ -610,6 +610,19 @@ class Trip(Base):
         nullable=False,
         default="Assigned",
     )
+    # When the driver pressed "Mark as Started" in the driver app (UTC). NULL
+    # when the office started it (or it isn't started). Shown as a small note
+    # on Assign Trips.
+    driver_started_at = Column(DateTime, nullable=True)
+    driver_completed_at = Column(DateTime, nullable=True)   # driver pressed Mark as Trip Completed in the app
+    # Start Trip in the driver app: the advance the driver says he received (₹).
+    # Shown beside Driver Advance; a different amount is flagged (user, 2026-12-20).
+    driver_received_advance = Column(Numeric(10, 2), nullable=True)
+    # Complete Trip: the driver confirms the advance again (₹, user 2026-12-20).
+    driver_end_advance = Column(Numeric(10, 2), nullable=True)
+    # Days the driver marked On Halt in the driver app while this trip was under
+    # way (+1 each time). Shown on Close Trip as information (user, 2026-12-21).
+    driver_halt_days = Column(Integer, nullable=True)
     assigned_date = Column(Date)
     # Booking Information
     booking_reference_no = Column(String(50), unique=True, nullable=False)
@@ -1089,6 +1102,24 @@ class DriverAttendanceEditEvent(Base):
     actor_name = Column(String(100), nullable=False)
     actor_role = Column(String(50), nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class DriverAttendancePhoto(Base):
+    """The selfie (and where he was) a driver sent with I'm Present in the app
+    (2026-12-21). Shown as "Proof" on Driver Attendance. Kept by driver and day,
+    so it stays even if the office changes that day's status; the newest row
+    counts."""
+    __tablename__ = "driver_attendance_photos"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    driver_id = Column(String(20), nullable=False, index=True)
+    date = Column(Date, nullable=False, index=True)
+    status = Column(String(20), nullable=True)      # what he marked with it
+    photo = deferred(Column(LargeBinary(length=26214400), nullable=False))
+    photo_size = Column(Integer, nullable=False)
+    latitude = Column(Numeric(9, 6), nullable=True)
+    longitude = Column(Numeric(9, 6), nullable=True)
+    accuracy_m = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
 
 
 class DriverAttendanceLateEntryLog(Base):
@@ -2180,8 +2211,11 @@ class CfsYardEntry(Base):
     __tablename__ = "cfs_yard_entries"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    kind = Column(Enum("CFS", "YARD"), nullable=False)
+    # FUEL: a fuel station (2026-12-20) - the Fuel Station list on fuel logs; never a trip place.
+    kind = Column(Enum("CFS", "YARD", "FUEL"), nullable=False)
     name = Column(String(200), nullable=False)
+    # A fuel station typed in a fuel log, not added on Our Facilities: "Added from a fuel log by X".
+    added_from = Column(String(200), nullable=True)
     address = Column(String(500), nullable=True)      # Our Facilities: optional street address
     lat = Column(Numeric(9, 6), nullable=True)         # Our Facilities: optional map pin (both or neither)
     # Optional PIN code: the facility shows up when a PIN is typed in a place box (places.search_pin).
@@ -2670,6 +2704,96 @@ class TripRecheckEvent(Base):
 # field-level diff) — see TripRecheckEvent above for the same pattern used
 # for the Auditor recheck workflow.
 # ---------------------------------------------------------------------------
+
+class TripDriverReading(Base):
+    """The odometer a driver gave in the app when starting a trip (2026-12-15):
+    a typed km, a photo, or both. Shown on the Trip Sheet above Start KM. Rows
+    are kept as history; the Trip Sheet shows the newest one while the trip
+    still carries driver_started_at."""
+    __tablename__ = "trip_driver_readings"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(8), nullable=False, default="start")   # "start", "end", or "sheet" (Trip Sheet photo)
+    km = Column(Integer, nullable=True)
+    # The typed km looked wrong and the driver said it was correct: "low"
+    # (below ref_km, the reading it was checked against) or "high" (far above).
+    km_check = Column(String(8), nullable=True)
+    ref_km = Column(Integer, nullable=True)
+    photo = deferred(Column(LargeBinary(length=26214400), nullable=True))
+    photo_size = Column(Integer, nullable=True)
+    driver_id = Column(String(50), nullable=True)
+    driver_name = Column(String(100), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+
+class TripDriverExpense(Base):
+    """One payment a driver recorded in the app's Update Expenses while the trip
+    was Started (2026-12-15): which expense and how much (whole rupees). The app
+    adds them up per expense. While the trip is Started the driver may change
+    the amount (each change kept in edits) or remove it (kept, with removed_at).
+    Not copied into the Trip Sheet (user's plan)."""
+    __tablename__ = "trip_driver_expense_entries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(20), nullable=False)
+    amount = Column(Integer, nullable=False)
+    driver_id = Column(String(50), nullable=True)
+    driver_name = Column(String(100), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    removed_at = Column(DateTime, nullable=True)
+    edits = Column(JSON, nullable=True)       # [{"old": 200, "new": 150, "at": iso}] oldest first
+
+
+class DriverFuelFill(Base):
+    """A diesel fill a driver sent from the app's Fuel tab (2026-12-19), for any
+    company truck, at any time: the odometer km and litres typed, plus three
+    photos - the odometer, the pump's screen and the payment bill.
+
+    Nothing here counts in Fuel History until the office adds it: from Fuel
+    History ("Driver fills to check") or from the Trip Sheet's "Use these".
+    fuel_log_id then points at the Fuel History row (a plain id: fuel logs are
+    hard-deleted, and a deleted one puts the fill back on the to-check list).
+    trip_id is the truck's trip under way when the fill was sent, if any."""
+    __tablename__ = "driver_fuel_fills"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    # DIESEL or ADBLUE (the app's AdBlue tab, 2026-12-20: the same flow). For
+    # ADBLUE, fuel_log_id points at an AdBlue History row (adblue_logs) instead.
+    fluid = Column(String(8), nullable=False, default="DIESEL", server_default="DIESEL", index=True)
+    truck_id = Column(Integer, ForeignKey("trucks.id", ondelete="CASCADE"), nullable=False, index=True)
+    trip_id = Column(Integer, ForeignKey("trips.id", ondelete="SET NULL"), nullable=True, index=True)
+    odometer = Column(Integer, nullable=False)
+    litres = Column(Numeric(10, 2), nullable=False)
+    # The rupees on the bill, typed by the driver (NULL on fills sent before it was asked).
+    amount = Column(Numeric(10, 2), nullable=True)
+    # The diesel rate per litre the driver typed (NULL on fills sent before it was asked).
+    rate = Column(Numeric(8, 2), nullable=True)
+    # The typed km looked wrong and the driver said it was correct: "low" (below
+    # ref_km, the truck's last known reading) or "high" (far above it).
+    km_check = Column(String(8), nullable=True)
+    ref_km = Column(Integer, nullable=True)
+    odometer_photo = deferred(Column(LargeBinary(length=26214400), nullable=False))
+    pump_photo = deferred(Column(LargeBinary(length=26214400), nullable=False))
+    bill_photo = deferred(Column(LargeBinary(length=26214400), nullable=False))
+    driver_id = Column(String(50), nullable=True)
+    driver_name = Column(String(100), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    fuel_log_id = Column(Integer, nullable=True, index=True)
+    added_by = Column(String(100), nullable=True)
+    added_at = Column(DateTime, nullable=True)
+    # The office decided not to use it (a duplicate, a wrong photo), and why.
+    dismissed_at = Column(DateTime, nullable=True)
+    dismissed_by = Column(String(100), nullable=True)
+    dismiss_reason = Column(String(300), nullable=True)
+    # The office corrected the km/litres/rate/amount after looking at the photos
+    # (2026-12-20): who and when, and what the driver first sent
+    # ({"odometer", "litres", "rate", "amount"}, kept from the first edit).
+    edited_by = Column(String(100), nullable=True)
+    edited_at = Column(DateTime, nullable=True)
+    driver_values = Column(JSON, nullable=True)
+
 
 class TripEditEvent(Base):
     __tablename__ = "trip_edit_events"
@@ -3255,3 +3379,20 @@ class GeoUsage(Base):
     kind = Column(String(20), nullable=False)
     credits = Column(Integer, nullable=False, default=1)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False, index=True)
+
+
+# ---------------------------------------------------------------------------
+# ID Forge — pictures printed on every ID card (Tools → ID Forge, Admin)
+# ---------------------------------------------------------------------------
+
+class IdCardAsset(Base):
+    """A picture on every ID card, set in Edit Profile. key "seal": the company
+    seal on the front, above Issuing Authority (2026-12-22). The text details
+    stay in app_settings; a picture is too big for that table."""
+    __tablename__ = "id_card_assets"
+
+    key = Column(String(32), primary_key=True)
+    # A data: URL (PNG or JPEG). length > 65535 makes MySQL use MEDIUMTEXT.
+    value = Column(Text(length=5_000_000), nullable=False)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc),
+                        onupdate=lambda: datetime.now(timezone.utc), nullable=False)

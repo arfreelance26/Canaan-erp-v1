@@ -21,6 +21,9 @@ type Props = {
   trucks: Truck[];
   /** Opens Driver Compensation's "How is this Calculated?" guide on this record's tab. */
   onShowGuide?: () => void;
+  /** The page's date range: the record opens filtered to it (blank: the usual default). */
+  rangeFrom?: string;
+  rangeTo?: string;
 };
 
 type FilterMode = "all" | "thisMonth" | "custom";
@@ -74,7 +77,7 @@ type Row = {
   excludedFromTotal: boolean;
 };
 
-export function SalaryRecordDialog({ open, onClose, driver, trips, trucks, onShowGuide }: Props) {
+export function SalaryRecordDialog({ open, onClose, driver, trips, trucks, onShowGuide, rangeFrom, rangeTo }: Props) {
   const [sheets, setSheets] = useState<Map<string, TripSheetData>>(new Map());
   const [loading, setLoading] = useState(false);
 
@@ -104,9 +107,10 @@ export function SalaryRecordDialog({ open, onClose, driver, trips, trucks, onSho
 
   useEffect(() => {
     if (open) {
-      setFilterMode("all");
-      setCustomFrom("");
-      setCustomTo("");
+      // Opened from Driver Compensation: the page's date range (client, 2026-12-21).
+      setFilterMode(rangeFrom || rangeTo ? "custom" : "all");
+      setCustomFrom(rangeFrom ?? "");
+      setCustomTo(rangeTo ?? "");
     }
   }, [open]);
 

@@ -470,7 +470,7 @@ export default function SheetCollectionPage() {
           <ul className="flex flex-col gap-0.5 pl-6 text-caption-1-medium text-purple-text">
             {trips.filter((t) => t.tripSheetRejected).slice(0, 5).map((t) => (
               <li key={t.id}>
-                <span className="font-semibold">{t.tripId}</span>{t.vehicleId ? ` · ${t.vehicleId}` : ""} · &ldquo;{t.tripSheetRejectReason}&rdquo;
+                <span className="font-semibold">{t.tripId}</span>{t.truckRegistration || t.vehicleId ? ` · ${t.truckRegistration || t.vehicleId}` : ""} · &ldquo;{t.tripSheetRejectReason}&rdquo;
                 {t.tripSheetRejectedBy ? ` · by ${t.tripSheetRejectedBy}` : ""}
               </li>
             ))}

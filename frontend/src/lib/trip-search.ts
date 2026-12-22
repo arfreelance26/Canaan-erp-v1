@@ -16,13 +16,17 @@ export function containerRef(trip: Trip): string {
   if (trip.containerSpecification === "OPEN LOAD CARGO") {
     return trip.cargoReference || "—";
   }
-  return "—";
+  // No (or an unknown) container type: still show whatever number was saved,
+  // so the column never hides one the search can find (TRP-2928, 2026-12-21).
+  const any = [trip.containerNumber, trip.containerNumber1, trip.containerNumber2, trip.cargoReference].filter(Boolean);
+  return any.length ? [...new Set(any)].join(" / ") : "—";
 }
 
 /**
  * Shared trip search predicate used by every trip listing page.
  * Matches trip ID, booking reference, origin/destination, truck registration
- * number, truck internal ID, driver name, container/cargo reference, and customer name.
+ * number, truck internal ID, driver name, container/cargo reference, customer name
+ * and invoice number.
  */
 // Per keystroke this ran for every trip (1,700) and, for each one, searched
 // the truck, driver and customer lists from the start and lower-cased 15
@@ -56,6 +60,7 @@ function tripText(trip: Trip): string {
       trip.containerNumber, trip.containerNumber1, trip.containerNumber2, trip.cargoReference,
       // A customer typed on the trip ("Use Custom Input"), or the shipper / consignee.
       trip.customCustomerName, trip.shipperConsignee,
+      trip.invoiceNo,
     ].map((v) => (v ?? "").toLowerCase()).join(SEP);
     ownText.set(trip, text);
   }

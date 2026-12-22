@@ -929,6 +929,11 @@ function toTrip(b: B): Trip & { _dbId: number } {
     tripId: b.trip_id ?? "",
     status: b.status ?? "Assigned",
     assignedDate: b.assigned_date ?? "",
+    driverStartedAt: b.driver_started_at ?? null,
+    driverCompletedAt: b.driver_completed_at ?? null,
+    driverReceivedAdvance: b.driver_received_advance != null ? Number(b.driver_received_advance) : null,
+    driverEndAdvance: b.driver_end_advance != null ? Number(b.driver_end_advance) : null,
+    driverHaltDays: b.driver_halt_days ?? null,
     bookingReferenceNo: b.booking_reference_no ?? "",
     bookingCreatedDate: b.booking_created_date ?? "",
     tripCategory: b.trip_category ?? "",
@@ -1031,6 +1036,7 @@ function toTrip(b: B): Trip & { _dbId: number } {
     isCombinedInvoice: b.is_combined_invoice ?? false,
     driverName: b.driver_name ?? null,
     truckRegistration: b.truck_registration ?? null,
+    invoiceNo: b.invoice_no ?? null,
     lrConsignor: b.lr_consignor ?? undefined,
     lrConsignee: b.lr_consignee ?? undefined,
     lrRefNo: b.lr_ref_no ?? undefined,
@@ -1377,6 +1383,9 @@ function toDriverAttendance(b: B): DriverAttendanceRecord {
     markedAt: b.marked_at ?? null,
     containerSpecification: b.container_specification ?? null,
     workshopAdvance: b.workshop_advance ?? null,
+    proof: b.proof
+      ? { takenAt: b.proof.taken_at ?? null, latitude: b.proof.latitude ?? null, longitude: b.proof.longitude ?? null, accuracyM: b.proof.accuracy_m ?? null }
+      : null,
   };
 }
 
@@ -2926,6 +2935,22 @@ export const journeyOverviewApi = {
   get: (trip: string) => rawReq<JourneyOverview>(`/exports/journey-overview?trip=${encodeURIComponent(trip)}`),
 };
 
+/** A photo the driver sent from the app (odometer, Trip Sheet), as a blob for FileViewer. */
+async function tripPhoto(path: string): Promise<Blob> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { headers: authHeaders() });
+  } catch {
+    throw new NetworkError("unreachable", UNREACHABLE_MESSAGE);
+  }
+  if (res.status === 401) {
+    handleUnauthorized();
+    throw new Error("Session expired. Please log in again.");
+  }
+  if (!res.ok) throw new Error(await extractDetail(res, `Could not open the photo: HTTP ${res.status}`));
+  return res.blob();
+}
+
 export const tripsApi = {
   list: (status?: string, opts?: { hasClosure?: boolean }) => {
     const qs = new URLSearchParams();
@@ -3037,6 +3062,19 @@ export const tripsApi = {
     req<B>(`/trips/${dbId}/sheet`, { method: "POST", body: JSON.stringify(fromSheet(data)) }).then((d) => convert(d, toSheet)),
   getSheet: (dbId: string) =>
     req<B | null>(`/trips/${dbId}/sheet`).then((b) => (b ? toSheet(b) : null)),
+  /** The odometer the driver gave in the app when starting the trip (km and/or photo), or null. */
+  driverStart: (dbId: string) =>
+    req<{ km: number | null; has_photo: boolean; driver_name: string | null; taken_at: string | null; km_check: "low" | "high" | null; ref_km: number | null } | null>(`/trips/${dbId}/driver-start`),
+  driverStartPhoto: (dbId: string): Promise<Blob> => tripPhoto(`/trips/${dbId}/driver-start/photo`),
+  /** What the driver sent with Mark as Trip Completed: end km and/or odometer photo, and the Trip Sheet photo. */
+  driverEnd: (dbId: string) =>
+    req<{ km: number | null; has_photo: boolean; has_sheet: boolean; driver_name: string | null; taken_at: string | null; km_check: "low" | "high" | null; ref_km: number | null } | null>(`/trips/${dbId}/driver-end`),
+  driverEndPhoto: (dbId: string): Promise<Blob> => tripPhoto(`/trips/${dbId}/driver-end/photo`),
+  driverEndSheet: (dbId: string): Promise<Blob> => tripPhoto(`/trips/${dbId}/driver-end/sheet`),
+  /** The driver's Update Expenses in the app, added up per expense (keys: port_pass, weight_sheet, mamol,
+   *  traffic_rto, lift_on_off, crane_operator, parking, and Other Expenses: other_food, other_stay, other_personal). */
+  driverExpenses: (dbId: string) =>
+    req<{ totals: Record<string, number>; counts: Record<string, number>; total: number }>(`/trips/${dbId}/driver-expenses`),
   /** Start/End KM against the truck's trips before/after this one (new sheets
    *  and edits) — warnings only. rawReq: a check, not a change, so no cache is dropped. */
   /** lookupDistance: the sheet is open for editing, so Geoapify may work out the expected
@@ -3362,6 +3400,8 @@ export const attendanceApi = {
       method: "POST",
       body: JSON.stringify({ driver_id: driverId, date, status, container_specification: containerSpecification ?? null, workshop_advance: workshopAdvance ?? null, check_in_time: checkInTime ?? null, marked_at: new Date().toISOString() }),
     }).then((d) => convert(d, toDriverAttendance)),
+  /** The selfie the driver sent from the app for this day (Proof column). */
+  driverProofPhoto: (recordId: string): Promise<Blob> => tripPhoto(`/attendance/drivers/${recordId}/photo`),
   updateDriver: (recordId: string, status: string, containerSpecification?: string, workshopAdvance?: number, checkInTime?: string) =>
     req<B>(`/attendance/drivers/${recordId}`, {
       method: "PUT",
@@ -3746,6 +3786,126 @@ export type FuelLogEditEventRow = {
   actorName: string;
   actorRole: string | null;
   createdAt: string;
+};
+
+/** A diesel fill a driver sent from the driver app's Fuel tab (2026-12-19). */
+export type DriverFuelFill = {
+  id: number;
+  truckId: string;            // trucks.id, as the rest of the fuel pages use it
+  truckNumber: string;
+  truckCode: string;
+  tripDbId: number | null;
+  tripId: string | null;
+  driverId: string | null;
+  driverName: string | null;
+  odometer: number;
+  litres: number;
+  /** Rupees on the bill, as the driver typed it (null on fills sent before the app asked). */
+  amount: number | null;
+  /** Diesel rate per litre the driver typed (null on fills sent before the app asked). */
+  rate: number | null;
+  /** The km looked wrong and the driver said it was correct: below / far above refKm. */
+  kmCheck: "low" | "high" | null;
+  refKm: number | null;
+  sentAt: string;
+  status: "pending" | "added" | "dismissed";
+  fuelLogId: number | null;
+  addedBy: string | null;
+  dismissedBy: string | null;
+  dismissReason: string | null;
+  /** The office corrected the numbers: who and when, and what the driver first sent. */
+  editedBy: string | null;
+  editedAt: string | null;
+  driverValues: { odometer: number; litres: number; rate: number | null; amount: number | null } | null;
+};
+export type DriverFuelPhoto = "odometer" | "pump" | "bill";
+
+const toDriverFuelFill = (r: B): DriverFuelFill => ({
+  id: Number(r.id),
+  truckId: String(r.truck_id),
+  truckNumber: String(r.truck_number ?? ""),
+  truckCode: String(r.truck_code ?? ""),
+  tripDbId: r.trip_db_id != null ? Number(r.trip_db_id) : null,
+  tripId: (r.trip_id as string | null) ?? null,
+  driverId: (r.driver_id as string | null) ?? null,
+  driverName: (r.driver_name as string | null) ?? null,
+  odometer: Number(r.odometer),
+  litres: Number(r.litres),
+  amount: r.amount != null ? Number(r.amount) : null,
+  rate: r.rate != null ? Number(r.rate) : null,
+  kmCheck: (r.km_check as "low" | "high" | null) ?? null,
+  refKm: r.ref_km != null ? Number(r.ref_km) : null,
+  sentAt: String(r.sent_at),
+  status: r.status as DriverFuelFill["status"],
+  fuelLogId: r.fuel_log_id != null ? Number(r.fuel_log_id) : null,
+  addedBy: (r.added_by as string | null) ?? null,
+  dismissedBy: (r.dismissed_by as string | null) ?? null,
+  dismissReason: (r.dismiss_reason as string | null) ?? null,
+  editedBy: (r.edited_by as string | null) ?? null,
+  editedAt: (r.edited_at as string | null) ?? null,
+  driverValues: (r.driver_values as DriverFuelFill["driverValues"]) ?? null,
+});
+
+/** Drivers' diesel fills: waiting until the office adds them to Fuel History
+ *  (Fuel History's Driver Fills, or the Trip Sheet's "Use these") or sets them aside. */
+export const driverFuelApi = {
+  list: (opts: { status?: "pending" | "added" | "dismissed" | "all"; tripId?: string | number; truckId?: string } = {}) => {
+    const q = new URLSearchParams({ status: opts.status ?? "pending" });
+    if (opts.tripId != null) q.set("trip_id", String(opts.tripId));
+    if (opts.truckId != null) q.set("truck_id", opts.truckId);
+    return req<B[]>(`/maintenance/driver-fuel-fills?${q}`).then((rows) => rows.map(toDriverFuelFill));
+  },
+  photo: (id: number, which: DriverFuelPhoto): Promise<Blob> => tripPhoto(`/maintenance/driver-fuel-fills/${id}/photo/${which}`),
+  add: (id: number, f: { date: string; odometer: string; litres: string; totalCost: string; fuelStation: string | null; mileageReason?: string | null }) =>
+    req<B>(`/maintenance/driver-fuel-fills/${id}/add`, {
+      method: "POST",
+      body: JSON.stringify({
+        date: f.date,
+        odometer: parseInt(f.odometer),
+        litres: parseFloat(f.litres),
+        price_per_litre: parseFloat(f.totalCost) / parseFloat(f.litres),
+        total_cost: parseFloat(f.totalCost),
+        fuel_station: f.fuelStation,
+        mileage_reason: f.mileageReason ?? undefined,
+      }),
+    }).then((d) => convert(d, toFuelLog)),
+  dismiss: (id: number, reason: string) =>
+    req<void>(`/maintenance/driver-fuel-fills/${id}/dismiss`, { method: "POST", body: JSON.stringify({ reason }) }),
+  /** The office corrects the km, litres, rate or bill amount; the fill then shows "Edited by". */
+  edit: (id: number, f: { truckId: string; odometer: number; litres: number; rate: number | null; amount: number | null }) =>
+    req<B>(`/maintenance/driver-fuel-fills/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ truck_id: Number(f.truckId), odometer: f.odometer, litres: f.litres, rate: f.rate, amount: f.amount }),
+    }).then(toDriverFuelFill),
+};
+
+/** Drivers' AdBlue fills (the app's AdBlue tab, 2026-12-20): the same flow, into AdBlue History. */
+export const driverAdBlueApi = {
+  list: (opts: { status?: "pending" | "added" | "dismissed" | "all"; truckId?: string } = {}) => {
+    const q = new URLSearchParams({ status: opts.status ?? "pending" });
+    if (opts.truckId != null) q.set("truck_id", opts.truckId);
+    return req<B[]>(`/maintenance/driver-adblue-fills?${q}`).then((rows) => rows.map(toDriverFuelFill));
+  },
+  photo: (id: number, which: DriverFuelPhoto): Promise<Blob> => tripPhoto(`/maintenance/driver-adblue-fills/${id}/photo/${which}`),
+  add: (id: number, f: { date: string; odometer: string; litres: string; pricePerLitre: string; totalCost: string; supplier: string | null }) =>
+    req<B>(`/maintenance/driver-adblue-fills/${id}/add`, {
+      method: "POST",
+      body: JSON.stringify({
+        date: f.date,
+        odometer: parseInt(f.odometer),
+        litres: parseFloat(f.litres),
+        price_per_litre: parseFloat(f.pricePerLitre),
+        total_cost: parseFloat(f.totalCost),
+        supplier: f.supplier,
+      }),
+    }),
+  dismiss: (id: number, reason: string) =>
+    req<void>(`/maintenance/driver-adblue-fills/${id}/dismiss`, { method: "POST", body: JSON.stringify({ reason }) }),
+  edit: (id: number, f: { truckId: string; odometer: number; litres: number; rate: number | null; amount: number | null }) =>
+    req<B>(`/maintenance/driver-adblue-fills/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ truck_id: Number(f.truckId), odometer: f.odometer, litres: f.litres, rate: f.rate, amount: f.amount }),
+    }).then(toDriverFuelFill),
 };
 
 export const fuelLogsApi = {
@@ -5248,6 +5408,16 @@ export type CompensationEditEventRow = {
 };
 
 /** One day of Cleaner / Workshop Batta (see backend finance._daily_batta_rows). */
+/** A trip sheet's halt days (Close Trip → Halt Information) and the pay worked out there. */
+export type TripHaltRow = {
+  date: string | null;
+  trip_id: string;
+  truck_registration: string | null;
+  company_days: number;
+  party_days: number;
+  amount: number;
+};
+
 export type BattaRow = {
   date: string;
   status: string;
@@ -5405,6 +5575,12 @@ export const financeApi = {
   getDriverCleanerBatta: (driverCode: string) =>
     rawReq<{ statuses: string[]; rows: BattaRow[] }>(
       `/finance/compensation/cleaner-batta?driver_id=${encodeURIComponent(driverCode)}`,
+    ),
+  /** Driver Compensation → Halt Pay Record (2026-12-22): every On Halt day at the branch's Halt Fee,
+   *  plus the halt days on the trip sheets (the old way) to cross-check. */
+  getDriverHaltBatta: (driverCode: string) =>
+    rawReq<{ statuses: string[]; rows: BattaRow[]; trip_halts: TripHaltRow[] }>(
+      `/finance/compensation/halt-batta?driver_id=${encodeURIComponent(driverCode)}`,
     ),
   /** Driver Compensation → Workshop Batta Record: every On Workshop day. */
   getDriverWorkshopBatta: (driverCode: string) =>
@@ -5646,7 +5822,7 @@ export const maintenanceCategoriesApi = {
 // The CFS/yard directory behind TripFormDialog's "View All CFS" / "View All
 // Yard" — Admin-editable.
 function toCfsYardEntry(b: B): CfsYardEntry {
-  return { id: String(b.id), kind: b.kind as CfsYardEntry["kind"], name: String(b.name ?? ""), address: (b.address as string | null) ?? null, pincode: (b.pincode as string | null) ?? null, lat: b.lat != null ? Number(b.lat) : null, lon: b.lon != null ? Number(b.lon) : null, pinLabel: (b.pin_label as string | null) ?? null, version: Number(b.version ?? 1) };
+  return { id: String(b.id), kind: b.kind as CfsYardEntry["kind"], name: String(b.name ?? ""), address: (b.address as string | null) ?? null, pincode: (b.pincode as string | null) ?? null, lat: b.lat != null ? Number(b.lat) : null, lon: b.lon != null ? Number(b.lon) : null, pinLabel: (b.pin_label as string | null) ?? null, version: Number(b.version ?? 1), addedFrom: (b.added_from as string | null) ?? null };
 }
 /** One row of Our Facilities → Edit History (backend CfsYardEditEvent). */
 export type CfsYardEditEventRow = {
@@ -6843,6 +7019,14 @@ export type GreetingContext = {
   outfit: JoshineOutfitKey | null;
   /** On Founding Day: how many years (for the crown). */
   foundingYears: number | null;
+};
+/** ID Forge (Admin): the company details on the back of every ID card, and
+ *  the company seal (a PNG/JPEG data: URL) on the front above Issuing Authority. */
+export type IdCardCompany = { address: string; phone: string; email: string; website: string; seal: string | null };
+export const idForgeApi = {
+  company: () => rawReq<IdCardCompany>("/id-forge/company").then((c) => ({ ...c, seal: c.seal ?? null })),
+  saveCompany: (details: IdCardCompany) =>
+    rawReq<IdCardCompany>("/id-forge/company", { method: "PUT", body: JSON.stringify(details) }).then((c) => ({ ...c, seal: c.seal ?? null })),
 };
 /** Celebrations Management (Admin). */
 export const celebrationsApi = {

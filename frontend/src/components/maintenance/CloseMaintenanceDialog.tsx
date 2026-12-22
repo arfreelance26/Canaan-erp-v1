@@ -76,8 +76,12 @@ export function CloseMaintenanceDialog({ job, onClose, onClosed }: Props) {
 
   const patch = (name: string, p: Partial<Row>) => setRows((prev) => prev.map((r) => (r.repairType === name ? { ...r, ...p } : r)));
 
-  // Days without a note (today included): Close stays locked until they're written.
-  const gaps = job ? [...job.missing_days, ...(job.today_note === null ? [today] : [])] : [];
+  // Days without a note, up to the end date picked (2026-12-21: notes aren't
+  // needed after the truck left). Close stays locked until they're written.
+  const noteUntil = endDate || today;
+  const gaps = job
+    ? [...job.missing_days, ...(job.today_note === null ? [today] : [])].filter((d) => d <= noteUntil)
+    : [];
   const blocked = gaps.length > 0;
 
   const done = rows.filter((r) => !r.notDone);
@@ -164,12 +168,14 @@ export function CloseMaintenanceDialog({ job, onClose, onClosed }: Props) {
               <Warn className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
                 No daily note for {gaps.map((d) => (d === today ? "today" : formatDate(d))).join(", ")}. Write {gaps.length === 1 ? "it" : "them"} first with
-                <span className="font-semibold"> Log Note</span>, then close.
+                <span className="font-semibold"> Log Note</span>, then close. If the truck left earlier, pick that day as the
+                <span className="font-semibold"> Maintenance End Date</span>: notes aren&apos;t needed after it.
               </span>
             </p>
           )}
 
-          <fieldset disabled={blocked || saving} className="flex flex-col gap-4 disabled:opacity-60">
+          {/* Not locked while notes are missing: an earlier end date may need none. */}
+          <fieldset disabled={saving} className="flex flex-col gap-4 disabled:opacity-60">
             {/* Every repair: done, or Not done */}
             <div className="flex flex-col gap-2">
               <span className="text-body-semibold text-text-primary">
@@ -290,7 +296,8 @@ export function CloseMaintenanceDialog({ job, onClose, onClosed }: Props) {
             {/* End details */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="Maintenance End Date" required>
-                <DatePickerInput required value={endDate} onChange={setEndDate} className={inputClass} />
+                <DatePickerInput required value={endDate} onChange={setEndDate} className={inputClass}
+                  minDate={job.start_date ?? undefined} clearable={false} />
               </Field>
               <Field label="Odometer when it left (km)" required>
                 <DecimalInput type="number" required min="0" value={endOdo} onChange={(e) => setEndOdo(e.target.value)}

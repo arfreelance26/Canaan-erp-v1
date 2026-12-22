@@ -122,9 +122,12 @@ export default function CustomersPage() {
     if (!searchQuery) return true;
     const q = searchQuery.toLowerCase();
     const c = customers.find(cust => cust.id === p.customerId);
+    const d = p.customerDestinationId ? destinations.find(x => x.id === p.customerDestinationId) : undefined;
     return (
       (c?.name.toLowerCase().includes(q)) ||
-      p.customerDestination?.toLowerCase().includes(q)
+      p.customerDestination?.toLowerCase().includes(q) ||
+      // Container type / cargo type come from the linked destination (shown as columns too).
+      [d?.containerType, d?.cargoClassification].some((v) => v?.toLowerCase().includes(q))
     );
   });
 
@@ -132,9 +135,11 @@ export default function CustomersPage() {
     if (!searchQuery) return true;
     const q = searchQuery.toLowerCase();
     const c = customers.find(cust => cust.id === fp.customerId);
+    const d = fp.customerDestinationId ? destinations.find(x => x.id === fp.customerDestinationId) : undefined;
     return (
       (c?.name.toLowerCase().includes(q)) ||
-      fp.customerDestination?.toLowerCase().includes(q)
+      fp.customerDestination?.toLowerCase().includes(q) ||
+      [d?.containerType, d?.cargoClassification].some((v) => v?.toLowerCase().includes(q))
     );
   });
 
@@ -221,7 +226,7 @@ export default function CustomersPage() {
         .then((rows) => setPricing(byCustomer(rows)))
         .catch(() => {}).finally(() => setLoadingPricing(false));
     }
-    if ((activeTab === "destinations" || activeTab === "pricing") && customers.length > 0 && destinations.length === 0) {
+    if ((activeTab === "destinations" || activeTab === "pricing" || activeTab === "finalPricing") && customers.length > 0 && destinations.length === 0) {
       setLoadingDestinations(true);
       customersApi.listAllDestinations()
         .then((rows) => setDestinations(byCustomer(rows)))
@@ -564,6 +569,7 @@ export default function CustomersPage() {
           <CustomerPricingTable
             pricing={paginatedPricing}
             customers={customers}
+            destinations={destinations}
             onEdit={handleEditPricing}
             onDelete={handleDeletePricing}
           />
@@ -682,11 +688,13 @@ export default function CustomersPage() {
             <EmptyState size="compact" illustration="not-found" title="No final pricing matches this search" />
           ) : (
             <div className="overflow-auto max-h-[75vh] rounded-xl border border-separator-border bg-background-primary-default shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
-              <table className="w-full min-w-[820px] text-left text-sm whitespace-nowrap">
+              <table className="w-full min-w-[1000px] text-left text-sm whitespace-nowrap">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-separator-border bg-fill-1">
                     <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Customer Name</th>
                     <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Route</th>
+                    <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Container Type</th>
+                    <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Cargo Type</th>
                     <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Actual Hire Amount (₹)</th>
                     <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Hire Amount as per Accounts (₹)</th>
                     <th className="px-4 py-3 text-caption-1-semibold text-text-secondary">Actions</th>
@@ -695,10 +703,14 @@ export default function CustomersPage() {
                 <tbody className="divide-y divide-separator-border">
                   {paginatedFinalPricing.map((entry) => {
                     const customer = customers.find((c) => c.id === entry.customerId);
+                    // Container type / cargo type come from the linked destination, like on Our Customer Pricing.
+                    const dest = entry.customerDestinationId ? destinations.find((d) => d.id === entry.customerDestinationId) : undefined;
                     return (
                       <tr key={entry.id} className="hover:bg-fill-2">
                         <td className="px-4 py-3 font-medium text-text-primary">{customer?.name ?? "—"}</td>
                         <td className="px-4 py-3 text-text-secondary">{entry.customerDestination ?? "—"}</td>
+                        <td className="px-4 py-3 text-text-secondary">{dest?.containerType || "—"}</td>
+                        <td className="px-4 py-3 text-text-secondary">{dest?.cargoClassification || "—"}</td>
                         <td className="px-4 py-3 text-text-primary">
                           {entry.actualHireAmount ? `₹${parseFloat(entry.actualHireAmount).toLocaleString("en-IN")}` : "—"}
                         </td>

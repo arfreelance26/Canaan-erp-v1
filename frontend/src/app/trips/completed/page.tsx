@@ -226,6 +226,7 @@ export default function CompletedTripsPage() {
       </div>
 
       <TripTable
+        showDriverStarted
         trips={filteredTrips}
         drivers={drivers}
         trucks={trucks}

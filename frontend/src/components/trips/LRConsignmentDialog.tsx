@@ -93,7 +93,7 @@ export function LRConsignmentDialog({ open, trip, truck, invoiceNo, onClose, onS
   if (!open || !trip) return null;
 
   const containerNo = getContainerNo(trip);
-  const truckReg    = truck?.registrationNumber ?? trip.vehicleId ?? "";
+  const truckReg    = truck?.registrationNumber ?? trip.truckRegistration ?? trip.vehicleId ?? "";
   const isInvoiced  = !!invoiceNo;
 
   function buildData(): LRConsignmentData {

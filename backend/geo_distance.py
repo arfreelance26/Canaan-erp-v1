@@ -156,6 +156,7 @@ def _saved_pin(address: str) -> tuple[float, float] | None:
         try:
             name = address.strip().lower()
             for row in (db.query(models.CfsYardEntry).filter(models.CfsYardEntry.deleted_at.is_(None),
+                                                            models.CfsYardEntry.kind != "FUEL",
                                                             models.CfsYardEntry.lat.isnot(None)).all()):
                 if name in ((row.name or "").strip().lower(), (row.address or "").strip().lower()):
                     return float(row.lat), float(row.lon)

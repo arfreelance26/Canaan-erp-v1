@@ -647,6 +647,15 @@ class LRDataSave(OrmBase):
 
 class TripOut(TripBase):
     id: int
+    # Set when the driver started the trip from the driver app (Assign Trips note).
+    driver_started_at: Optional[datetime] = None
+    driver_completed_at: Optional[datetime] = None
+    # The advance the driver says he received, typed on Start Trip (₹).
+    driver_received_advance: Optional[Decimal] = None
+    # ...and confirmed again on Complete Trip (₹).
+    driver_end_advance: Optional[Decimal] = None
+    # Days the driver marked On Halt in the app during this trip.
+    driver_halt_days: Optional[int] = None
     # The attached outward trip (return_of_trip_id): its code and drop place.
     return_of_trip_code: Optional[str] = None
     return_of_destination: Optional[str] = None
@@ -684,6 +693,8 @@ class TripOut(TripBase):
     updated_at: Optional[datetime] = None
     driver_name: Optional[str] = None
     truck_registration: Optional[str] = None
+    # The trip's invoice number, so trip searches find it (2026-12-21).
+    invoice_no: Optional[str] = None
     # LR fields
     lr_consignor: Optional[str] = None
     lr_consignee: Optional[str] = None
@@ -1655,6 +1666,18 @@ class DriverAttendanceOut(OrmBase):
     marked_at: Optional[datetime] = None
     container_specification: Optional[str] = None
     workshop_advance: Optional[float] = None
+    # The selfie the driver sent from the app that day (Proof column), if any.
+    proof: Optional["DriverAttendanceProofOut"] = None
+
+
+class DriverAttendanceProofOut(OrmBase):
+    taken_at: Optional[datetime] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy_m: Optional[int] = None
+
+
+DriverAttendanceOut.model_rebuild()
 
 
 class DriverAttendanceRemarkCreate(OrmBase):
@@ -2978,7 +3001,7 @@ class MaintenanceCategoryOut(OrmBase):
 
 
 # ---------------------------------------------------------------------------
-CfsYardKind = Literal["CFS", "YARD"]
+CfsYardKind = Literal["CFS", "YARD", "FUEL"]
 
 
 class CfsYardEntryCreate(OrmBase):
@@ -3010,6 +3033,7 @@ class CfsYardEntryOut(OrmBase):
     lon: Optional[float] = None
     pin_label: Optional[str] = None
     version: int = 1
+    added_from: Optional[str] = None   # fuel stations typed in a fuel log
 
 
 class CfsYardEditEventOut(OrmBase):

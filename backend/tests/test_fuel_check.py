@@ -105,3 +105,13 @@ def test_the_recap_names_a_truck_whose_last_5_fills_run_below_normal(api, db):
     day = D0 + timedelta(days=14)
     _, attention, _ = daily_summary._fuel(db, day)
     assert any(t["registration_number"] in a["text"] and "last 5 fills" in a["text"] for a in attention)
+
+
+def test_two_fills_on_one_day_list_the_later_one_first(api):
+    """2026-12-20: two driver fills on the same day came out in the wrong order."""
+    t = create_truck(api)
+    _fill(api, t, 0, 10_000, 100)
+    _fill(api, t, 5, 10_070, 20)       # same day, the earlier fill
+    _fill(api, t, 5, 10_200, 30)       # same day, the later fill
+    logs = api.get(f"/maintenance/fuel-logs?truck_id={t['id']}")
+    assert [l["odometer"] for l in logs] == [10_200, 10_070, 10_000]

@@ -455,3 +455,26 @@ def test_close_maintenance(api, api_as, db, truck):
         db.delete(cat)
         db.delete(elec)
         db.commit()
+
+
+def test_close_on_an_earlier_end_date_needs_notes_only_until_then(api, db, truck):
+    """2026-12-21: any end date from the start date on; daily notes are needed
+    only up to the end date (the truck that left on the start day needs no
+    notes for the days after)."""
+    from datetime import timedelta
+    from activity_tracker import today_ist
+    today = today_ist()
+    cat = _category(db, ["Major"])
+    job = api.post("/maintenance-jobs", json=_body(truck, cat, [{"repair_type": "Major", "quoted_cost": "5000"}]), expect=201)
+    api.put(f"/maintenance-jobs/{job['id']}/start")
+    db.commit()
+    start = today - timedelta(days=3)
+    db.get(models.MaintenanceJob, job["id"]).start_date = start
+    db.commit()
+    api.post(f"/maintenance-jobs/{job['id']}/logs", json={"log_date": start.isoformat(), "note": "Work"}, expect=201)
+    url = f"/maintenance-jobs/{job['id']}/close"
+    body = lambda end: {"end_date": end.isoformat(), "end_odometer": 50_150, "lines": [{"repair_type": "Major"}]}
+    api.post(url, json=body(today), expect=409)                          # notes missing up to today
+    api.post(url, json=body(start - timedelta(days=1)), expect=422)      # before it started
+    closed = api.post(url, json=body(start))                             # left on the start day: its note is enough
+    assert closed["status"] != "Active"

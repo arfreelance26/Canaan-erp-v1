@@ -127,6 +127,8 @@ def _who(auth_header: str | None) -> tuple[str, str, int | None, str | None] | N
         )
     except Exception:
         return None
+    if payload.get("kind") == "driver":     # driver app: not an ERP staff member
+        return None
     sub = payload.get("sub")
     name = (payload.get("name") or "")[:100]
     role = payload.get("role")

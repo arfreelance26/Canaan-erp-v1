@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
-import { RiTruckLine as Truck, RiPauseCircleLine as PauseCircle, RiCalendarCloseLine as CalendarOff, RiToolsLine as Wrench, RiLoader4Line as Loader2, RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiCloseLine as X, RiCheckLine as Check, RiMessage3Line as MessageSquare, RiErrorWarningLine as AlertCircle } from "@remixicon/react";
+import { RiTruckLine as Truck, RiPauseCircleLine as PauseCircle, RiCalendarCloseLine as CalendarOff, RiToolsLine as Wrench, RiLoader4Line as Loader2, RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiCloseLine as X, RiCheckLine as Check, RiMessage3Line as MessageSquare, RiErrorWarningLine as AlertCircle, RiImageLine as ImageIcon, RiMapPin2Line as MapPinIcon } from "@remixicon/react";
 import { Avatar } from "@/components/ui/Avatar";
 import { Dialog } from "@/components/ui/Dialog";
 import { DecimalInput } from "@/components/ui/DecimalInput";
@@ -19,6 +20,8 @@ import type { DriverAttendanceRecord, DriverAttendanceRemark } from "@/types/att
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
+
+const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
 const PREVIEW_COUNT = 2;
 
 type DriverAttendanceTableProps = {
@@ -33,7 +36,7 @@ type DriverAttendanceTableProps = {
   onDeleteRemark: (id: string) => Promise<void>;
 };
 
-const columns = ["Photo", "Driver ID", "Driver's Name", "Attendance", "Marked At", "Remarks"];
+const columns = ["Photo", "Driver ID", "Driver's Name", "Attendance", "Marked At", "Proof", "Remarks"];
 
 const statusOptions = [
   { value: "On Trip",     label: "On Trip",      icon: Truck,        activeClass: "border-accent-solid bg-accent-surface text-accent-text" },
@@ -507,6 +510,42 @@ function RemarksCell({
   );
 }
 
+// ── Proof cell (the selfie the driver sent from the app) ─────────────────────
+function ProofCell({ driver, record }: { driver: Driver; record: DriverAttendanceRecord | null | undefined }) {
+  const [open, setOpen] = useState(false);
+  const proof = record?.proof;
+  if (!record || !proof) {
+    return <span className="text-text-tertiary whitespace-nowrap">Not Uploaded</span>;
+  }
+  const hasPlace = proof.latitude != null && proof.longitude != null;
+  return (
+    <div className="flex items-center gap-2">
+      <button type="button" onClick={() => setOpen(true)}
+        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-accent-border bg-background-primary-default px-3 py-1.5 text-xs font-semibold text-accent-text hover:bg-accent-surface">
+        <ImageIcon className="size-4" aria-hidden /> View Photo
+      </button>
+      {/* Where the driver was when the selfie was taken (from the app). */}
+      {hasPlace && (
+        <a href={`https://www.google.com/maps/search/?api=1&query=${proof.latitude},${proof.longitude}`}
+          target="_blank" rel="noopener noreferrer"
+          title={proof.accuracyM != null ? `Within about ${proof.accuracyM} m` : undefined}
+          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-accent-border bg-background-primary-default px-3 py-1.5 text-xs font-semibold text-accent-text hover:bg-accent-surface">
+          <MapPinIcon className="size-4" aria-hidden /> See on Map
+        </a>
+      )}
+      <FileViewer
+        open={open}
+        onClose={() => setOpen(false)}
+        url={`driver-attendance-proof:${record.id}:${proof.takenAt ?? ""}`}
+        title={`Attendance photo · ${driver.name} · ${formatDateTime(proof.takenAt)}`}
+        kind="image"
+        filename={`${driver.driverId}-${record.date}-attendance.jpg`}
+        load={() => attendanceApi.driverProofPhoto(record.id)}
+      />
+    </div>
+  );
+}
+
 // ── Main table ────────────────────────────────────────────────────────────────
 export function DriverAttendanceTable({ drivers, records, remarks, date, readOnly, onMark, onAddRemark, onUpdateRemark, onDeleteRemark }: DriverAttendanceTableProps) {
   if (drivers.length === 0) {
@@ -517,7 +556,7 @@ export function DriverAttendanceTable({ drivers, records, remarks, date, readOnl
 
   return (
     <div className="overflow-auto max-h-[75vh] rounded-xl border border-separator-border bg-background-primary-default shadow-[0_8px_30px_rgba(0,0,0,0.06)] transition duration-300 hover:shadow-[0_12px_40px_rgba(0,0,0,0.08)]">
-      <table className="w-full min-w-[1100px] text-left text-sm">
+      <table className="w-full min-w-[1340px] text-left text-sm">
         <thead className="sticky top-0 z-10">
           <tr className="border-b border-separator-border bg-fill-1">
             {columns.map((column) => (
@@ -542,6 +581,9 @@ export function DriverAttendanceTable({ drivers, records, remarks, date, readOnl
                   <AttendanceRadioGroup driverId={driver.driverId} driverName={driver.name} record={record || undefined} onMark={onMark} readOnly={readOnly} />
                 </td>
                 <td className="px-4 py-3 text-text-secondary whitespace-nowrap">{formatDateTime(record?.markedAt)}</td>
+                <td className="px-4 py-3">
+                  <ProofCell driver={driver} record={record} />
+                </td>
                 <td className="px-4 py-3">
                   <RemarksCell
                     driver={driver} date={date} remarks={driverRemarks}

@@ -130,6 +130,15 @@ def _check_cargo(trip: "models.Trip") -> None:
                                  f"not {(trip.cargo_classification or 'none').title()}. Pick {allowed} as the Cargo Classification.")
 
 
+def _check_container_spec(trip: "models.Trip") -> None:
+    """Every trip has a Container Specification (2026-12-21: TRP-2928 was saved
+    without one after a 20 FT truck cleared a 40 FT pick; its container number
+    was hidden on Trip History and its default batta couldn't be found).
+    Checked on a new trip, and on an edit that would clear it."""
+    if not (trip.container_specification or "").strip():
+        raise HTTPException(422, "Pick the Container Specification (20 FT, 40 FT, 2 x 20 FT or Open Load).")
+
+
 def _own_fleet(db: Session, trip: "models.Trip") -> None:
     """A trip on one of our trucks (Our Fleet) is an Own Fleet trip - set, not asked
     (2026-12-08: two were marked Third-Party Transporter on our own trucks)."""
@@ -445,7 +454,8 @@ def _combined_invoice_trip_ids(db: Session) -> set:
 
 
 def _enrich(trip: models.Trip, driver_names: dict = {}, truck_regs: dict = {}, combined_trip_ids: set = frozenset(),
-            *, closure_ids: set | None = None, sheet_info: dict | None = None, return_of: dict | None = None) -> dict:
+            *, closure_ids: set | None = None, sheet_info: dict | None = None, return_of: dict | None = None,
+            invoice_nos: dict | None = None) -> dict:
     """Return a dict matching TripOut, including computed has_closure / has_sheet.
 
     The list endpoint passes closure_ids / sheet_info / return_of, fetched once
@@ -486,6 +496,14 @@ def _enrich(trip: models.Trip, driver_names: dict = {}, truck_regs: dict = {}, c
                 ).scalar()
     data["driver_name"] = driver_name
     data["truck_registration"] = truck_reg
+    # Invoice number (searchable on the trip pages): the list passes every
+    # trip's at once; a single trip looks up its own.
+    if invoice_nos is not None:
+        data["invoice_no"] = invoice_nos.get(trip.id)
+    elif trip.is_invoiced:
+        session = sa_inspect(trip).session
+        data["invoice_no"] = session.query(models.TripInvoice.invoice_no).filter(
+            models.TripInvoice.trip_id == trip.id).scalar() if session is not None else None
     data["return_of_trip_code"] = data["return_of_destination"] = None
     data["return_of_origin"] = data["return_of_category"] = None
     if trip.return_of_trip_id and return_of is not None:
@@ -547,6 +565,8 @@ def list_trips(
     driver_names = {d.driver_id: d.name for d in db.query(models.Driver.driver_id, models.Driver.name).all()}
     truck_regs = {t.truck_id: t.registration_number for t in db.query(models.Truck.truck_id, models.Truck.registration_number).all()}
     combined_trip_ids = _combined_invoice_trip_ids(db)
+    invoice_nos = {tid: no for tid, no in db.query(models.TripInvoice.trip_id, models.TripInvoice.invoice_no)
+                   .filter(models.TripInvoice.invoice_no.isnot(None))}
     cq = db.query(models.TripClosure.trip_id)
     sq = db.query(models.TripSheet.trip_id, models.TripSheet.trip_sheet_date, models.TripSheet.hire_amount)
     if len(trips) <= 500:  # a short (filtered) list: only its own trips' rows
@@ -560,7 +580,8 @@ def list_trips(
     ).filter(models.Trip.id.in_(parent_ids))} if parent_ids else {}
 
     return [_enrich(t, driver_names, truck_regs, combined_trip_ids,
-                    closure_ids=closure_ids, sheet_info=sheet_info, return_of=return_of) for t in trips]
+                    closure_ids=closure_ids, sheet_info=sheet_info, return_of=return_of,
+                    invoice_nos=invoice_nos) for t in trips]
 
 
 CPA_MODES = ("Basic", "Advanced", "Manual")
@@ -1385,6 +1406,7 @@ def create_trip(
     _check_route_link(db, trip)
     _check_places(trip)
     _own_fleet(db, trip)
+    _check_container_spec(trip)
     _check_truck_fits(db, trip)
     _check_cargo(trip)
     _check_return_link(db, trip, current_user)
@@ -2166,6 +2188,27 @@ TRIP_TO_SHEET_MIRROR = {
 }
 
 
+def _same_money(a, b) -> bool:
+    return Decimal(str(a or 0)) == Decimal(str(b or 0))
+
+
+def _batta_to_sheet(trip: "models.Trip") -> None:
+    """The Driver Batta, kept the same on the booking and the trip sheet
+    (2026-12-21): the booking's "Driver Batta Amount" is trips.driver_advance_amount,
+    the sheet's is trip_sheets.driver_pay. A booking edit copies it to the sheet
+    and works the sheet's totals out again (Total Trip Expense feeds
+    Profitability); the version moves so an open copy of the sheet can't
+    overwrite it unseen. The other way: upsert_trip_sheet."""
+    sheet = trip.sheet
+    if sheet is None or _same_money(sheet.driver_pay, trip.driver_advance_amount):
+        return
+    sheet.driver_pay = trip.driver_advance_amount or 0
+    data = derive_sheet_totals({c.name: getattr(sheet, c.name) for c in sheet.__table__.columns})
+    for key in ("driver_expenses_total", "driver_balance", "trip_expenses_total", "total_expense"):
+        setattr(sheet, key, data[key])
+    sheet.version = (sheet.version or 1) + 1
+
+
 def _sync_sheet_from_trip(trip: "models.Trip", changed_keys: set) -> None:
     """Propagate every changed mirrored field from the trip to its sheet (if one exists),
     so a booking edit can never leave the sheet — or anything that reads it — stale."""
@@ -2201,6 +2244,7 @@ def update_trip(
     # audit buttons) or silently cleared live flags.
     for audit_field in ("flagged_for_recheck", "flagged_remark", "recheck_returned", "audit_verified"):
         update_data.pop(audit_field, None)
+    batta_before = trip.driver_advance_amount
     effective_driver = update_data.get("driver_id", trip.driver_id)
     effective_vehicle = update_data.get("vehicle_id", trip.vehicle_id)
     # Only check conflict when driver or vehicle is actually changing
@@ -2236,6 +2280,8 @@ def update_trip(
     _check_route_link(db, trip)
     _check_places(trip)
     _own_fleet(db, trip)
+    if spec_before and "container_specification" in update_data:
+        _check_container_spec(trip)
     if vehicle_changing or ("container_specification" in update_data and update_data["container_specification"] != spec_before):
         _check_truck_fits(db, trip)
     if (trip.trip_category, trip.cargo_classification) != cargo_before:
@@ -2249,6 +2295,8 @@ def update_trip(
     # Keep the trip sheet's mirrored copies in sync with the booking (see
     # TRIP_TO_SHEET_MIRROR). Prevents the hire-drift class of bug for ANY mirrored field.
     _sync_sheet_from_trip(trip, set(update_data.keys()))
+    if "driver_advance_amount" in update_data and not _same_money(batta_before, trip.driver_advance_amount):
+        _batta_to_sheet(trip)
     event_label = (
         "Booking Edited" if edit_context == "BookingSheet"
         else "Trip Sheet Saved" if edit_context == "TripSheet"
@@ -2284,6 +2332,12 @@ def update_trip_status(
     if payload.status == "Cancelled" and trip.status != "Cancelled":
         import journey
         journey.log_change(db, trip, "was cancelled", journey.impact(db, trip), current_user)
+    if payload.status == "Assigned":
+        trip.driver_started_at = None   # back to not started: the driver-app note no longer applies
+        trip.driver_received_advance = None   # he types it again when he starts again
+    if payload.status != "Completed":
+        trip.driver_completed_at = None  # no longer completed: the app's end reading no longer applies
+        trip.driver_end_advance = None   # confirmed again when he completes again
     trip.status = payload.status
     if payload.status == "Cancelled":
         # In-trip expenses already entered: sent for verification, tagged "Cancelled trip".
@@ -2572,6 +2626,13 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
     old_end_km = trip.sheet.end_km if trip.sheet else None
     old_vehicle = (trip.sheet.vehicle_id or trip.vehicle_id) if trip.sheet else None
 
+    # The batta changed on the sheet (Trip Sheet, or corrected in Verify Trip):
+    # the booking's Driver Batta Amount follows (see _batta_to_sheet).
+    # Only when the save carries a batta (a save without one never zeroes the booking's).
+    batta_old = trip.sheet.driver_pay if trip.sheet else trip.driver_advance_amount
+    if "driver_pay" in payload.model_fields_set and not _same_money(batta_old, data.get("driver_pay")):
+        trip.driver_advance_amount = data.get("driver_pay") or 0
+
     sheet_changes = None
     if trip.sheet:
         sheet = trip.sheet
@@ -2653,6 +2714,7 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
     print(f"[TripSheet] diesel_entries count={len(entries)}", flush=True)
     if truck and entries:
         try:
+            used_fills: set[int] = set()
             for i, entry in enumerate(entries):
                 litres = float(entry.get("litres") or 0)
                 cost_per_litre = float(entry.get("costPerLitre") or 0)
@@ -2663,12 +2725,21 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
                 raw_odometer = entry.get("odometer") or ""
                 odometer_val = int(float(raw_odometer)) if str(raw_odometer).strip() else int(payload.end_km or 0)
                 log_date = entry.get("date") or payload.trip_sheet_date or date_type.today()
-                fuel_station = (entry.get("fuelStation") or "").strip() or "Trip Sheet"
+                if isinstance(log_date, str):   # the sheet sends "YYYY-MM-DD"; the mileage alert needs a date
+                    try:
+                        log_date = date_type.fromisoformat(log_date[:10])
+                    except ValueError:
+                        log_date = payload.trip_sheet_date or date_type.today()
+                # Our Facilities → Fuel Stations; blank stays blank (it used to say "Trip Sheet").
+                from routers.cfs_yard import ensure_fuel_station
+                fuel_station = ensure_fuel_station(db, entry.get("fuelStation"), current_user.name, "a Trip Sheet")
                 marker = f"trip:{trip_id}:{i}"
                 print(f"[TripSheet] upserting FuelLog marker={marker} litres={litres} date={log_date}", flush=True)
                 # Calculate distance/mileage using same formula as manual create
+                # Not this fill's own row from an earlier save of the sheet.
                 prev_log = db.query(models.FuelLog)\
-                    .filter(models.FuelLog.truck_id == truck.id, models.FuelLog.odometer < odometer_val)\
+                    .filter(models.FuelLog.truck_id == truck.id, models.FuelLog.odometer < odometer_val,
+                            or_(models.FuelLog.logged_by.is_(None), models.FuelLog.logged_by != marker))\
                     .order_by(models.FuelLog.odometer.desc())\
                     .first()
                 distance = float(odometer_val - prev_log.odometer) if prev_log else 0
@@ -2714,6 +2785,14 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
                     import fuel_check
                     fuel_check.apply(db, saved_log, entry.get("mileageReason") or (existing_log.mileage_reason if existing_log else None),
                                      current_user.name, notify=changed)
+                    # A driver's fill brought in with "Use these": now in Fuel History.
+                    fill_id = entry.get("driverFillId")
+                    fill = db.get(models.DriverFuelFill, int(fill_id)) if str(fill_id or "").isdigit() else None
+                    if fill is not None and fill.fluid == "DIESEL" and fill.truck_id == truck.id and (
+                            fill.fuel_log_id in (None, saved_log.id) or db.get(models.FuelLog, fill.fuel_log_id) is None):
+                        from routers.maintenance import link_driver_fill
+                        link_driver_fill(db, fill, saved_log.id, current_user.name)
+                        used_fills.add(fill.id)
             # Remove stale entries (e.g. user deleted one)
             stale = db.query(models.FuelLog).filter(
                 models.FuelLog.truck_id == truck.id,
@@ -2723,6 +2802,13 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
             for log in stale:
                 if log.logged_by not in valid_markers:
                     db.delete(log)
+            # A driver's fill taken off this sheet goes back on the to-check list.
+            sheet_logs = [log.id for log in stale]
+            if sheet_logs:
+                D = models.DriverFuelFill
+                for fill in db.query(D).filter(D.fluid == "DIESEL", D.fuel_log_id.in_(sheet_logs),
+                                               D.id.notin_(used_fills or {0})).all():
+                    fill.fuel_log_id = fill.added_by = fill.added_at = None
             db.commit()
             print(f"[TripSheet] FuelLog sync committed for truck id={truck.id}", flush=True)
         except Exception as exc:
@@ -2798,6 +2884,111 @@ def check_trip_sheet_km(trip_id: int, payload: schemas.TripSheetKmCheckIn, db: S
     # Earlier Closed trips of this truck with no sheet (a new sheet can't be saved over them).
     r["missing"] = [{**m, "date": m["date"].isoformat()} for m in r.get("missing") or []]
     return r
+
+
+def _driver_start_reading(db: Session, trip_id: int):
+    """The newest odometer the driver gave in the app when starting this trip,
+    or None. Only while the trip still counts as started by the driver (the
+    office moving it back to Assigned clears driver_started_at)."""
+    started = db.query(models.Trip.driver_started_at).filter(models.Trip.id == trip_id).scalar()
+    if started is None:
+        return None
+    R = models.TripDriverReading
+    return (db.query(R).filter(R.trip_id == trip_id, R.kind == "start")
+            .order_by(R.created_at.desc(), R.id.desc()).first())
+
+
+@router.get("/{trip_id}/driver-start")
+def get_driver_start(trip_id: int, db: Session = Depends(get_db)):
+    """Trip Sheet: the km and photo the driver gave when starting the trip."""
+    r = _driver_start_reading(db, trip_id)
+    if r is None:
+        return None
+    return {"km": r.km, "has_photo": bool(r.photo_size), "driver_name": r.driver_name,
+            "km_check": r.km_check, "ref_km": r.ref_km,
+            "taken_at": r.created_at.replace(tzinfo=timezone.utc).isoformat() if r.created_at else None}
+
+
+@router.get("/{trip_id}/driver-start/photo")
+def get_driver_start_photo(trip_id: int, db: Session = Depends(get_db)):
+    from fastapi import Response
+    from routers.files import _sniff_mime
+
+    r = _driver_start_reading(db, trip_id)
+    data = (db.query(models.TripDriverReading.photo).filter(models.TripDriverReading.id == r.id).scalar()
+            if r is not None else None)
+    if not data:
+        raise HTTPException(404, "No odometer photo for this trip")
+    return Response(content=data, media_type=_sniff_mime(data) or "image/jpeg", headers={
+        "Content-Disposition": 'inline; filename="odometer.jpg"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    })
+
+
+def _driver_end_reading(db: Session, trip_id: int, kind: str):
+    """The newest end odometer ("end") or Trip Sheet photo ("sheet") the driver
+    sent with Mark as Trip Completed, while the trip is still completed by
+    the driver (the office moving it to another status clears it)."""
+    done = db.query(models.Trip.driver_completed_at).filter(models.Trip.id == trip_id).scalar()
+    if done is None:
+        return None
+    R = models.TripDriverReading
+    return (db.query(R).filter(R.trip_id == trip_id, R.kind == kind)
+            .order_by(R.created_at.desc(), R.id.desc()).first())
+
+
+@router.get("/{trip_id}/driver-end")
+def get_driver_end(trip_id: int, db: Session = Depends(get_db)):
+    """Trip Sheet: the end km / odometer photo and the Trip Sheet photo from the app."""
+    r = _driver_end_reading(db, trip_id, "end")
+    if r is None:
+        return None
+    sheet = _driver_end_reading(db, trip_id, "sheet")
+    return {"km": r.km, "has_photo": bool(r.photo_size), "has_sheet": bool(sheet and sheet.photo_size),
+            "driver_name": r.driver_name, "km_check": r.km_check, "ref_km": r.ref_km,
+            "taken_at": r.created_at.replace(tzinfo=timezone.utc).isoformat() if r.created_at else None}
+
+
+def _reading_photo(r, missing: str, filename: str):
+    from fastapi import Response
+    from routers.files import _sniff_mime
+
+    data = (_db_photo(r) if r is not None else None)
+    if not data:
+        raise HTTPException(404, missing)
+    return Response(content=data, media_type=_sniff_mime(data) or "image/jpeg", headers={
+        "Content-Disposition": f'inline; filename="{filename}"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    })
+
+
+def _db_photo(r):
+    from sqlalchemy.orm import object_session
+    return object_session(r).query(models.TripDriverReading.photo).filter(models.TripDriverReading.id == r.id).scalar()
+
+
+@router.get("/{trip_id}/driver-expenses")
+def get_driver_expenses(trip_id: int, db: Session = Depends(get_db)):
+    """Trip Sheet: what the driver recorded under Update Expenses in the app,
+    added up per expense (removed payments left out), for "Use these"."""
+    from sqlalchemy import func
+    E = models.TripDriverExpense
+    rows = (db.query(E.kind, func.sum(E.amount), func.count(E.id))
+            .filter(E.trip_id == trip_id, E.removed_at.is_(None)).group_by(E.kind).all())
+    totals = {k: int(t or 0) for k, t, _ in rows}
+    return {"totals": totals, "counts": {k: int(c) for k, _, c in rows}, "total": sum(totals.values())}
+
+
+@router.get("/{trip_id}/driver-end/photo")
+def get_driver_end_photo(trip_id: int, db: Session = Depends(get_db)):
+    return _reading_photo(_driver_end_reading(db, trip_id, "end"), "No odometer photo for this trip", "odometer-end.jpg")
+
+
+@router.get("/{trip_id}/driver-end/sheet")
+def get_driver_end_sheet(trip_id: int, db: Session = Depends(get_db)):
+    return _reading_photo(_driver_end_reading(db, trip_id, "sheet"), "No Trip Sheet photo for this trip", "trip-sheet.jpg")
 
 
 @router.get("/{trip_id}/sheet", response_model=Optional[schemas.TripSheetOut])

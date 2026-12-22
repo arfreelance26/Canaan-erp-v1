@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { TripTable } from "@/components/trips/TripTable";
+import { DriverStartedNotice } from "@/components/trips/DriverStartedNotice";
 import { tripsApi, driversApi, trucksApi, customersApi, deletionApprovalsApi } from "@/lib/api";
 import { RiRouteLine as Route } from "@remixicon/react";
 import { tripMatchesSearch, useGlobalSearchQuery } from "@/lib/trip-search";
@@ -126,6 +127,9 @@ export default function CurrentTripsPage() {
         </div>
       </div>
 
+      {/* Trips a driver completed from the driver app: they've left this table (in-progress only). */}
+      <DriverStartedNotice kind="completed" trips={allTrips} drivers={drivers} />
+
       {/* Toolbar: search on the left, View on the right (same place as on the other pages) */}
       <div className="flex flex-wrap items-center gap-3">
         <PillSearch placeholder="Search by truck no., driver, trip ID…" value={searchQuery} onChange={setSearchQuery} />
@@ -149,6 +153,7 @@ export default function CurrentTripsPage() {
         trucks={trucks}
         customers={customers}
         onMarkCompleted={handleMarkCompleted}
+        showDriverStarted
         onCancel={isAdmin ? handleCancel : undefined}
         onDelete={isAdmin ? (trip) => setDeleteRequestTrip(trip) : undefined}
         onDeleteRequest={!isAdmin ? (trip) => setDeleteRequestTrip(trip) : undefined}

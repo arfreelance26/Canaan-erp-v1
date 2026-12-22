@@ -10,6 +10,8 @@ import type { Customer } from "@/types/customer";
 import { n, calcTripExpenses } from "@/types/trip-sheet";
 import { haltPayFromClosure } from "@/lib/halt-pay";
 import { BattaPricingPanel } from "@/components/trips/BattaPricingPanel";
+import { AddToCalculator } from "@/components/ui/AddToCalculator";
+import { containerRef as containerRefOf } from "@/lib/trip-search";
 import { maintenanceRequestsApi, type InTripRepairStatus, type InTripRepairSoFar } from "@/lib/api";
 import { prompt, showError, showSuccess } from "@/lib/feedback";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
@@ -272,9 +274,9 @@ export function VerifyTripDialog({
             {note && <span className="text-caption-1-regular text-text-tertiary">({note})</span>}
           </span>
           <span className="flex items-center gap-2 shrink-0 ml-3">
-            <span className={isZero ? "text-text-tertiary text-sm" : "text-text-primary text-body-semibold"}>
+            <AddToCalculator value={value} label={label} className={isZero ? "text-text-tertiary text-sm" : "text-text-primary text-body-semibold"}>
               {fmt(value)}
-            </span>
+            </AddToCalculator>
 
             {/* Tick / cross verification buttons — only on non-zero expenses in edit mode */}
             {!isZero && !readOnly && (
@@ -396,17 +398,10 @@ export function VerifyTripDialog({
   const isToBePaid  = trip.paymentType === "To Be Paid";
   const autoWaives  = isShifting || isToBePaid;
 
-  const containerRef =
-    trip.containerSpecification === "2 X 20 FEET CONTAINERS"
-      ? `${trip.containerNumber1} / ${trip.containerNumber2}`
-      : trip.containerSpecification === "20 FT CONTAINER" || trip.containerSpecification === "40 FT CONTAINER"
-      ? trip.containerNumber ?? ""
-      : trip.containerSpecification === "OPEN LOAD CARGO"
-      ? trip.cargoReference ?? ""
-      : "";
+  const containerRef = containerRefOf(trip);
 
   return (
-    <Dialog open={open} onClose={onClose} title={`Verify Trip — ${trip.tripId}`} className="max-w-4xl" tour={readOnly ? undefined : "verify-trip"} sidePanel={battaPanel}>
+    <Dialog open={open} onClose={onClose} title={`Verify Trip — ${trip.tripId}`} className="max-w-4xl" tour={readOnly ? undefined : "verify-trip"} sidePanel={battaPanel} calculator>
       <div className="flex flex-col gap-4">
 
         {/* Status banner */}
@@ -653,7 +648,7 @@ export function VerifyTripDialog({
                             {r.date ?? "—"}{r.enteredBy ? ` · ${r.enteredBy}` : ""}{r.status === "Scheduled" ? " · waiting for its cost" : ""}
                           </p>
                         </div>
-                        <span className="shrink-0 text-body-semibold tabular-nums text-text-primary">{r.cost != null ? fmt(r.cost) : "—"}</span>
+                        <AddToCalculator value={r.cost ?? 0} label={r.repairType || r.maintenanceType || "Repair"} className="shrink-0 text-body-semibold tabular-nums text-text-primary">{r.cost != null ? fmt(r.cost) : "—"}</AddToCalculator>
                       </div>
                     ))}
                     <div className="flex items-center justify-between border-t border-orange-border bg-orange-surface px-3.5 py-2.5">

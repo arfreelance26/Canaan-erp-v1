@@ -395,6 +395,6 @@ def _runrecord(db: Session, search: str, today: date, role: str = "", opts: dict
 KINDS = {"driver_record": (_driver_record, "Driver Based Record"), "vehicle_record": (_vehicle_record, "Vehicle Based Record"),
          "adblue": (_adblue, "AdBlue History"), "runrecord": (_runrecord, "Truck Run Record")}
 rr.KINDS.update({k: (fn, title, title) for k, (fn, title) in KINDS.items()})
-rr.KIND_ROLES.update({"driver_record": ("Admin", "Auditor"), "vehicle_record": ("Admin", "Auditor"), "adblue": ("Admin", "Maintenance"),
+rr.KIND_ROLES.update({"driver_record": ("Admin", "Auditor"), "vehicle_record": ("Admin", "Auditor"), "adblue": ("Admin", "Maintenance", "Trip Sheet Register"),
                     "runrecord": ("Admin",)})
 rr.WITH_OPTS = tuple(dict.fromkeys(rr.WITH_OPTS + tuple(KINDS)))

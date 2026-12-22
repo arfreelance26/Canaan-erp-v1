@@ -39,6 +39,7 @@ const SECTION_INTRO: Record<string, string> = {
   "Tyre Records": "Every tyre, from purchase to retreading to the scrap pile.",
   "Finance Hub": "Pay, loans, documents and money owed.",
   Administration: "The settings behind the rest of the app.",
+  Tools: "Handy tools for the office.",
 };
 
 type Note = { roles: string[]; text: string };

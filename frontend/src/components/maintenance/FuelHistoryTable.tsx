@@ -22,8 +22,9 @@ const PLAUSIBLE = (m: number) => m >= 1.5 && m <= 6;
 export function FuelHistoryTable({ trucks, view, fuelLogs, onViewHistory, onEnterFuelLog }: FuelHistoryTableProps) {
   const { user: authUser } = useAuth();
   const isAdmin = authUser?.softwareDesignation === "Admin";
-  // Fuel history is open to the Maintenance team as well as Admin.
-  const canViewFuelHistory = isAdmin || hasRole(authUser?.softwareDesignation, "Maintenance");
+  // Fuel history is open to Admin, the Maintenance team and Trip Sheet Register
+  // (2026-12-21: they check the fills against the trip sheets).
+  const canViewFuelHistory = isAdmin || hasRole(authUser?.softwareDesignation, ["Maintenance", "Trip Sheet Register"]);
 
   // Per truck: its newest fill, and the newest believable mileage.
   const byTruck = useMemo(() => {
@@ -74,7 +75,7 @@ export function FuelHistoryTable({ trucks, view, fuelLogs, onViewHistory, onEnte
           ],
           actions: [
             ...(canViewFuelHistory ? [{
-              label: "Fuel History", icon: History, onClick: () => onViewHistory?.(truck),
+              label: "History", icon: History, onClick: () => onViewHistory?.(truck),
               cls: "border border-purple-border bg-purple-surface text-purple-text hover:bg-purple-surface-strong",
             }] : []),
             {

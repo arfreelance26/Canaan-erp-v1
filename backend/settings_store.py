@@ -256,3 +256,25 @@ def set_celebration_messages(db: Session, messages: dict) -> None:
         if k in messages:
             _set(db, f"celebration_msg_{k}", str(messages.get(k) or "").strip()[:CELEBRATION_MESSAGE_MAX])
 
+
+
+# ID Forge — the company details printed on the back of every ID card,
+# edited from ID Forge's Edit Profile. One row per field; a blank/missing row
+# falls back to the default (the details on the invoice header).
+ID_CARD_FIELD_MAX = 250
+DEFAULT_ID_CARD_COMPANY = {
+    "address": "3/802 - 124, Opposite Emmanuel Beliver Church, Zion Nagar, Theri Road, Puthukottai, Tuticorin - 628103",
+    "phone": "0461 2900886",
+    "email": "canaanglobal@canaanglobal.com",
+    "website": "www.canaanglobal.com",
+}
+
+
+def id_card_company(db: Session) -> dict:
+    return {k: ((_get(db, f"id_card_{k}") or "").strip() or v) for k, v in DEFAULT_ID_CARD_COMPANY.items()}
+
+
+def set_id_card_company(db: Session, details: dict) -> None:
+    for k in DEFAULT_ID_CARD_COMPANY:
+        if k in details:
+            _set(db, f"id_card_{k}", str(details.get(k) or "").strip()[:ID_CARD_FIELD_MAX])

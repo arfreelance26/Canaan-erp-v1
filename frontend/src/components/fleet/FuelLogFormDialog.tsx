@@ -17,6 +17,12 @@ type FuelLogFormDialogProps = {
   onClose: () => void;
   onSave: (log: Omit<FuelLog, "id" | "distance" | "mileage" | "createdAt" | "pricePerLitre" | "enteredByName" | "source">) => void;
   truck: Truck;
+  /** A driver's fill from the app (Fuel History → Driver Fills): the form opens
+   *  with its date, km and litres (no saved draft), the driver's photos above it. */
+  initial?: { date: string; odometer: string; litres: string; totalCost?: string; costPerLitre?: string };
+  title?: string;
+  header?: React.ReactNode;
+  saveLabel?: string;
 };
 
 const inputClass =
@@ -36,7 +42,7 @@ function Field({ label, required, rightContent, children }: { label: string; req
   );
 }
 
-export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormDialogProps) {
+export function FuelLogFormDialog({ open, onClose, onSave, truck, initial, title, header, saveLabel }: FuelLogFormDialogProps) {
   const [form, setForm] = useState({
     date: todayIst(),
     odometer: "",
@@ -49,7 +55,20 @@ export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormD
   const [litresError, setLitresError] = useState("");
 
   const draftKey = `erp_fuel_log_draft_${truck.id}`;
-  useFormDraft(draftKey, open, form, setForm);
+  useFormDraft(draftKey, open && !initial, form, setForm);
+  // A driver's fill: start from what the driver sent, each time it opens.
+  const initialKey = initial ? `${initial.date}|${initial.odometer}|${initial.litres}|${initial.totalCost ?? ""}|${initial.costPerLitre ?? ""}` : "";
+  useEffect(() => {
+    if (open && initial) {
+      setLitresError("");
+      // The rate and bill total as the driver typed them; a fill without a
+      // typed rate gets it from the total.
+      const total = Number(initial.totalCost), l = Number(initial.litres);
+      const rate = initial.costPerLitre || (total > 0 && l > 0 ? (total / l).toFixed(2) : "");
+      const sum = total > 0 ? String(total) : rate && l > 0 ? (Number(rate) * l).toFixed(2) : "";
+      setForm({ date: initial.date, odometer: initial.odometer, litres: initial.litres, costPerLitre: rate, totalCost: sum, fuelStation: "", loggedBy: "" });
+    }
+  }, [open, initialKey]);
 
   const [stations, setStations] = useState<string[]>([]);
   // The truck's fills and average km/L: the mileage check under Litres.
@@ -95,7 +114,7 @@ export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormD
       fuelStation: form.fuelStation || null,
       loggedBy: form.loggedBy || null,
     });
-    clearFormDraft(draftKey);
+    if (!initial) clearFormDraft(draftKey);
     setLitresError("");
     setForm({
       date: todayIst(),
@@ -131,7 +150,7 @@ export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormD
   }
 
   return (
-    <Dialog tour="fuel-log" open={open} onClose={onClose} title="Enter Fuel Log">
+    <Dialog tour="fuel-log" open={open} onClose={onClose} title={title ?? "Enter Fuel Log"}>
         <div className="flex items-center gap-3 mb-6 bg-fill-1 p-3 rounded-lg border border-separator-border">
             <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-accent-surface-strong/50 text-accent-text">
             <Fuel className="w-5 h-5" />
@@ -141,6 +160,7 @@ export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormD
             <p className="text-sm text-text-secondary">{truck.modelName}</p>
             </div>
         </div>
+        {header}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <Field label="Date" required>
@@ -221,14 +241,15 @@ export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormD
               value={form.fuelStation}
               onChange={(val) => update("fuelStation", val)}
               options={stations.map((s) => ({ value: s, label: s }))}
-              placeholder="e.g. Reliance Petrol Pump"
+              placeholder="Pick a station, or type a new one"
+              allowCustom
             />
           </Field>
 
           <div className="pt-4 flex justify-end gap-3 border-t border-separator-border">
             <button
               type="button"
-              onClick={() => { clearFormDraft(draftKey); onClose(); }}
+              onClick={() => { if (!initial) clearFormDraft(draftKey); onClose(); }}
               className="px-4 py-2 text-body-medium text-text-primary bg-background-primary-default border border-border-button-default rounded-lg hover:bg-fill-2"
             >
               Cancel
@@ -238,7 +259,7 @@ export function FuelLogFormDialog({ open, onClose, onSave, truck }: FuelLogFormD
               className="flex items-center gap-2 px-4 py-2 text-body-medium text-on-solid bg-accent-solid rounded-lg hover:bg-accent-solid-hover shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Save className="w-4 h-4" />
-              Save Fuel Log
+              {saveLabel ?? "Save Fuel Log"}
             </button>
           </div>
         </form>

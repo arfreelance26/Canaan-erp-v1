@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { RiBuilding4Line as Facility, RiHistoryLine as History } from "@remixicon/react";
 import { cfsYardApi, deletionApprovalsApi, editApprovalsApi, type CfsYardEditEventRow } from "@/lib/api";
-import type { CfsYardEntry } from "@/types/cfs-yard";
+import { facilityNoun, type CfsYardEntry } from "@/types/cfs-yard";
 import type { EditApprovalRequest } from "@/types/edit-approval";
 import { useAuth } from "@/context/AuthContext";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
@@ -27,7 +27,7 @@ const EditRequestDialog = dynamic(() => import("@/components/attendance/EditRequ
 /** Who opens Our Facilities (also lib/nav-config.ts and backend routers/cfs_yard.py). */
 const ALLOWED_ROLES = ["Admin", "Commercial Manager", "Assistant Commercial Manager"];
 
-type Tab = "CFS" | "YARD";
+type Tab = "CFS" | "YARD" | "FUEL";
 
 const EVENT_TONE: Record<CfsYardEditEventRow["event"], string> = {
   Created: "bg-success-surface-strong text-success-text",
@@ -39,7 +39,8 @@ const EVENT_TONE: Record<CfsYardEditEventRow["event"], string> = {
 
 /**
  * Resource Hub → Our Facilities: the CFS and Yard lists the Assign Trip form
- * picks from (View All CFS / View All Yard). Admin manages them directly; the
+ * picks from (View All CFS / View All Yard), and the Fuel Stations the fuel
+ * logs pick from (2026-12-20; a new name typed in a fuel log lands here too). Admin manages them directly; the
  * Commercial Managers add directly, rename after an approved edit request and
  * delete through a deletion request. Edit History (Admin) logs every change.
  */
@@ -112,7 +113,7 @@ export default function OurFacilitiesPage() {
       await editApprovalsApi.create({
         resourceType: "CfsYardEntry",
         resourceId: Number(editRequest.id),
-        resourceName: `${editRequest.kind === "CFS" ? "CFS" : "Yard"} — ${editRequest.name}`,
+        resourceName: `${facilityNoun(editRequest.kind)} — ${editRequest.name}`,
         action: "Edit",
         reason,
       });
@@ -128,7 +129,7 @@ export default function OurFacilitiesPage() {
     await deletionApprovalsApi.create({
       resourceType: "CfsYardEntry",
       resourceId: Number(deleteRequest.id),
-      resourceName: `${deleteRequest.kind === "CFS" ? "CFS" : "Yard"} — ${deleteRequest.name}`,
+      resourceName: `${facilityNoun(deleteRequest.kind)} — ${deleteRequest.name}`,
       reason,
     });
     showSuccess("Deletion request sent. Awaiting Admin approval.");
@@ -145,6 +146,7 @@ export default function OurFacilitiesPage() {
 
   const cfs = entries.filter((e) => e.kind === "CFS");
   const yards = entries.filter((e) => e.kind === "YARD");
+  const fuelStations = entries.filter((e) => e.kind === "FUEL");
   const hq = historySearch.trim().toLowerCase();
   const historyShown = hq
     ? history.filter((h) => [h.name, h.actorName, h.detail ?? "", h.event].some((v) => v.toLowerCase().includes(hq)))
@@ -183,14 +185,18 @@ export default function OurFacilitiesPage() {
           onChange={setTab}
           label="Facility type"
           size="md"
-          options={[{ value: "CFS", label: "CFS", count: cfs.length }, { value: "YARD", label: "Yards", count: yards.length }]}
+          options={[
+            { value: "CFS", label: "CFS", count: cfs.length },
+            { value: "YARD", label: "Yards", count: yards.length },
+            { value: "FUEL", label: "Fuel Stations", count: fuelStations.length },
+          ]}
         />
       </div>
 
       <FacilityList
         key={tab}
         kind={tab}
-        entries={tab === "CFS" ? cfs : yards}
+        entries={tab === "CFS" ? cfs : tab === "YARD" ? yards : fuelStations}
         loading={loading}
         isAdmin={isAdmin}
         canEdit={canEdit}
@@ -205,7 +211,7 @@ export default function OurFacilitiesPage() {
         <EditRequestDialog
           open
           resourceType="CfsYardEntry"
-          resourceName={`${editRequest.kind === "CFS" ? "CFS" : "Yard"} — ${editRequest.name}`}
+          resourceName={`${facilityNoun(editRequest.kind)} — ${editRequest.name}`}
           action="Edit"
           onSubmit={sendEditRequest}
           onClose={() => setEditRequest(null)}
@@ -243,7 +249,7 @@ export default function OurFacilitiesPage() {
                     <tr key={h.id}>
                       <td className="px-3 py-2">
                         <p className="font-semibold text-text-primary">{h.name}</p>
-                        <p className="text-[11px] text-text-tertiary">{h.kind === "CFS" ? "CFS" : "Yard"}</p>
+                        <p className="text-[11px] text-text-tertiary">{facilityNoun(h.kind)}</p>
                       </td>
                       <td className="px-3 py-2">
                         <span className={cn("inline-flex rounded-full px-2 py-0.5 text-caption-2-semibold", EVENT_TONE[h.event])}>{h.event}</span>

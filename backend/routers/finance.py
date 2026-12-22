@@ -1,5 +1,6 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from database import get_db
 import models, schemas
@@ -258,7 +259,7 @@ def salary_statement(db: Session, driver_id: str, start: str | None, end: str | 
     """Driver Compensation → Salary Record: the driver's final pay for a period.
 
         Trip Salary Record's Net Payable   (by the trip sheet's completed date)
-      + Halt pay owed                      (by the trip's completed date, Halt Pay Record)
+      + Halt Batta                         (by attendance date: each On Halt day, Halt Pay Record)
       + Cleaner Batta                      (by attendance date)
       + Workshop Batta                     (by attendance date)
       − Workshop Advance                   (by attendance date)
@@ -276,20 +277,13 @@ def salary_statement(db: Session, driver_id: str, start: str | None, end: str | 
         if _in_period(done, start, end):
             trips.append({"date": done, "trip_id": trip.trip_id, "truck_registration": regs.get(trip.vehicle_id),
                           "trip_category": trip.trip_category, **_trip_pay(trip, sheet)})
-    halts = []
-    for trip, closure in (db.query(models.Trip, models.TripClosure)
-                          .join(models.TripClosure, models.TripClosure.trip_id == models.Trip.id)
-                          .filter(models.Trip.driver_id == driver_id, models.Trip.deleted_at.is_(None),
-                                  models.TripClosure.driver_halt_compensation > 0)
-                          .order_by(models.TripClosure.trip_completed_date.desc())):
-        done = closure.trip_completed_date.isoformat() if closure.trip_completed_date else None
-        if _in_period(done, start, end):
-            halts.append({"date": done, "trip_id": trip.trip_id, "truck_registration": regs.get(trip.vehicle_id),
-                          "company_days": closure.company_halt_days or 0, "party_days": closure.party_halt_days or 0,
-                          "amount": float(closure.driver_halt_compensation or 0)})
 
     def dated(rows):
         return [r for r in rows if _in_period(r["date"], start, end)]
+
+    # Halt Batta (client, 2026-12-22): each On Halt attendance day at the branch's
+    # Halt Fee for the container type - no longer the trip sheet's halt days.
+    halts = dated(driver_halt_batta(driver_id, db)["rows"])
 
     cleaner = dated(driver_cleaner_batta(driver_id, db)["rows"])
     workshop = dated(driver_workshop_batta(driver_id, db)["rows"])
@@ -297,7 +291,7 @@ def salary_statement(db: Session, driver_id: str, start: str | None, end: str | 
     parts = [
         {"key": "trips", "label": "Trip Salary Record (net payable)", "sign": 1, "unit": "trip",
          "amount": sum(r["net_payable"] for r in trips), "rows": trips},
-        {"key": "halt", "label": "Halt pay owed", "sign": 1, "unit": "trip", "amount": sum(r["amount"] for r in halts), "rows": halts},
+        {"key": "halt", "label": "Halt Batta", "sign": 1, "unit": "day", "amount": sum(r["amount"] for r in halts), "rows": halts},
         {"key": "cleaner", "label": "Cleaner Batta", "sign": 1, "unit": "day", "amount": sum(r["amount"] for r in cleaner), "rows": cleaner},
         {"key": "workshop", "label": "Workshop Batta", "sign": 1, "unit": "day", "amount": sum(r["amount"] for r in workshop), "rows": workshop},
         {"key": "workshopAdvance", "label": "Workshop Advance", "sign": -1, "unit": "day",
@@ -343,10 +337,8 @@ def driver_salary_statement_excel(
         ("Trips", ["Completed", "Trip ID", "Truck", "Category", "Regular Pay", "Advance", "Driver Expenses", "Net Payable"],
          [[r["date"], r["trip_id"], r["truck_registration"], r["trip_category"], 0 if r["batta_excluded"] else r["regular_pay"],
            r["advance"], r["expenses"], round(r["net_payable"], 2)] for r in part["trips"]["rows"]]),
-        ("Halt Pay", ["Completed", "Trip ID", "Truck", "Company Days", "Party Days", "Amount"],
-         [[r["date"], r["trip_id"], r["truck_registration"], r["company_days"], r["party_days"], r["amount"]] for r in part["halt"]["rows"]]),
     ]
-    for key, title in (("cleaner", "Cleaner Batta"), ("workshop", "Workshop Batta"), ("workshopAdvance", "Workshop Advance")):
+    for key, title in (("halt", "Halt Batta"), ("cleaner", "Cleaner Batta"), ("workshop", "Workshop Batta"), ("workshopAdvance", "Workshop Advance")):
         sheets.append((title, ["Date", "Status", "Truck", "Branch", "Amount"],
                        [[r["date"], r["status"], r["truck_registration"], r["branch"], r["amount"]] for r in part[key]["rows"]]))
     period = f"_{from_date or 'start'}_to_{to_date or 'today'}" if from_date or to_date else ""
@@ -359,6 +351,17 @@ def driver_salary_statement_excel(
 CLEANER_BATTA_STATUSES = ("Present", "On Trip", "On Halt")
 # Attendance statuses that earn a day of Workshop Batta.
 WORKSHOP_BATTA_STATUSES = ("On Workshop",)
+# Attendance statuses that earn a day of Halt Batta (client, 2026-12-22).
+HALT_BATTA_STATUSES = ("On Halt",)
+# The branch's per-day Halt Fee for the container type (Branch Management's
+# Company Halt Fee - at both branches the same as the Customer Halt Fee). A
+# day without a type is priced as 20 FT, like Close Trip (lib/halt-pay.ts).
+HALT_FEE_BY_VEHICLE_TYPE = {
+    "20 FT CONTAINER": "halt_day_fee_20ft",
+    "40 FT CONTAINER": "halt_day_fee_40ft",
+    "2 X 20 FEET CONTAINERS": "halt_day_fee_2x20",
+    "OPEN LOAD CARGO": "halt_day_fee_open_load",
+}
 # The branch's Cleaner Batta Fee for the vehicle type picked in Driver Attendance.
 CLEANER_FEE_BY_VEHICLE_TYPE = {
     "20 FT CONTAINER": "cleaner_batta_fee_20ft",
@@ -376,9 +379,11 @@ def _daily_batta_rows(db: Session, driver_id: str, statuses, history_model, fee_
       truck  — the trip the driver was on that day; else the truck they were
                assigned to that day (assignment history); else their current truck;
       branch — that truck's branch that day (truck branch history);
-      fee    — that branch's fee that day (`history_model`). With
-               `fee_by_vehicle_type`, the fee of the day's vehicle type; a day
-               without one uses `fee_attr`."""
+      fee    — that branch's fee that day (`history_model`; None: the
+               branch's fee now). With `fee_by_vehicle_type`, the fee of the
+               day's vehicle type - the type picked in Driver Attendance, else
+               (2026-12-22) the container type of the trip the driver was on
+               that day; a day with neither uses `fee_attr`."""
     from bisect import bisect_right
 
     def day_of(dt):
@@ -407,7 +412,7 @@ def _daily_batta_rows(db: Session, driver_id: str, statuses, history_model, fee_
         end = (closure.trip_completed_date if closure and closure.trip_completed_date else start)
         if end < start:
             end = start
-        trip_spans.append((start, end, trip.vehicle_id, trip.trip_id))
+        trip_spans.append((start, end, trip.vehicle_id, trip.trip_id, trip.container_specification))
     trip_spans.sort()
 
     # Assignment history (as of the end of each day).
@@ -426,13 +431,20 @@ def _daily_batta_rows(db: Session, driver_id: str, statuses, history_model, fee_
         branch_hist.setdefault(h.truck_id, []).append(h)
     branches = {b.name: b for b in db.query(models.Branch).all()}
     fee_hist: dict[int, list] = {}
-    for f in db.query(history_model).order_by(history_model.effective_from).all():
-        fee_hist.setdefault(f.branch_id, []).append(f)
+    if history_model is not None:
+        for f in db.query(history_model).order_by(history_model.effective_from).all():
+            fee_hist.setdefault(f.branch_id, []).append(f)
+
+    def trip_on(d):
+        for start, end, vehicle, trip_code, spec in reversed(trip_spans):
+            if start <= d <= end:
+                return vehicle, trip_code, spec
+        return None
 
     def truck_on(d):
-        for start, end, vehicle, trip_code in reversed(trip_spans):
-            if start <= d <= end:
-                return vehicle, f"Trip {trip_code}"
+        on = trip_on(d)
+        if on:
+            return on[0], f"Trip {on[1]}"
         i = bisect_right(event_days, d)
         if i > 0:
             e = events[i - 1]
@@ -451,9 +463,11 @@ def _daily_batta_rows(db: Session, driver_id: str, statuses, history_model, fee_
     def fee_on(branch, d, attr):
         hist = fee_hist.get(branch.id, [])
         before = [f for f in hist if day_of(f.effective_from) <= d]
-        if before:
-            return float(getattr(before[-1], attr) or 0)
-        return float(getattr(hist[0], attr) or 0) if hist else float(getattr(branch, attr) or 0)
+        row = before[-1] if before else (hist[0] if hist else branch)
+        value = getattr(row, attr, None)
+        if value is None and attr != fee_attr:
+            value = getattr(row, fee_attr, None)    # a container type's fee never set: the branch's basic fee
+        return float(value or 0)
 
     rows = []
     for a in attendance:
@@ -461,7 +475,9 @@ def _daily_batta_rows(db: Session, driver_id: str, statuses, history_model, fee_
         truck = trucks.get(vehicle) if vehicle else None
         branch_name = branch_on(truck, a.date) if truck else None
         branch = branches.get(branch_name) if branch_name else None
-        attr = (fee_by_vehicle_type or {}).get(a.container_specification, fee_attr)
+        on = trip_on(a.date)
+        spec = a.container_specification or (on[2] if on else None)
+        attr = (fee_by_vehicle_type or {}).get(spec, fee_attr)
         rate = fee_on(branch, a.date, attr) if branch else 0.0
         note = None
         if not truck:
@@ -473,7 +489,8 @@ def _daily_batta_rows(db: Session, driver_id: str, statuses, history_model, fee_
         rows.append({
             "date": a.date.isoformat(),
             "status": a.status,
-            "container_specification": a.container_specification,
+            "container_specification": spec,
+            "trip_id": on[1] if on else None,
             "truck_id": truck.truck_id if truck else None,
             "truck_registration": truck.registration_number if truck else None,
             "truck_source": source,
@@ -498,6 +515,35 @@ def driver_cleaner_batta(
                              models.BranchCleanerBattaFeeHistory, "cleaner_batta_fee", "Cleaner Batta Fee",
                              CLEANER_FEE_BY_VEHICLE_TYPE)
     return {"statuses": list(CLEANER_BATTA_STATUSES), "rows": rows}
+
+
+@router.get("/compensation/halt-batta")
+def driver_halt_batta(
+    driver_id: str = Query(..., description="drivers.driver_id, e.g. CGI-D0001"),
+    db: Session = Depends(get_db),
+):
+    """Driver Compensation → Halt Pay Record (client, 2026-12-22): each On Halt
+    attendance day at the branch's Halt Fee for that day's container type
+    (see _daily_batta_rows). Was the halt days on each closed trip sheet.
+
+    trip_halts: the halt days on the driver's trip sheets (Close Trip → Halt
+    Information, by the trip's completed date) and the pay worked out there -
+    the old way, kept for a card to cross-check the attendance days against."""
+    rows = _daily_batta_rows(db, driver_id, HALT_BATTA_STATUSES, None, "halt_day_fee_20ft", "Halt Fee",
+                             HALT_FEE_BY_VEHICLE_TYPE)
+    regs = dict(db.query(models.Truck.truck_id, models.Truck.registration_number).all())
+    trip_halts = []
+    for trip, closure in (db.query(models.Trip, models.TripClosure)
+                          .join(models.TripClosure, models.TripClosure.trip_id == models.Trip.id)
+                          .filter(models.Trip.driver_id == driver_id, models.Trip.deleted_at.is_(None),
+                                  (func.coalesce(models.TripClosure.company_halt_days, 0)
+                                   + func.coalesce(models.TripClosure.party_halt_days, 0)) > 0)
+                          .order_by(models.TripClosure.trip_completed_date.desc())):
+        trip_halts.append({"date": closure.trip_completed_date.isoformat() if closure.trip_completed_date else None,
+                           "trip_id": trip.trip_id, "truck_registration": regs.get(trip.vehicle_id),
+                           "company_days": closure.company_halt_days or 0, "party_days": closure.party_halt_days or 0,
+                           "amount": float(closure.driver_halt_compensation or 0)})
+    return {"statuses": list(HALT_BATTA_STATUSES), "rows": rows, "trip_halts": trip_halts}
 
 
 @router.get("/compensation/workshop-batta")

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo, type FormEvent } from "react";
+import dynamic from "next/dynamic";
 import { Dialog } from "@/components/ui/Dialog";
 import { Field, inputClass } from "@/components/ui/Field";
 import { DatePickerInput } from "@/components/ui/DatePickerInput";
@@ -9,19 +10,58 @@ import type { Trip } from "@/types/trip";
 import type { TripClosureData } from "@/types/trip-closure";
 import type { Driver } from "@/types/driver";
 import type { Truck } from "@/types/truck";
+import { driverFuelApi, type DriverFuelFill, type DriverFuelPhoto } from "@/lib/api";
+import { DriverFillPhotos, driverKmNote, driverFillRupees } from "@/components/maintenance/DriverFuelFillsDialog";
 import { fuelLogsApi, tripsApi, tripExpenseRatesApi, maintenanceRequestsApi, type InTripRepairStatus, type InTripRepairSoFar, type TripExpenseRate, type SheetKmCheck, type SheetKmMissing, type SheetKmExpected } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import type { FuelLog } from "@/types/fuel-log";
 import { askMileageReason, FillMileageNote, calcFillMileage, mileageCheck, FUEL_KML_MIN, FUEL_KML_MAX, type FillPoint, type MileageCheck } from "@/components/fleet/FillMileageNote";
-import { showError, confirmAction, prompt } from "@/lib/feedback";
-import { todayIst, formatDate } from "@/lib/format-date";
+import { showError, showSuccess, confirmAction, prompt } from "@/lib/feedback";
+import { todayIst, formatDate, formatDateTime } from "@/lib/format-date";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
-import { RiDeleteBinLine as Trash2, RiAddCircleLine as PlusCircle, RiErrorWarningLine as WarnIcon, RiMagicLine as AutoIcon, RiLinksLine as LinkIcon, RiTruckLine as TruckIcon, RiMapPin2Line as MapPin, RiToolsLine as RepairIcon, RiInformationLine as Info } from "@remixicon/react";
+import { RiDeleteBinLine as Trash2, RiAddCircleLine as PlusCircle, RiErrorWarningLine as WarnIcon, RiMagicLine as AutoIcon, RiLinksLine as LinkIcon, RiTruckLine as TruckIcon, RiMapPin2Line as MapPin, RiToolsLine as RepairIcon, RiInformationLine as Info, RiSmartphoneLine as PhoneIcon, RiImageLine as ImageIcon, RiFileTextLine as SheetIcon, RiCheckLine as UseIcon } from "@remixicon/react";
 import { emptyKmNote } from "@/lib/approx-km";
 import { cn } from "@/lib/utils";
 import { haltPayFromClosure } from "@/lib/halt-pay";
 import { GlassSelect } from "@/components/ui/GlassSelect";
+import { withTripOwn } from "@/lib/with-own-option";
+
+const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
+
+/** The driver's typed km looked wrong and the driver said it was correct in the app. */
+function DriverKmCheck({ check, refKm, against }: { check: "low" | "high" | null; refKm: number | null; against: string }) {
+  if (!check || refKm == null) return null;
+  return (
+    <p className="mt-0.5 text-xs font-medium text-danger-text">
+      {check === "low"
+        ? `Below ${against} (${refKm.toLocaleString("en-IN")} km). The driver said it is correct: check the photo.`
+        : `Far above ${against} (${refKm.toLocaleString("en-IN")} km). The driver said it is correct: check the photo.`}
+    </p>
+  );
+}
+
+/** The driver app's expenses and the Trip Sheet field each fills ("Use these").
+ *  Other Expenses in the app (Food, Accommodation, Personal) are added up into
+ *  the sheet's Other Expenses (2026-12-21). */
+const DRIVER_EXPENSE_FIELDS = [
+  { keys: ["port_pass"],      label: "Port Pass",      field: "portPassExpense" },
+  { keys: ["weight_sheet"],   label: "Weight Sheet",   field: "weightSheetExpense" },
+  { keys: ["mamol"],          label: "Mamol",          field: "mamolExpense" },
+  { keys: ["traffic_rto"],    label: "Traffic, RTO / Police", field: "trafficRtoExpense" },
+  { keys: ["lift_on_off"],    label: "Lift On / Off",  field: "liftOnOffExpense" },
+  { keys: ["crane_operator"], label: "Crane Operator", field: "craneOperatorExpense" },
+  { keys: ["parking"],        label: "Parking",        field: "parkingExpense" },
+  { keys: ["other_food", "other_stay", "other_personal"], label: "Other Expenses", field: "otherExpenses" },
+] as const;
+
+/** Names of the app's Other Expenses, for the note under "Expenses from the driver app". */
+const DRIVER_OTHER_LABELS: Record<string, string> = { other_food: "Food", other_stay: "Accommodation", other_personal: "Personal" };
+
+/** What the driver recorded for one Trip Sheet field (several app expenses may share it). */
+function driverFieldTotal(totals: Record<string, number>, keys: readonly string[]): number {
+  return keys.reduce((sum, k) => sum + (totals[k] ?? 0), 0);
+}
 import { approxKmText, isOutstation, isRoundTrip, takesReturn } from "@/lib/trip-data";
 
 const sh = "text-caption-1-semibold text-accent-text-strong bg-accent-surface px-3 py-2 rounded-lg";
@@ -296,6 +336,47 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
     }, 500);
     return () => { stale = true; clearTimeout(t); };
   }, [open, tripDbId, readOnly, form.vehicleId, form.tripScheduledDate, form.startKm, form.endKm]);
+
+  /** The odometer the driver gave in the app when starting this trip (km and/or photo). */
+  const [driverStart, setDriverStart] = useState<{ km: number | null; has_photo: boolean; driver_name: string | null; taken_at: string | null; km_check: "low" | "high" | null; ref_km: number | null } | null>(null);
+  const [viewingOdometer, setViewingOdometer] = useState(false);
+  useEffect(() => {
+    if (!open || !tripDbId) { setDriverStart(null); return; }
+    let live = true;
+    tripsApi.driverStart(tripDbId).then((r) => { if (live) setDriverStart(r); }).catch(() => { if (live) setDriverStart(null); });
+    return () => { live = false; };
+  }, [open, tripDbId]);
+
+  /** The driver's Update Expenses in the app, per expense; "Use these" copies them into the sheet. */
+  const [driverExpenses, setDriverExpenses] = useState<{ totals: Record<string, number>; counts: Record<string, number>; total: number } | null>(null);
+  useEffect(() => {
+    if (!open || !tripDbId) { setDriverExpenses(null); return; }
+    let live = true;
+    tripsApi.driverExpenses(tripDbId).then((r) => { if (live) setDriverExpenses(r.total > 0 ? r : null); }).catch(() => { if (live) setDriverExpenses(null); });
+    return () => { live = false; };
+  }, [open, tripDbId]);
+
+  /** Diesel fills the driver sent from the app on this trip; "Use these" adds them as fills below. */
+  const [driverFills, setDriverFills] = useState<DriverFuelFill[]>([]);
+  const [viewingFill, setViewingFill] = useState<{ fill: DriverFuelFill; which: DriverFuelPhoto } | null>(null);
+  useEffect(() => {
+    if (!open || !tripDbId) { setDriverFills([]); return; }
+    let live = true;
+    driverFuelApi.list({ status: "all", tripId: tripDbId })
+      .then((rows) => { if (live) setDriverFills(rows.filter((f) => f.status !== "dismissed")); })
+      .catch(() => { if (live) setDriverFills([]); });
+    return () => { live = false; };
+  }, [open, tripDbId]);
+
+  /** What the driver sent with Mark as Trip Completed: end odometer and the Trip Sheet photo. */
+  const [driverEnd, setDriverEnd] = useState<{ km: number | null; has_photo: boolean; has_sheet: boolean; driver_name: string | null; taken_at: string | null; km_check: "low" | "high" | null; ref_km: number | null } | null>(null);
+  const [viewingEnd, setViewingEnd] = useState<"odometer" | "sheet" | null>(null);
+  useEffect(() => {
+    if (!open || !tripDbId) { setDriverEnd(null); return; }
+    let live = true;
+    tripsApi.driverEnd(tripDbId).then((r) => { if (live) setDriverEnd(r); }).catch(() => { if (live) setDriverEnd(null); });
+    return () => { live = false; };
+  }, [open, tripDbId]);
 
   // What this trip should run, from the same km check with no km yet.
   useEffect(() => {
@@ -677,8 +758,14 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
   const fmt = (v: string) => v ? `₹${n(v).toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : "₹0.00";
 
   const currentTruck   = trucks.find((t) => t.truckId === form.vehicleId);
-  const displayVehicle = currentTruck?.registrationNumber ?? form.vehicleId;
-  const displayDriver  = drivers.find((d) => d.driverId === form.driverId)?.name ?? form.driverId;
+  // Never the bare ID: the trip's own reg no / driver name when the lists
+  // don't have them (e.g. the driver or truck was removed since).
+  const tripTruckLabel  = trip.truckRegistration ? `${trip.truckRegistration} (${trip.vehicleId})` : trip.vehicleId;
+  const tripDriverLabel = trip.driverName ? `${trip.driverName} (${trip.driverId})` : trip.driverId;
+  const displayVehicle = currentTruck?.registrationNumber
+    ?? (form.vehicleId === trip.vehicleId ? trip.truckRegistration : null) ?? form.vehicleId;
+  const displayDriver  = drivers.find((d) => d.driverId === form.driverId)?.name
+    ?? (form.driverId === trip.driverId ? trip.driverName : null) ?? form.driverId;
   // Only validate against the live odometer for a NEW sheet. When editing an existing
   // sheet, the truck's odometer was already advanced to this sheet's end km on save,
   // so comparing its start km against the odometer would always false-positive.
@@ -831,7 +918,8 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
     ? Number(currentTruck.odometer) - n(form.startKm) : 0;
 
   return (
-    <Dialog open={open} onClose={onClose} title={ro ? `View Trip Sheet — ${trip.tripId}` : `Trip Sheet — ${trip.tripId}`} className="max-w-4xl" tour={ro ? undefined : "trip-sheet"}>
+    <>
+    <Dialog open={open} onClose={onClose} title={ro ? `View Trip Sheet — ${trip.tripId}` : `Trip Sheet — ${trip.tripId}`} className="max-w-4xl" tour={ro ? undefined : "trip-sheet"} calculator>
       <form onSubmit={handleSubmit} className="flex flex-col gap-5">
         {/* An earlier trip of this truck has no sheet: say so on top, blur the form. */}
         {missingFirst && !missingOverride && (
@@ -904,7 +992,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                 placeholder="Select truck"
                 value={form.vehicleId}
                 onChange={(v) => set("vehicleId", v)}
-                options={trucks.map((t) => ({ value: t.truckId, label: `${t.registrationNumber} (${t.truckId})` }))}
+                options={withTripOwn(trucks.map((t) => ({ value: t.truckId, label: `${t.registrationNumber} (${t.truckId})` })), trip.vehicleId, tripTruckLabel)}
               />
             ) : (
               <input className={roClass} value={displayVehicle} readOnly disabled />
@@ -917,7 +1005,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                 placeholder="Select driver"
                 value={form.driverId}
                 onChange={(v) => set("driverId", v)}
-                options={drivers.map((d) => ({ value: d.driverId, label: `${d.name} (${d.driverId})` }))}
+                options={withTripOwn(drivers.map((d) => ({ value: d.driverId, label: `${d.name} (${d.driverId})` })), trip.driverId, tripDriverLabel)}
               />
             ) : (
               <input className={roClass} value={displayDriver} readOnly disabled />
@@ -1213,7 +1301,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
         <p className={sh}>Hire</p>
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <Field label="Hire Amount *">
-            <DecimalInput type="number" min="0" className={ac} value={form.hireAmount} readOnly={!auto} disabled={!auto} onChange={(e) => set("hireAmount", e.target.value)} />
+            <DecimalInput allowSums type="number" min="0" className={ac} value={form.hireAmount} readOnly={!auto} disabled={!auto} onChange={(e) => set("hireAmount", e.target.value)} />
           </Field>
 
           {/* Driver Settlement Preview card */}
@@ -1342,6 +1430,78 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
             );
           })() : (
             <>
+            {driverStart && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent-border bg-accent-surface px-4 py-3 sm:col-span-2">
+                <div className="flex min-w-0 items-start gap-3">
+                  <PhoneIcon className="mt-0.5 h-5 w-5 shrink-0 text-accent-text" />
+                  <div className="min-w-0">
+                    <p className="text-caption-1-semibold text-text-tertiary">Start odometer from the driver app</p>
+                    <p className="text-body-semibold tabular-nums text-text-primary">
+                      {driverStart.km != null ? `${driverStart.km.toLocaleString("en-IN")} km` : "No km typed, photo only"}
+                    </p>
+                    <p className="text-xs text-text-secondary">
+                      {[driverStart.driver_name, driverStart.taken_at ? formatDateTime(driverStart.taken_at) : null].filter(Boolean).join(" · ")}
+                    </p>
+                    <DriverKmCheck check={driverStart.km_check} refKm={driverStart.ref_km} against="the truck’s last reading" />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {driverStart.has_photo && (
+                    <button type="button" onClick={() => setViewingOdometer(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent-border bg-background-primary-default px-3 py-1.5 text-xs font-semibold text-accent-text hover:bg-accent-surface">
+                      <ImageIcon className="h-4 w-4" /> View Image
+                    </button>
+                  )}
+                  {driverStart.km != null && !ro && (
+                    <button type="button" disabled={form.startKm === String(driverStart.km)}
+                      title="Put this reading in Start km"
+                      onClick={() => typeKm("start", String(driverStart.km))}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-semibold text-on-solid hover:bg-accent-solid-hover disabled:cursor-default disabled:opacity-60">
+                      <UseIcon className="h-4 w-4" /> {form.startKm === String(driverStart.km) ? "In use" : "Use this"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {driverEnd && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent-border bg-accent-surface px-4 py-3 sm:col-span-2">
+                <div className="flex min-w-0 items-start gap-3">
+                  <PhoneIcon className="mt-0.5 h-5 w-5 shrink-0 text-accent-text" />
+                  <div className="min-w-0">
+                    <p className="text-caption-1-semibold text-text-tertiary">End odometer from the driver app</p>
+                    <p className="text-body-semibold tabular-nums text-text-primary">
+                      {driverEnd.km != null ? `${driverEnd.km.toLocaleString("en-IN")} km` : "No km typed, photo only"}
+                    </p>
+                    <p className="text-xs text-text-secondary">
+                      {[driverEnd.driver_name, driverEnd.taken_at ? formatDateTime(driverEnd.taken_at) : null].filter(Boolean).join(" · ")}
+                    </p>
+                    <DriverKmCheck check={driverEnd.km_check} refKm={driverEnd.ref_km} against={driverStart?.km != null ? "the start reading" : "the truck\u2019s odometer in Our Fleet"} />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {driverEnd.has_photo && (
+                    <button type="button" onClick={() => setViewingEnd("odometer")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent-border bg-background-primary-default px-3 py-1.5 text-xs font-semibold text-accent-text hover:bg-accent-surface">
+                      <ImageIcon className="h-4 w-4" /> View Image
+                    </button>
+                  )}
+                  {driverEnd.has_sheet && (
+                    <button type="button" onClick={() => setViewingEnd("sheet")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent-border bg-background-primary-default px-3 py-1.5 text-xs font-semibold text-accent-text hover:bg-accent-surface">
+                      <SheetIcon className="h-4 w-4" /> View Trip Sheet
+                    </button>
+                  )}
+                  {driverEnd.km != null && !ro && (
+                    <button type="button" disabled={form.endKm === String(driverEnd.km)}
+                      title="Put this reading in End km"
+                      onClick={() => typeKm("end", String(driverEnd.km))}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-semibold text-on-solid hover:bg-accent-solid-hover disabled:cursor-default disabled:opacity-60">
+                      <UseIcon className="h-4 w-4" /> {form.endKm === String(driverEnd.km) ? "In use" : "Use this"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             <Field label="Start km *">
               <DecimalInput type="number" min="0" className={fc} value={form.startKm} readOnly={ro} disabled={ro} onChange={(e) => typeKm("start", e.target.value)} placeholder="e.g. 84000" />
               {autoStart && (
@@ -1496,12 +1656,69 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
           );
         })()}
 
+        {driverFills.length > 0 && (() => {
+          const inSheet = new Set(form.dieselEntries.map((e) => e.driverFillId).filter((v): v is number => v != null));
+          const usable = driverFills.filter((f) => f.status === "pending" && !inSheet.has(f.id));
+          const useThese = () => {
+            setForm((prev) => {
+              const kept = prev.dieselEntries.filter(fillTouched);
+              const added = usable.map((f) => ({
+                ...emptyDieselEntry(new Date(f.sentAt).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })),
+                odometer: String(f.odometer),
+                litres: String(f.litres),
+                // The bill total the driver typed; the rate follows from it.
+                ...(f.amount != null && f.litres > 0
+                  ? { costPerLitre: (f.rate ?? f.amount / f.litres).toFixed(2), totalCost: String(f.amount) }
+                  : {}),
+                driverFillId: f.id,
+              }));
+              return { ...prev, dieselEntries: [...kept, ...added] };
+            });
+            void showSuccess(`${usable.length} fill${usable.length === 1 ? "" : "s"} from the driver app added below. Check them against the bill photos, then save.`);
+          };
+          return (
+            <div className="flex flex-col gap-3 rounded-xl border border-accent-border bg-accent-surface px-4 py-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-3">
+                  <PhoneIcon className="mt-0.5 h-5 w-5 shrink-0 text-accent-text" />
+                  <div className="min-w-0">
+                    <p className="text-caption-1-semibold text-text-tertiary">Diesel fills from the driver app</p>
+                    <p className="text-xs text-text-secondary">Odometer, litres, bill amount and photos sent by the driver.</p>
+                  </div>
+                </div>
+                {!ro && (
+                  <button type="button" disabled={usable.length === 0} onClick={useThese}
+                    title="Add these as fills below; the fills already entered stay as they are"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-semibold text-on-solid hover:bg-accent-solid-hover disabled:cursor-default disabled:opacity-60">
+                    <UseIcon className="h-4 w-4" /> {usable.length === 0 ? "In use" : "Use these"}
+                  </button>
+                )}
+              </div>
+              <div className="divide-y divide-accent-border">
+                {driverFills.map((f) => (
+                  <div key={f.id} className="flex flex-wrap items-center gap-x-5 gap-y-2 py-2">
+                    <p className="min-w-[200px] flex-1 text-sm text-text-primary">
+                      <span className="font-semibold tabular-nums">{f.odometer.toLocaleString("en-IN")} km · {f.litres} L{f.amount != null ? ` · ${driverFillRupees(f.amount)}` : ""}</span>
+                      <span className="text-text-secondary"> · {f.driverName ?? "Driver"} · {formatDateTime(f.sentAt)}</span>
+                      {driverKmNote(f) && <span className="ml-1 text-caption-2-semibold text-warning-text">({driverKmNote(f)})</span>}
+                    </p>
+                    <DriverFillPhotos fill={f} onOpen={(fill, which) => setViewingFill({ fill, which })} />
+                    <span className="text-caption-2-semibold text-text-tertiary">
+                      {inSheet.has(f.id) ? "In this sheet" : f.status === "added" ? "Already in Fuel History" : "Not used yet"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+
         <div className="flex flex-col gap-5">
           {form.dieselEntries.map((entry, idx) => (
             <div key={idx} className="rounded-xl border border-separator-border bg-fill-1 p-4">
               <div className="flex items-center justify-between mb-3">
                 <span className="text-caption-1-semibold text-text-secondary">
-                  Fill #{idx + 1}
+                  Fill #{idx + 1}{entry.driverFillId != null && " · from the driver app"}
                 </span>
                 {!ro && form.dieselEntries.length > 1 && (
                   <button
@@ -1522,6 +1739,14 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                   </button>
                 )}
               </div>
+              {(() => {
+                const fill = entry.driverFillId != null ? driverFills.find((f) => f.id === entry.driverFillId) : undefined;
+                return fill ? (
+                  <div className="mb-3">
+                    <DriverFillPhotos fill={fill} onOpen={(f, which) => setViewingFill({ fill: f, which })} />
+                  </div>
+                ) : null;
+              })()}
               {/* Whether this fill will reach Fuel History (litres > 0) */}
               {!ro && (
                 fillRecorded(entry) ? (
@@ -1555,7 +1780,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                   />
                 </Field>
                 <Field label="Quantity (Litres)">
-                  <DecimalInput
+                  <DecimalInput allowSums
                     type="number" min="0" step="0.01"
                     className={fc}
                     value={entry.litres}
@@ -1565,7 +1790,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                   />
                 </Field>
                 <Field label="Cost Per Litre (₹)">
-                  <DecimalInput
+                  <DecimalInput allowSums
                     type="number" min="0" step="0.01"
                     className={fc}
                     value={entry.costPerLitre}
@@ -1575,7 +1800,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                   />
                 </Field>
                 <Field label="Total Fuel Cost (₹)">
-                  <DecimalInput
+                  <DecimalInput allowSums
                     type="number" min="0"
                     className={`${fc} bg-background-primary-default`}
                     value={entry.totalCost}
@@ -1597,7 +1822,8 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
                       value={entry.fuelStation}
                       onChange={(v) => updateDieselEntry(idx, "fuelStation", v)}
                       options={fuelStations.map((s) => ({ value: s, label: s }))}
-                      placeholder="e.g. Reliance Petrol Pump"
+                      placeholder="Pick a station, or type a new one"
+                      allowCustom
                     />
                   )}
                 </Field>
@@ -1637,39 +1863,78 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
         {/* ── 7. Trip Expenses ── */}
         <p className={sh}>Trip Expenses</p>
 
+        {driverExpenses && (() => {
+          const amount = (f: (typeof DRIVER_EXPENSE_FIELDS)[number]) => driverFieldTotal(driverExpenses.totals, f.keys);
+          const rows = DRIVER_EXPENSE_FIELDS.filter((f) => amount(f) > 0);
+          const inUse = rows.every((f) => form[f.field] === String(amount(f)));
+          const otherParts = Object.keys(DRIVER_OTHER_LABELS)
+            .filter((k) => (driverExpenses.totals[k] ?? 0) > 0)
+            .map((k) => `${DRIVER_OTHER_LABELS[k]} ₹${driverExpenses.totals[k].toLocaleString("en-IN")}`);
+          const useThese = () => {
+            setForm((prev) => {
+              const next = { ...prev };
+              for (const f of rows) next[f.field] = String(amount(f));
+              return recalcDerived(next, haltPay);
+            });
+            void showSuccess(`${rows.length} expense${rows.length === 1 ? "" : "s"} from the driver app filled in. Check them, then save.`);
+          };
+          return (
+            <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-accent-border bg-accent-surface px-4 py-3">
+              <div className="flex min-w-0 items-start gap-3">
+                <PhoneIcon className="mt-0.5 h-5 w-5 shrink-0 text-accent-text" />
+                <div className="min-w-0">
+                  <p className="text-caption-1-semibold text-text-tertiary">Expenses from the driver app</p>
+                  <p className="text-body-semibold tabular-nums text-text-primary">₹{driverExpenses.total.toLocaleString("en-IN")}</p>
+                  <p className="text-xs text-text-secondary">
+                    {rows.map((f) => `${f.label} ₹${amount(f).toLocaleString("en-IN")}`
+                      + (f.field === "otherExpenses" ? ` (${otherParts.join(", ")})` : "")).join(" · ")}
+                  </p>
+                </div>
+              </div>
+              {!ro && (
+                <button type="button" disabled={inUse} onClick={useThese}
+                  title="Fill these into the expense fields below; the fields the driver didn't use stay as they are"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-semibold text-on-solid hover:bg-accent-solid-hover disabled:cursor-default disabled:opacity-60">
+                  <UseIcon className="h-4 w-4" /> {inUse ? "In use" : "Use these"}
+                </button>
+              )}
+            </div>
+          );
+        })()}
+
         <p className={subsh}>Port & Operational Charges</p>
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <Field label="Port Pass Expense (பாஸ்) *">
-            <DecimalInput type="number" min="0" className={fc} value={form.portPassExpense} readOnly={ro} disabled={ro} onChange={(e) => set("portPassExpense", e.target.value)} placeholder="e.g. 500" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.portPassExpense} readOnly={ro} disabled={ro} onChange={(e) => set("portPassExpense", e.target.value)} placeholder="e.g. 500" />
           </Field>
           <Field label="Weight Sheet Expense (எடை) *">
-            <DecimalInput type="number" min="0" className={fc} value={form.weightSheetExpense} readOnly={ro} disabled={ro} onChange={(e) => set("weightSheetExpense", e.target.value)} placeholder="e.g. 200" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.weightSheetExpense} readOnly={ro} disabled={ro} onChange={(e) => set("weightSheetExpense", e.target.value)} placeholder="e.g. 200" />
           </Field>
           <Field label="Mamol Expense (இறக்கு / ஏற்று மாமூல்) *">
-            <DecimalInput type="number" min="0" className={fc} value={form.mamolExpense} readOnly={ro} disabled={ro} onChange={(e) => set("mamolExpense", e.target.value)} placeholder="e.g. 300" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.mamolExpense} readOnly={ro} disabled={ro} onChange={(e) => set("mamolExpense", e.target.value)} placeholder="e.g. 300" />
           </Field>
           <Field label="Claimable Mamol Expense *">
-            <DecimalInput type="number" min="0" className={fc} value={form.claimableMamolExpense} readOnly={ro} disabled={ro} onChange={(e) => set("claimableMamolExpense", e.target.value)} placeholder="e.g. 0" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.claimableMamolExpense} readOnly={ro} disabled={ro} onChange={(e) => set("claimableMamolExpense", e.target.value)} placeholder="e.g. 0" />
           </Field>
         </div>
 
         <p className={subsh}>Government & Compliance</p>
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <Field label="Traffic, RTO / Police Expense *">
-            <DecimalInput type="number" min="0" className={fc} value={form.trafficRtoExpense} readOnly={ro} disabled={ro} onChange={(e) => set("trafficRtoExpense", e.target.value)} placeholder="e.g. 0" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.trafficRtoExpense} readOnly={ro} disabled={ro} onChange={(e) => set("trafficRtoExpense", e.target.value)} placeholder="e.g. 0" />
           </Field>
         </div>
 
         <p className={subsh}>Loading & Handling</p>
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
           <Field label="Lift On / Off (லிப்டான்) *">
-            <DecimalInput type="number" min="0" className={fc} value={form.liftOnOffExpense} readOnly={ro} disabled={ro} onChange={(e) => set("liftOnOffExpense", e.target.value)} placeholder="e.g. 0" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.liftOnOffExpense} readOnly={ro} disabled={ro} onChange={(e) => set("liftOnOffExpense", e.target.value)} placeholder="e.g. 0" />
           </Field>
           <Field label="Crane Operator Expense *">
-            <DecimalInput type="number" min="0" className={fc} value={form.craneOperatorExpense} readOnly={ro} disabled={ro} onChange={(e) => set("craneOperatorExpense", e.target.value)} placeholder="e.g. 0" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.craneOperatorExpense} readOnly={ro} disabled={ro} onChange={(e) => set("craneOperatorExpense", e.target.value)} placeholder="e.g. 0" />
           </Field>
           <Field label="Parking Expenses *">
-            <DecimalInput type="number" min="0" className={fc} value={form.parkingExpense} readOnly={ro} disabled={ro} onChange={(e) => set("parkingExpense", e.target.value)} placeholder="e.g. 0" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.parkingExpense} readOnly={ro} disabled={ro} onChange={(e) => set("parkingExpense", e.target.value)} placeholder="e.g. 0" />
           </Field>
         </div>
 
@@ -1724,7 +1989,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
         <p className={subsh}>Miscellaneous</p>
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <Field label="Other Expenses *">
-            <DecimalInput type="number" min="0" className={fc} value={form.otherExpenses} readOnly={ro} disabled={ro} onChange={(e) => set("otherExpenses", e.target.value)} placeholder="e.g. 0" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.otherExpenses} readOnly={ro} disabled={ro} onChange={(e) => set("otherExpenses", e.target.value)} placeholder="e.g. 0" />
             <p className="mt-1 text-xs text-warning-text">Note: Please don&apos;t add maintenance charges here.</p>
           </Field>
         </div>
@@ -1733,7 +1998,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
         <p className={sh}>Toll Details</p>
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <Field label="Toll Charges (டோல்) *">
-            <DecimalInput type="number" min="0" className={fc} value={form.tollCharges} readOnly={ro} disabled={ro} onChange={(e) => set("tollCharges", e.target.value)} placeholder="e.g. 1200" />
+            <DecimalInput allowSums type="number" min="0" className={fc} value={form.tollCharges} readOnly={ro} disabled={ro} onChange={(e) => set("tollCharges", e.target.value)} placeholder="e.g. 1200" />
           </Field>
         </div>
 
@@ -1767,7 +2032,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
             );
           })()}
           <Field label="Driver Batta Amount (₹)">
-            <DecimalInput
+            <DecimalInput allowSums
               type="number"
               min="0"
               className={fc}
@@ -1783,7 +2048,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
             })()}
           </Field>
           <Field label="Driver Advance (₹)">
-            <DecimalInput
+            <DecimalInput allowSums
               type="number"
               min="0"
               className={fc}
@@ -1817,7 +2082,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
             </p>
           </Field>
           <Field label="Additional Driver Advance (₹)">
-            <DecimalInput
+            <DecimalInput allowSums
               type="number"
               min="0"
               className={fc}
@@ -1962,6 +2227,33 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
         </div>
       </form>
     </Dialog>
+    <FileViewer
+      open={viewingFill != null}
+      onClose={() => setViewingFill(null)}
+      url={viewingFill ? `driver-fuel:${viewingFill.fill.id}:${viewingFill.which}` : ""}
+      title={viewingFill ? `Diesel fill ${viewingFill.which} photo · ${trip.tripId}` : ""}
+      kind="image"
+      filename={viewingFill ? `${trip.tripId}-diesel-${viewingFill.which}.jpg` : "photo.jpg"}
+      load={() => driverFuelApi.photo(viewingFill!.fill.id, viewingFill!.which)}
+    />
+    <FileViewer
+      open={viewingOdometer && !!driverStart?.has_photo}
+      onClose={() => setViewingOdometer(false)}
+      url={tripDbId ? `driver-odometer:${tripDbId}:${driverStart?.taken_at ?? ""}` : ""}
+      title={`Odometer photo · ${trip.tripId}`}
+      kind="image"
+      filename={`${trip.tripId}-odometer.jpg`}
+      load={() => tripsApi.driverStartPhoto(tripDbId!)}
+    />
+    <FileViewer
+      open={viewingEnd != null && !!driverEnd}
+      onClose={() => setViewingEnd(null)}
+      url={tripDbId ? `driver-end-${viewingEnd ?? ""}:${tripDbId}:${driverEnd?.taken_at ?? ""}` : ""}
+      title={viewingEnd === "sheet" ? `Trip Sheet photo · ${trip.tripId}` : `End odometer photo · ${trip.tripId}`}
+      kind="image"
+      filename={viewingEnd === "sheet" ? `${trip.tripId}-trip-sheet.jpg` : `${trip.tripId}-odometer-end.jpg`}
+      load={() => (viewingEnd === "sheet" ? tripsApi.driverEndSheet(tripDbId!) : tripsApi.driverEndPhoto(tripDbId!))}
+    />
+    </>
   );
 }
-

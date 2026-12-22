@@ -1,5 +1,6 @@
 "use client";
 
+import { reloadTripAndSheet } from "@/lib/trip-reload";
 import { useEffect, useState, useMemo, useRef } from "react";
 import { RiHistoryLine as History, RiFileTextLine as FileText, RiFileList3Line as ClipboardList, RiReceiptLine as Receipt, RiDeleteBinLine as Trash2, RiStackLine as Layers, RiAddLine as Plus, RiPencilLine as Pencil, RiCheckboxCircleLine as CheckCircle2, RiCloseCircleLine as XCircle, RiArrowGoBackLine as RotateCcw } from "@remixicon/react";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
@@ -799,6 +800,8 @@ export default function TripHistoryPage() {
         closure={bookingTrip ? closures.get(bookingTrip.id) : undefined}
         driver={bookingTrip ? driverById.get(bookingTrip.driverId) : undefined}
         truck={bookingTrip ? truckById.get(bookingTrip.vehicleId) : undefined}
+        drivers={drivers}
+        trucks={trucks}
         customers={customers}
         readOnly={!isAdmin}
         onClose={() => setBookingTrip(null)}
@@ -807,6 +810,7 @@ export default function TripHistoryPage() {
           try {
             const updated = await tripsApi.close(bookingTrip.id, data);
             setClosures((prev) => new Map(prev).set(bookingTrip.id, updated));
+            void reloadTripAndSheet(bookingTrip.id, setTrips, setSheets);
             setBookingTrip(null);
             showSuccess("Booking sheet updated.");
           } catch (err: unknown) {
@@ -830,6 +834,7 @@ export default function TripHistoryPage() {
           try {
             const updated = await tripsApi.upsertSheet(sheetTrip.id, data);
             setSheets((prev) => new Map(prev).set(sheetTrip.id, updated));
+            void reloadTripAndSheet(sheetTrip.id, setTrips, setSheets);
             setSheetTrip(null);
             showSuccess("Trip sheet updated.");
           } catch (err: unknown) {

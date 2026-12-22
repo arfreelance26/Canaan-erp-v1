@@ -1432,6 +1432,31 @@ _STAFF_HISTORY_DDL = (
     "ALTER TABLE fuel_logs ADD COLUMN mileage_normal DECIMAL(6,2) NULL",
     "ALTER TABLE fuel_logs ADD COLUMN mileage_reason VARCHAR(300) NULL",
     "ALTER TABLE fuel_logs ADD COLUMN mileage_flag_by VARCHAR(100) NULL",
+    # Driver app "Mark as Started" (2026-12-15).
+    "ALTER TABLE trips ADD COLUMN driver_started_at DATETIME NULL",
+    "ALTER TABLE trips ADD COLUMN driver_completed_at DATETIME NULL",
+    # Driver app Start Trip: "Received Advance" (2026-12-20).
+    "ALTER TABLE trips ADD COLUMN driver_received_advance DECIMAL(10,2) NULL",
+    "ALTER TABLE trips ADD COLUMN driver_end_advance DECIMAL(10,2) NULL",
+    # Driver app: On Halt days marked during the trip (2026-12-21).
+    "ALTER TABLE trips ADD COLUMN driver_halt_days INT NULL",
+    "ALTER TABLE trip_driver_readings ADD COLUMN km_check VARCHAR(8) NULL",
+    "ALTER TABLE trip_driver_readings ADD COLUMN ref_km INT NULL",
+    "ALTER TABLE trip_driver_expense_entries ADD COLUMN edits JSON NULL",
+    # Driver app Fuel: the rupees on the diesel bill (2026-12-19).
+    "ALTER TABLE driver_fuel_fills ADD COLUMN amount DECIMAL(10,2) NULL",
+    # ...and the diesel rate per litre, typed before the odometer (2026-12-20).
+    "ALTER TABLE driver_fuel_fills ADD COLUMN rate DECIMAL(8,2) NULL",
+    # The office can correct a driver's fill, shown as "Edited by ..." (2026-12-20).
+    "ALTER TABLE driver_fuel_fills ADD COLUMN edited_by VARCHAR(100) NULL",
+    "ALTER TABLE driver_fuel_fills ADD COLUMN edited_at DATETIME NULL",
+    "ALTER TABLE driver_fuel_fills ADD COLUMN driver_values JSON NULL",
+    # The app's AdBlue tab sends its fills to the same table (2026-12-20).
+    "ALTER TABLE driver_fuel_fills ADD COLUMN fluid VARCHAR(8) NOT NULL DEFAULT 'DIESEL'",
+    "CREATE INDEX ix_driver_fuel_fills_fluid ON driver_fuel_fills (fluid)",
+    # Our Facilities → Fuel Stations: the fuel log Fuel Station list (2026-12-20).
+    "ALTER TABLE cfs_yard_entries MODIFY COLUMN kind ENUM('CFS','YARD','FUEL') NOT NULL",
+    "ALTER TABLE cfs_yard_entries ADD COLUMN added_from VARCHAR(200) NULL",
 )
 
 
@@ -2756,6 +2781,8 @@ app.add_middleware(_SameReply)
 app.add_middleware(_CompressJson)
 
 app.include_router(auth.router)                              # public: /auth/login
+from routers import driver_app as _driver_app
+app.include_router(_driver_app.router)                       # driver app: own login, own token kind
 app.include_router(files.router)                             # GET public (img tags), POST guarded inside
 from routers import compliance_records as _compliance_records
 app.include_router(_compliance_records.router, dependencies=AUTH)
@@ -2818,6 +2845,8 @@ from routers import notices as _notices_router
 app.include_router(_notices_router.router, dependencies=AUTH)
 from routers import celebrations as _celebrations_router
 app.include_router(_celebrations_router.router, dependencies=AUTH)
+from routers import id_forge as _id_forge_router
+app.include_router(_id_forge_router.router, dependencies=AUTH)
 from routers import maintenance_requests as _maintenance_requests_router
 app.include_router(_maintenance_requests_router.router, dependencies=AUTH)
 from routers import todos as _todos_router

@@ -41,6 +41,16 @@ export type Trip = {
   tripId: string;
   status: TripStatus;
   assignedDate: string;
+  /** When the driver pressed "Mark as Started" in the driver app; null when the office started it. */
+  driverStartedAt?: string | null;
+  /** Set when the driver pressed Mark as Trip Completed in the driver app (UTC). */
+  driverCompletedAt?: string | null;
+  /** The advance the driver says he received, typed on Start Trip in the driver app (₹). */
+  driverReceivedAdvance?: number | null;
+  /** The advance confirmed again on Complete Trip in the driver app (₹). */
+  driverEndAdvance?: number | null;
+  /** Days the driver marked On Halt in the app during this trip. */
+  driverHaltDays?: number | null;
 
   // Booking Information
   bookingReferenceNo: string;
@@ -204,6 +214,8 @@ export type Trip = {
   isCombinedInvoice: boolean;
   driverName: string | null;
   truckRegistration: string | null;
+  /** The trip's invoice number (from the trip list), so trip searches find it. */
+  invoiceNo?: string | null;
   // Lorry Receipt
   lrConsignor?: string;
   lrConsignee?: string;

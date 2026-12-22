@@ -294,7 +294,8 @@ def approve_edit_request(
             if "total_cost" in changes:
                 log.total_cost = changes["total_cost"]
             if "fuel_station" in changes:
-                log.fuel_station = changes["fuel_station"]
+                from routers.cfs_yard import ensure_fuel_station
+                log.fuel_station = ensure_fuel_station(db, changes["fuel_station"], req.staff_name)
             log.version = (log.version or 1) + 1
 
             # Re-sequence distance/mileage for all logs of this truck

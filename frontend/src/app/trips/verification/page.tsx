@@ -1,5 +1,6 @@
 "use client";
 
+import { reloadTripAndSheet } from "@/lib/trip-reload";
 import { useEffect, useState, useMemo, useRef } from "react";
 import { tripsApi, driversApi, trucksApi, customersApi, editApprovalsApi, deletionApprovalsApi, type TripEditEventRow } from "@/lib/api";
 import { tripMatchesSearch, useGlobalSearchQuery, containerRef } from "@/lib/trip-search";
@@ -276,7 +277,8 @@ export default function TripVerificationPage() {
     try {
       const updated = await tripsApi.close(bookingSheetTrip.id, data);
       setClosures((prev) => new Map([...prev, [bookingSheetTrip.id, updated]]));
-      setVerifyTrip(bookingSheetTrip); setBookingSheetTrip(null);
+      const fresh = await reloadTripAndSheet(bookingSheetTrip.id, setTrips, setSheets);
+      setVerifyTrip(fresh ?? bookingSheetTrip); setBookingSheetTrip(null);
       showSuccess("Booking sheet saved.");
     } catch (err: unknown) { showError(err instanceof Error ? err.message : "Failed to save booking sheet."); }
   }
@@ -290,7 +292,8 @@ export default function TripVerificationPage() {
     try {
       const saved = await tripsApi.upsertSheet(sheetTrip.id, data);
       setSheets((prev) => new Map([...prev, [sheetTrip.id, saved]]));
-      setVerifyTrip(sheetTrip); setSheetTrip(null);
+      const fresh = await reloadTripAndSheet(sheetTrip.id, setTrips, setSheets);
+      setVerifyTrip(fresh ?? sheetTrip); setSheetTrip(null);
       showSuccess("Trip sheet saved.");
     } catch (err: unknown) { showError(err instanceof Error ? err.message : "Failed to save trip sheet."); }
   }
@@ -304,6 +307,9 @@ export default function TripVerificationPage() {
     try {
       const saved = await tripsApi.upsertSheet(verifyTrip.id, { ...sheet, driverPay: amount });
       setSheets((prev) => new Map([...prev, [verifyTrip.id, saved]]));
+      const id = verifyTrip.id;
+      reloadTripAndSheet(id, setTrips, setSheets)
+        .then((fresh) => { if (fresh) setVerifyTrip((v) => (v && v.id === id ? fresh : v)); });
       showSuccess(`Driver Batta for ${verifyTrip.tripId} updated to ₹${Number(amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}.`);
       return true;
     } catch (err: unknown) {
@@ -392,6 +398,8 @@ export default function TripVerificationPage() {
         gst_applicable: data.gstApplicable, igst_applicable: data.igstApplicable,
       });
       setInvoicedIds((prev) => new Set([...prev, trip.id]));
+      // A new trip object, so the search (cached per trip) finds the new number.
+      noteInvoiceNo([trip.id], data.invoiceNo);
       const [savedClosure, savedInv] = await Promise.all([
         tripsApi.getClosure(trip.id).catch(() => null),
         tripsApi.getInvoice(trip.id).catch(() => null),
@@ -465,6 +473,13 @@ export default function TripVerificationPage() {
     setInvoiceDialog({ trip, savedInvoice: rawToSavedInvoice(raw as Record<string, unknown>) });
   }
 
+  // New trip objects with the invoice number, so the search (cached per trip) finds it.
+  function noteInvoiceNo(ids: string[], invoiceNo: unknown) {
+    if (typeof invoiceNo !== "string" || !invoiceNo) return;
+    const set = new Set(ids);
+    setTrips((prev) => prev.map((t) => (set.has(t.id) ? { ...t, invoiceNo } : t)));
+  }
+
   async function handleCombinedInvoiceSubmit(payload: Record<string, unknown>) {
     if (!combineDialog) return;
     try {
@@ -474,6 +489,7 @@ export default function TripVerificationPage() {
         setInvoicedIds((prev) => new Set([...prev, ...ids]));
         setInvoiceTypes((prev) => { const next = new Map(prev); for (const id of ids) next.set(id, payload.invoice_type as InvoiceType); return next; });
         setCombineSelection(new Set());
+        noteInvoiceNo(ids, payload.invoice_no);
         await fetchGroupDetails(ids);
         setCombineDialog(null);
         setCombinePreview({ trips: updatedTrips, autoDownload: false });
@@ -485,6 +501,7 @@ export default function TripVerificationPage() {
           await tripsApi.invoice(String(trip_id), { ...shared, ...lineFields });
         }
         const ids = combineDialog.trips.map((t) => t.id);
+        noteInvoiceNo(ids, shared.invoice_no);
         await fetchGroupDetails(ids);
         setCombineDialog(null);
         showSuccess("Combined invoice updated.");
@@ -708,7 +725,7 @@ export default function TripVerificationPage() {
       </div>
       {/* Toolbar: search on the left, invoice-date range + View on the right */}
       <div className="flex flex-wrap items-center gap-3">
-        <PillSearch placeholder="Search by truck no., driver, trip ID…" value={searchQuery} onChange={setSearchQuery} />
+        <PillSearch placeholder="Search by truck no., driver, trip ID, invoice no…" value={searchQuery} onChange={setSearchQuery} />
         <TripCategoryFilter tour="trip-category-filter" trips={stageTrips} value={category} onChange={(v) => { setCategory(v); setPage(1); }} />
         <div className="ml-auto flex flex-wrap items-center gap-3">
           <div title="Invoice Date — scopes the View report to trips invoiced in this range">

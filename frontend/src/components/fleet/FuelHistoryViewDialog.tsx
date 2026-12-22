@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { PagedTbody } from "@/components/ui/PagedTbody";
 import { DatePickerInput } from "@/components/ui/DatePickerInput";
+import { GlassCombobox } from "@/components/ui/GlassCombobox";
 import { askMileageReason, FillMileageNote, mileageCheck } from "@/components/fleet/FillMileageNote";
 import { cn } from "@/lib/utils";
 // ---------------------------------------------------------------------------
@@ -51,6 +52,9 @@ function EditFuelLogDialog({
   const [litres, setLitres]       = useState(log.litres);
   const [pricePerL, setPricePerL] = useState(log.pricePerLitre);
   const [station, setStation]     = useState(log.fuelStation ?? "");
+  // Our Facilities → Fuel Stations; a new name typed here is added there.
+  const [stations, setStations]   = useState<string[]>([]);
+  useEffect(() => { fuelLogsApi.listFuelStations().then(setStations).catch(() => {}); }, []);
   const [reason, setReason]       = useState("");
   const [saving, setSaving]       = useState(false);
 
@@ -172,7 +176,13 @@ function EditFuelLogDialog({
             </div>
             <div className="col-span-2 flex flex-col gap-1">
               <label className="text-caption-1-semibold text-text-secondary">Fuel Station</label>
-              <input type="text" value={station} onChange={e => setStation(e.target.value)} placeholder="Optional" className={inputCls} />
+              <GlassCombobox
+                value={station}
+                onChange={setStation}
+                options={stations.map((s) => ({ value: s, label: s }))}
+                placeholder="Optional: pick a station, or type a new one"
+                allowCustom
+              />
             </div>
           </div>
 

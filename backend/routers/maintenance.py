@@ -643,7 +643,8 @@ def list_fuel_logs(
     q = db.query(models.FuelLog)
     if truck_id:
         q = q.filter(models.FuelLog.truck_id == truck_id)
-    q = q.order_by(models.FuelLog.date.desc())
+    # Newest first; on the same day the higher odometer is the later fill (user, 2026-12-20).
+    q = q.order_by(models.FuelLog.date.desc(), models.FuelLog.odometer.desc(), models.FuelLog.id.desc())
     if limit is not None:
         q = q.offset(offset).limit(limit)
     return q.all()
@@ -685,9 +686,10 @@ def list_all_fuel_log_edit_events(db: Session = Depends(get_db)):
 
 @router.get("/maintenance/fuel-stations", response_model=list[str], tags=["Fuel Logs"])
 def list_fuel_stations(db: Session = Depends(get_db)):
-    rows = db.query(models.FuelLog.fuel_station).filter(models.FuelLog.fuel_station.isnot(None)).distinct().all()
-    stations = {r[0].strip() for r in rows if r[0] and r[0].strip()}
-    return sorted(list(stations))
+    """Our Facilities → Fuel Stations (2026-12-20), not every name ever typed."""
+    E = models.CfsYardEntry
+    rows = db.query(E.name).filter(E.kind == "FUEL", E.deleted_at.is_(None)).all()
+    return sorted({r[0].strip() for r in rows if r[0] and r[0].strip()}, key=str.lower)
 
 
 @router.get("/maintenance/fuel-base-config", response_model=schemas.FuelBaseConfigOut, tags=["Fuel Logs"])
@@ -746,7 +748,9 @@ def create_fuel_log(payload: schemas.FuelLogCreate, db: Session = Depends(get_db
         if float(payload.litres) > 0:
             mileage = float(distance) / float(payload.litres)
             
+    from routers.cfs_yard import ensure_fuel_station
     log = models.FuelLog(**payload.model_dump(exclude={"entered_by_name", "source", "mileage_reason"}), distance=distance, mileage=mileage, entered_by_name=current_user.name, source="Manual Log")
+    log.fuel_station = ensure_fuel_station(db, log.fuel_station, current_user.name)
     db.add(log)
     db.flush()
     # Worse than the truck's normal: marked with the reason; much worse - Admins alerted.
@@ -894,6 +898,9 @@ def update_fuel_log(log_id: int, payload: schemas.FuelLogUpdate, db: Session = D
     readings_before = (int(log.odometer or 0), float(log.litres or 0))
     for field, value in payload.model_dump(exclude_unset=True, exclude={"client_version", "source", "mileage_reason"}).items():
         setattr(log, field, value)
+    if "fuel_station" in payload.model_fields_set:
+        from routers.cfs_yard import ensure_fuel_station
+        log.fuel_station = ensure_fuel_station(db, log.fuel_station, current_user.name)
     log.entered_by_name = current_user.name
     log.version = (log.version or 1) + 1
     db.add(models.FuelLogEditEvent(
@@ -1126,8 +1133,8 @@ def list_adblue_logs(
 def create_adblue_log(
     payload: schemas.AdBlueLogCreate,
     db: Session = Depends(get_db),
-    # Only the roles that have Truck's Adblue History (Admin, Maintenance).
-    current_user: TokenUser = Depends(require_roles("Maintenance")),
+    # Only the roles that have Truck's Adblue History (Admin, Maintenance, Trip Sheet Register since 2026-12-21).
+    current_user: TokenUser = Depends(require_roles("Maintenance", "Trip Sheet Register")),
 ):
     _active_truck_or_error(db, payload.truck_id)
     # Same rule as Fuel History: km per litre comes from the distance between
@@ -2208,3 +2215,261 @@ def swap_tyre_positions(payload: _SwapBody, db: Session = Depends(get_db), curre
         db.refresh(r)
     emit("tyre_updated", {})
     return all_affected
+
+
+# ── Drivers' diesel fills (from the driver app's Fuel tab, 2026-12-19) ──────
+# A fill waits here until the office adds it to Fuel History, from the Fuel
+# History page or from the Trip Sheet's "Use these", or sets it aside.
+
+DRIVER_FUEL_PHOTOS = {"odometer": "odometer_photo", "pump": "pump_photo", "bill": "bill_photo"}
+
+
+class DriverFuelFillAdd(BaseModel):
+    date: date
+    price_per_litre: Decimal
+    total_cost: Optional[Decimal] = None
+    fuel_station: Optional[str] = None
+    # The office may correct what the driver typed after looking at the photos.
+    odometer: Optional[int] = None
+    litres: Optional[Decimal] = None
+    mileage_reason: Optional[str] = None
+
+
+class DriverFuelFillDismiss(BaseModel):
+    reason: str
+
+
+class DriverFuelFillEdit(BaseModel):
+    truck_id: Optional[int] = None  # only for the Staff Work Report's truck name
+    odometer: int
+    litres: Decimal
+    rate: Optional[Decimal] = None
+    amount: Optional[Decimal] = None
+
+
+FLUID_LOG = {"DIESEL": models.FuelLog, "ADBLUE": models.AdBlueLog}
+FLUID_EVENT = {"DIESEL": "driver_fuel_updated", "ADBLUE": "driver_adblue_updated"}
+
+
+def driver_fill_rows(db: Session, *, status: str = "pending", trip_id: int | None = None,
+                     truck_id: int | None = None, fluid: str = "DIESEL") -> list[dict]:
+    """Drivers' diesel (or AdBlue) fills, newest first. status: "pending" (not in
+    Fuel History / AdBlue History and not set aside), "added", "dismissed" or "all"."""
+    D, K, T = models.DriverFuelFill, models.Truck, models.Trip
+    q = (db.query(D, K.registration_number, K.truck_id, T.trip_id)
+         .join(K, K.id == D.truck_id).outerjoin(T, T.id == D.trip_id).filter(D.fluid == fluid))
+    if trip_id is not None:
+        q = q.filter(D.trip_id == trip_id)
+    if truck_id is not None:
+        q = q.filter(D.truck_id == truck_id)
+    rows = q.order_by(D.created_at.desc(), D.id.desc()).limit(500).all()
+    ids = [f.fuel_log_id for f, *_ in rows if f.fuel_log_id]
+    L = FLUID_LOG[fluid]
+    live = {i for (i,) in db.query(L.id).filter(L.id.in_(ids)).all()} if ids else set()
+    out = []
+    for f, number, code, trip in rows:
+        state = "added" if f.fuel_log_id in live else ("dismissed" if f.dismissed_at else "pending")
+        if status != "all" and state != status:
+            continue
+        out.append({
+            "id": f.id, "truck_id": f.truck_id, "truck_number": number, "truck_code": code,
+            "trip_db_id": f.trip_id, "trip_id": trip, "driver_id": f.driver_id, "driver_name": f.driver_name,
+            "odometer": f.odometer, "litres": float(f.litres),
+            "amount": float(f.amount) if f.amount is not None else None,
+            "rate": float(f.rate) if f.rate is not None else None, "km_check": f.km_check, "ref_km": f.ref_km,
+            "sent_at": f.created_at.replace(tzinfo=timezone.utc).isoformat(), "status": state,
+            "fuel_log_id": f.fuel_log_id if state == "added" else None, "added_by": f.added_by if state == "added" else None,
+            "dismissed_by": f.dismissed_by, "dismiss_reason": f.dismiss_reason,
+            "edited_by": f.edited_by,
+            "edited_at": f.edited_at.replace(tzinfo=timezone.utc).isoformat() if f.edited_at else None,
+            "driver_values": f.driver_values if f.edited_by else None,
+        })
+    return out
+
+
+@router.get("/maintenance/driver-fuel-fills", tags=["Fuel Logs"])
+def list_driver_fuel_fills(status: str = "pending", trip_id: Optional[int] = None, truck_id: Optional[int] = None,
+                           db: Session = Depends(get_db)):
+    if status not in ("pending", "added", "dismissed", "all"):
+        raise HTTPException(422, "Unknown status")
+    return driver_fill_rows(db, status=status, trip_id=trip_id, truck_id=truck_id)
+
+
+@router.get("/maintenance/driver-adblue-fills", tags=["AdBlue"])
+def list_driver_adblue_fills(status: str = "pending", truck_id: Optional[int] = None, db: Session = Depends(get_db)):
+    """The app's AdBlue fills (2026-12-20): the same flow as the diesel ones."""
+    if status not in ("pending", "added", "dismissed", "all"):
+        raise HTTPException(422, "Unknown status")
+    return driver_fill_rows(db, status=status, truck_id=truck_id, fluid="ADBLUE")
+
+
+@router.get("/maintenance/driver-adblue-fills/{fill_id}/photo/{which}", tags=["AdBlue"])
+def driver_adblue_fill_photo(fill_id: int, which: str, db: Session = Depends(get_db)):
+    return driver_fuel_fill_photo(fill_id, which, db)
+
+
+@router.get("/maintenance/driver-fuel-fills/{fill_id}/photo/{which}", tags=["Fuel Logs"])
+def driver_fuel_fill_photo(fill_id: int, which: str, db: Session = Depends(get_db)):
+    from routers.files import _sniff_mime
+
+    if which not in DRIVER_FUEL_PHOTOS:
+        raise HTTPException(404, "No such photo")
+    D = models.DriverFuelFill
+    data = db.query(getattr(D, DRIVER_FUEL_PHOTOS[which])).filter(D.id == fill_id).scalar()
+    if not data:
+        raise HTTPException(404, "No such photo")
+    return Response(content=data, media_type=_sniff_mime(data) or "image/jpeg", headers={
+        "Content-Disposition": f'inline; filename="diesel-fill-{fill_id}-{which}.jpg"',
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"})
+
+
+def _pending_fill(db: Session, fill_id: int, fluid: str = "DIESEL") -> models.DriverFuelFill:
+    D = models.DriverFuelFill
+    fill = db.query(D).filter(D.id == fill_id, D.fluid == fluid).with_for_update().first()
+    if fill is None:
+        raise HTTPException(404, "AdBlue fill not found" if fluid == "ADBLUE" else "Diesel fill not found")
+    if fill.fuel_log_id and db.get(FLUID_LOG[fluid], fill.fuel_log_id):
+        raise HTTPException(409, "This fill is already in AdBlue History." if fluid == "ADBLUE"
+                            else "This fill is already in Fuel History.")
+    return fill
+
+
+def link_driver_fill(db: Session, fill: models.DriverFuelFill, log_id: int, by: str) -> None:
+    fill.fuel_log_id = log_id
+    fill.added_by = by
+    fill.added_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    fill.dismissed_at = fill.dismissed_by = fill.dismiss_reason = None
+
+
+@router.post("/maintenance/driver-fuel-fills/{fill_id}/add", response_model=schemas.FuelLogOut, status_code=201,
+             tags=["Fuel Logs"])
+def add_driver_fuel_fill(fill_id: int, payload: DriverFuelFillAdd, db: Session = Depends(get_db),
+                         current_user: TokenUser = Depends(get_current_user)):
+    """Into Fuel History, the same way as Enter Fuel Log (odometer order,
+    duplicate and mileage checks), with the rate and bill total the office
+    read from the bill photo."""
+    fill = _pending_fill(db, fill_id)
+    litres = payload.litres if payload.litres is not None else fill.litres
+    total = payload.total_cost if payload.total_cost is not None else (Decimal(litres) * payload.price_per_litre).quantize(Decimal("0.01"))
+    log = create_fuel_log(schemas.FuelLogCreate(
+        truck_id=fill.truck_id, date=payload.date, odometer=payload.odometer or fill.odometer, litres=litres,
+        price_per_litre=payload.price_per_litre, total_cost=total,
+        fuel_station=(payload.fuel_station or "").strip() or None, mileage_reason=payload.mileage_reason,
+    ), db, current_user)
+    log.source = f"Driver App ({fill.driver_name or fill.driver_id or 'driver'})"
+    fill = db.get(models.DriverFuelFill, fill_id)
+    link_driver_fill(db, fill, log.id, current_user.name)
+    db.commit()
+    db.refresh(log)
+    emit("driver_fuel_updated", {"id": fill_id})
+    return log
+
+
+def _money(v: Decimal | None) -> float | None:
+    return float(v) if v is not None else None
+
+
+class DriverAdBlueFillAdd(BaseModel):
+    date: date
+    price_per_litre: Decimal
+    total_cost: Optional[Decimal] = None
+    supplier: Optional[str] = None      # AdBlue History's "Filling Location"
+    remarks: Optional[str] = None
+    odometer: Optional[int] = None
+    litres: Optional[Decimal] = None
+
+
+@router.post("/maintenance/driver-adblue-fills/{fill_id}/add", response_model=schemas.AdBlueLogOut, status_code=201,
+             tags=["AdBlue"])
+def add_driver_adblue_fill(fill_id: int, payload: DriverAdBlueFillAdd, db: Session = Depends(get_db),
+                           current_user: TokenUser = Depends(require_roles("Maintenance", "Trip Sheet Register"))):
+    """Into AdBlue History, the same way as its own Add form (odometer past the
+    last fill), with what the office read from the photos."""
+    fill = _pending_fill(db, fill_id, "ADBLUE")
+    litres = payload.litres if payload.litres is not None else fill.litres
+    total = payload.total_cost if payload.total_cost is not None else (Decimal(litres) * payload.price_per_litre).quantize(Decimal("0.01"))
+    who = fill.driver_name or fill.driver_id or "driver"
+    remarks = (payload.remarks or "").strip()
+    log = create_adblue_log(schemas.AdBlueLogCreate(
+        truck_id=fill.truck_id, date=payload.date, odometer=payload.odometer or fill.odometer, litres=litres,
+        price_per_litre=payload.price_per_litre, total_cost=total,
+        supplier=(payload.supplier or "").strip() or None,
+        remarks=f"From the driver app ({who})" + (f". {remarks}" if remarks else ""),
+    ), db, current_user)
+    fill = db.get(models.DriverFuelFill, fill_id)
+    link_driver_fill(db, fill, log.id, current_user.name)
+    db.commit()
+    db.refresh(log)
+    emit("driver_adblue_updated", {"id": fill_id})
+    return log
+
+
+@router.put("/maintenance/driver-fuel-fills/{fill_id}", tags=["Fuel Logs"])
+def edit_driver_fuel_fill(fill_id: int, payload: DriverFuelFillEdit, db: Session = Depends(get_db),
+                          current_user: TokenUser = Depends(get_current_user)):
+    """The office corrects what the driver typed, after looking at the photos.
+    The fill then shows "Edited by <name>", and the driver's first numbers are kept."""
+    return _edit_fill(db, fill_id, payload, current_user, "DIESEL")
+
+
+@router.put("/maintenance/driver-adblue-fills/{fill_id}", tags=["AdBlue"])
+def edit_driver_adblue_fill(fill_id: int, payload: DriverFuelFillEdit, db: Session = Depends(get_db),
+                            current_user: TokenUser = Depends(get_current_user)):
+    return _edit_fill(db, fill_id, payload, current_user, "ADBLUE")
+
+
+def _edit_fill(db: Session, fill_id: int, payload: DriverFuelFillEdit, current_user: TokenUser, fluid: str):
+    from routers.driver_app import FLUID_WORD, _litres, _rate, _rupees
+
+    fill = _pending_fill(db, fill_id, fluid)
+    if fill.dismissed_at:
+        raise HTTPException(409, "This fill was set aside as not used.")
+    if not 0 < payload.odometer <= 9_999_999:
+        raise HTTPException(422, "The odometer must be a whole number of km, more than 0.")
+    litres = _litres(str(payload.litres))
+    rate = _rate(str(payload.rate), FLUID_WORD[fluid]) if payload.rate is not None else None
+    amount = _rupees(str(payload.amount)) if payload.amount is not None else None
+    if fill.rate is not None and rate is None:
+        raise HTTPException(422, f"Type the {FLUID_WORD[fluid]} rate per litre.")
+    if fill.amount is not None and amount is None:
+        raise HTTPException(422, "Type the bill amount.")
+    new = {"odometer": payload.odometer, "litres": litres, "rate": rate, "amount": amount}
+    old = {"odometer": fill.odometer, "litres": float(fill.litres), "rate": _money(fill.rate),
+           "amount": _money(fill.amount)}
+    if new == old:
+        raise HTTPException(422, "Nothing was changed.")
+    if not fill.driver_values:
+        fill.driver_values = old  # what the driver sent, kept from the first edit
+    fill.odometer, fill.litres = payload.odometer, Decimal(str(litres))
+    fill.rate = Decimal(str(rate)) if rate is not None else None
+    fill.amount = Decimal(str(amount)) if amount is not None else None
+    fill.edited_by = current_user.name
+    fill.edited_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    emit(FLUID_EVENT[fluid], {"id": fill_id})
+    return next(r for r in driver_fill_rows(db, status="all", truck_id=fill.truck_id, fluid=fluid) if r["id"] == fill_id)
+
+
+@router.post("/maintenance/driver-fuel-fills/{fill_id}/dismiss", status_code=204, tags=["Fuel Logs"])
+def dismiss_driver_fuel_fill(fill_id: int, payload: DriverFuelFillDismiss, db: Session = Depends(get_db),
+                             current_user: TokenUser = Depends(get_current_user)):
+    """Not used (a double, a wrong photo): kept, with who and why."""
+    _dismiss_fill(db, fill_id, payload, current_user, "DIESEL")
+
+
+@router.post("/maintenance/driver-adblue-fills/{fill_id}/dismiss", status_code=204, tags=["AdBlue"])
+def dismiss_driver_adblue_fill(fill_id: int, payload: DriverFuelFillDismiss, db: Session = Depends(get_db),
+                               current_user: TokenUser = Depends(get_current_user)):
+    _dismiss_fill(db, fill_id, payload, current_user, "ADBLUE")
+
+
+def _dismiss_fill(db: Session, fill_id: int, payload: DriverFuelFillDismiss, current_user: TokenUser, fluid: str) -> None:
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(422, "Please write why this fill is not used.")
+    fill = _pending_fill(db, fill_id, fluid)
+    fill.dismissed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    fill.dismissed_by = current_user.name
+    fill.dismiss_reason = reason[:300]
+    db.commit()
+    emit(FLUID_EVENT[fluid], {"id": fill_id})

@@ -40,7 +40,7 @@ def test_driver_compensation_lists_recorded_entries_and_masks_the_account(api, d
                                           amount=1500, date=date(2031, 3, 5), note="Pytest advance"))
     db.commit()
     rep = _preview(api, "drivercomp", search=d["driver_id"], **PERIOD)["report"]
-    (item,) = rep["items"]
+    register, lines, item = rep["items"]
     pairs = {p["label"]: p["value"] for b in item["boxes"] for p in b["pairs"]}
     assert pairs["Account (last 4)"] == "XXXXXXXX2333" and pairs["Advance entries (₹)"] == 1500
     recorded = next(t for t in item["tables"] if t["title"].startswith("ADVANCES"))
@@ -49,6 +49,30 @@ def test_driver_compensation_lists_recorded_entries_and_masks_the_account(api, d
     from routers.finance import salary_statement
     st = salary_statement(db, d["driver_id"], "2031-03-01", "2031-03-31")
     assert pairs["= Final Net Payable"] == st["net_payable"]
+
+    # 2026-12-21: the two sheets to filter come first, Excel-only, with a filter.
+    assert (register["sheet"], lines["sheet"]) == (fr.REGISTER_SHEET, fr.LINES_SHEET)
+    assert register["pdf"] is False and lines["pdf"] is False
+    (reg_t,), (lines_t,) = register["tables"], lines["tables"]
+    assert reg_t["filter"] and lines_t["filter"]
+    (reg_row,) = reg_t["rows"]
+    assert reg_row[1] == d["driver_id"] and reg_row[4] == "XXXXXXXX2333" and reg_row[18] == 1500
+    net = reg_row[16]["v"] if isinstance(reg_row[16], dict) else reg_row[16]
+    amount = lambda v: v["v"] if isinstance(v, dict) else v
+    assert net == st["net_payable"] == round(sum(amount(r[11]) for r in lines_t["rows"]), 2)
+
+
+def test_driver_register_lists_every_driver_and_filters_in_excel(api):
+    d = create_driver(api)                                 # nothing paid in the period
+    rep = _preview(api, "drivercomp", search=d["driver_id"], **PERIOD)["report"]
+    register = rep["items"][0]
+    assert [r[1] for r in register["tables"][0]["rows"]] == [d["driver_id"]]
+    assert len(rep["items"]) == 2                           # no sheet of their own: nothing to show
+    res = api.get("/exports/resource-report", params={"kind": "drivercomp", "search": d["driver_id"], **PERIOD})
+    ws = load_workbook(BytesIO(res.content))[fr.REGISTER_SHEET]
+    assert ws.auto_filter.ref and ws.freeze_panes
+    total = [c.value for c in ws[ws.max_row]]
+    assert total[0] == "TOTAL" and any(isinstance(v, str) and v.startswith("=SUBTOTAL(109,") for v in total)
 
 
 def test_emi_follows_the_pages_installment_rule(api, db):
@@ -137,3 +161,59 @@ def test_staff_compensation_groups_by_person(api, db):
     pairs = {p["label"]: p["value"] for b in person["boxes"] for p in b["pairs"]}
     assert pairs["Salary (₹)"] == 20_000 and pairs["Advances (₹)"] == 2_000 and pairs["Total paid out (₹)"] == 22_000
     assert rep["items"][-1]["title"] == "Month by month"
+
+
+def test_all_drivers_non_trip_earnings(api, api_as, db):
+    """2026-12-22, Download For All Drivers → All Drivers Non-Trip Earnings: the office's
+    sheet - attendance days, then the batta; Total takes the Workshop Advance off."""
+    import models
+    from routers.finance import salary_statement
+    d = create_driver(api)
+    marks = [("2031-03-02", "On Trip"), ("2031-03-03", "On Trip"), ("2031-03-04", "On Halt"),
+             ("2031-03-05", "On Workshop"), ("2031-03-06", "Leave"), ("2031-04-01", "On Trip")]   # the last: outside the period
+    for day, status in marks:
+        db.add(models.DriverAttendance(driver_id=d["driver_id"], date=date.fromisoformat(day), status=status,
+                                       workshop_advance=300 if status == "On Workshop" else None))
+    db.commit()
+    rep = _preview(api, "drivernontrip", search=d["driver_id"], **PERIOD)["report"]
+    t = rep["tables"][0]
+    assert [c["label"] for c in t["columns"]] == [
+        "S.No", "Name", "On Trip", "On Halt", "On Workshop", "On Leave", "Cleaner Batta (₹)", "Halt Batta (₹)",
+        "Workshop Batta (₹)", "Workshop Advance (₹)", "Total Amount (₹)"]
+    (row,) = t["rows"]
+    assert row[0] == 1 and row[2:6] == [2, 1, 1, 1]
+    amt = lambda v: v["v"] if isinstance(v, dict) else v   # noqa: E731
+    part = {p["key"]: p["amount"] for p in salary_statement(db, d["driver_id"], "2031-03-01", "2031-03-31")["parts"]}
+    assert [amt(v) for v in row[6:10]] == [part["cleaner"], part["halt"], part["workshop"], part["workshopAdvance"]]
+    assert part["workshopAdvance"] == 300                                      # the On Workshop day's advance, taken off
+    assert amt(row[10]) == round(part["cleaner"] + part["halt"] + part["workshop"] - part["workshopAdvance"], 2)
+    assert any("always matches the On Halt column" in n for n in rep["notes"])  # Halt Batta follows the On Halt days
+    assert rep["items"] == []
+
+    # No dates: this month.
+    today = date.today()
+    assert _preview(api, "drivernontrip", search=d["driver_id"])["report"]["period"]["start"] == today.replace(day=1).isoformat()
+    # Excel: filter on the headings and SUBTOTAL totals.
+    res = api.get("/exports/resource-report", params={"kind": "drivernontrip", "search": d["driver_id"], **PERIOD})
+    ws = load_workbook(BytesIO(res.content))["Summary"]
+    assert ws.auto_filter.ref
+    # Same roles as Driver Compensation's View.
+    api_as("Maintenance").get("/exports/resource-report/preview", params={"kind": "drivernontrip", **PERIOD}, expect=403)
+
+
+def test_all_drivers_combined_earnings_adds_total_trip_pay(api, db):
+    """2026-12-22, All Drivers Combined Earnings: the Non-Trip report plus Total Trip Pay
+    (the Trip Salary Record's Total Net Payable) before the Total, which adds it."""
+    from routers.finance import salary_statement
+    d = create_driver(api)
+    non = _preview(api, "drivernontrip", search=d["driver_id"], **PERIOD)["report"]["tables"][0]
+    rep = _preview(api, "drivercombined", search=d["driver_id"], **PERIOD)["report"]
+    t = rep["tables"][0]
+    labels = [c["label"] for c in t["columns"]]
+    assert labels == [c["label"] for c in non["columns"]][:-1] + ["Total Trip Pay (₹)", "Total Amount (₹)"]
+    (row,) = t["rows"]
+    amt = lambda v: v["v"] if isinstance(v, dict) else v   # noqa: E731
+    part = {p["key"]: p["amount"] for p in salary_statement(db, d["driver_id"], "2031-03-01", "2031-03-31")["parts"]}
+    assert amt(row[10]) == round(part["trips"], 2)
+    assert amt(row[11]) == round(amt(non["rows"][0][10]) + part["trips"], 2)
+    assert any("Trip Salary Record" in n for n in rep["notes"])

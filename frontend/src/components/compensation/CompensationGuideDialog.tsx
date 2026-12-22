@@ -145,7 +145,7 @@ export function CompensationGuideDialog({ open, onClose, initialTab = "overview"
           <>
             <Section title="The driver's final pay for a period">
               <FormulaRow name="Trip Salary Record" formula="Total Net Payable of the trips" note="By trip completed date. Each trip's advance is already deducted here, so the Advance Record isn't counted again." />
-              <FormulaRow name="+ Halt pay owed" formula="Company + party halt pay from Close Trip" note="By trip completed date — the Halt Pay Record." />
+              <FormulaRow name="+ Halt Batta" formula="On Halt days × the branch's Halt Fee" note="By attendance date — the Halt Pay Record." />
               <FormulaRow name="+ Cleaner Batta" formula="Present / On Trip / On Halt days × the branch fee" note="By attendance date — the Cleaner Batta Record." />
               <FormulaRow name="+ Workshop Batta" formula="On Workshop days × the branch fee" note="By attendance date — the Workshop Batta Record." />
               <FormulaRow name="− Workshop Advance" formula="Advance paid on On Workshop days" note="By attendance date — the Workshop Advance Record." />
@@ -273,38 +273,26 @@ export function CompensationGuideDialog({ open, onClose, initialTab = "overview"
 
         {tab === "halt" && (
           <>
-            <Section title="What a halt is">
+            <Section title="What counts">
               <p className="text-sm leading-relaxed text-text-secondary">
-                When a truck sits idle for days, the driver is still owed for those days. They&apos;re entered at{" "}
-                <span className="font-semibold text-text-primary">Close Trip → Halt Information</span>, split by whose fault it was:
+                Every day the driver is marked{" "}
+                <span className="rounded-full bg-warning-surface-strong px-2 py-0.5 text-caption-2-semibold text-warning-text">On Halt</span>{" "}
+                in Driver Attendance earns one day of Halt Batta, so it always matches the On Halt days in the Attendance Report.
               </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="rounded-xl border border-separator-border bg-background-primary-default p-4">
-                  <p className="text-body-semibold text-text-primary">Company Halt</p>
-                  <p className="mt-1 text-xs leading-relaxed text-text-secondary">The delay was caused by the company. Counted as the company&apos;s own trip expense.</p>
-                </div>
-                <div className="rounded-xl border border-warning-border bg-warning-surface/50 p-4">
-                  <p className="text-body-semibold text-text-primary">Party Halt</p>
-                  <p className="mt-1 text-xs leading-relaxed text-text-secondary">The delay was caused by the customer. The driver is still paid, and the amount is recoverable from the customer.</p>
-                </div>
-              </div>
             </Section>
-            <Section title="How the amount is worked out">
-              <FormulaRow
-                name="Rate per Day"
-                formula="Branch fee — Company or Customer, 20 FT or 40 FT"
-                note="Set per branch in Branch Management: a Company Halt Fee for company-caused days and a Customer Halt Fee for customer-caused days. Taken when the trip is closed — a later change to the fees doesn't alter closed trips."
-              />
-              <FormulaRow name="Amount Owed" formula="Halt Days × that type's Rate per Day" note="Company and Party halt days are each priced at their own rate." />
+            <Section title="How each day is priced">
+              <FormulaRow name="Truck and branch that day" formula="Trip → assigned truck → current truck, at its branch that day" note="The same way as the Cleaner Batta Record." />
+              <FormulaRow name="Vehicle type" formula="20FT, 40FT, 2×20FT or Open Load" note="The type picked in attendance that day; if none was picked, the container type of the trip the driver was on. With neither, 20FT." />
+              <FormulaRow name="Amount" formula="That branch's Company Halt Fee for that vehicle type" note="Set per branch in Branch Management." />
               <p className="text-xs text-text-secondary">
-                Example: Company fee ₹500, Customer fee ₹600. 1 company day and 2 party days — Company <span className="font-semibold text-text-primary">₹500</span>, Party{" "}
-                <span className="font-semibold text-text-primary">₹1,200</span>, Total Owed <span className="font-semibold text-text-primary">₹1,700</span>.
+                Example: Tuticorin&apos;s halt fee is ₹200 a day. 2 On Halt days → <span className="font-semibold text-text-primary">₹400</span>.
               </p>
             </Section>
             <Section title="Good to know">
               <ul className="flex flex-col gap-2 text-sm text-text-secondary">
-                <li className="flex gap-2"><span className="text-text-tertiary">•</span>Each trip shows one row per halt type, so a trip with both shows two rows.</li>
-                <li className="flex gap-2"><span className="text-text-tertiary">•</span>Halt pay isn&apos;t part of the Trip Salary Record, but it <span className="font-semibold text-text-primary">is added in the Salary Record</span> (the driver&apos;s final pay).</li>
+                <li className="flex gap-2"><span className="text-text-tertiary">•</span>Counted by the attendance day, not the day the trip sheet was completed.</li>
+                <li className="flex gap-2"><span className="text-text-tertiary">•</span>The halt days on a trip sheet (Close Trip → Halt Information) still decide what the customer is billed for party halt; they no longer decide the driver&apos;s pay.</li>
+                <li className="flex gap-2"><span className="text-text-tertiary">•</span>Halt Batta isn&apos;t part of the Trip Salary Record, but it <span className="font-semibold text-text-primary">is added in the Salary Record</span> (the driver&apos;s final pay).</li>
                 <li className="flex gap-2"><span className="text-text-tertiary">•</span>This record is view-only: it shows what&apos;s owed, and payments are handled by the admins.</li>
               </ul>
             </Section>
@@ -332,7 +320,7 @@ export function CompensationGuideDialog({ open, onClose, initialTab = "overview"
             <Section title="How each day is priced">
               <FormulaRow name="Truck that day" formula="Trip → assigned truck → current truck" note="The truck on the trip the driver was on that day; otherwise the truck they were assigned to that day; otherwise their current truck." />
               <FormulaRow name="Branch that day" formula="That truck's branch on that day" note="Follows the truck's branch history, so a branch change mid-month is handled day by day." />
-              <FormulaRow name="Vehicle type" formula="20FT, 40FT, 2×20FT or Open Load" note="Picked when the day is marked On Trip or On Halt. Days marked before this have no type and keep the branch's earlier single fee." />
+              <FormulaRow name="Vehicle type" formula="20FT, 40FT, 2×20FT or Open Load" note="Picked when the day is marked On Trip or On Halt. A day without one takes the container type of the trip the driver was on that day; with neither, the branch's single fee." />
               <FormulaRow name="Amount" formula="That branch's Cleaner Batta Fee for that vehicle type on that day" note="A changed fee only applies from the day it's changed — past days keep the fee they had. (A branch's very first fee also covers the days before it.)" />
             </Section>
             <Section title="Good to know">

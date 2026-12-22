@@ -42,11 +42,11 @@ const KIND_CONFIG: Record<ArchivedResource, KindConfig> = {
   Staff: { label: "Staff", homeLabel: "Our Staff", icon: Users, badgeClass: "bg-success-surface text-success-text", api: staffApi },
   Customer: { label: "Customer", homeLabel: "Our Customers", icon: Building2, badgeClass: "bg-accent-surface text-accent-text", api: customersApi },
   Vendor: { label: "Vendor", homeLabel: "Our Vendors", icon: Handshake, badgeClass: "bg-purple-surface text-purple-text", api: vendorsApi },
-  CfsYardEntry: { label: "CFS/Yard", homeLabel: "the CFS/Yard Directory", icon: Warehouse, badgeClass: "bg-teal-surface text-teal-text", api: cfsYardApi },
+  CfsYardEntry: { label: "Facility", homeLabel: "Our Facilities", icon: Warehouse, badgeClass: "bg-teal-surface text-teal-text", api: cfsYardApi },
 };
 const ARCHIVED_KINDS: ArchivedResource[] = ["Driver", "Truck", "Staff", "Customer", "Vendor", "CfsYardEntry"];
 const PLURAL_LABEL: Record<ArchivedResource, string> = {
-  Driver: "Drivers", Truck: "Trucks", Staff: "Staff", Customer: "Customers", Vendor: "Vendors", CfsYardEntry: "CFS/Yard",
+  Driver: "Drivers", Truck: "Trucks", Staff: "Staff", Customer: "Customers", Vendor: "Vendors", CfsYardEntry: "Facilities",
 };
 
 // A unified row across all 5 entities' own edit-event logs (DriverEditEvent,

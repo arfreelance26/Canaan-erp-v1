@@ -205,6 +205,11 @@ def decode_token(token: str) -> dict:
     every entry point enforces the same signature/expiry/revocation checks.
     """
     payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    # A driver app login (routers/driver_app.py) is signed with the same key
+    # but never opens the ERP: its "sub" is a driver's row id, which would
+    # otherwise be read as the staff member with that id.
+    if payload.get("kind") == "driver":
+        raise JWTError("Driver app login.")
     jti = payload.get("jti")
     if jti and is_token_revoked(jti):
         raise JWTError("Token has been revoked.")

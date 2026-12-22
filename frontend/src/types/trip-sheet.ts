@@ -7,6 +7,8 @@ export type DieselEntry = {
   fuelStation: string;
   /** Why a fill worse than the truck's normal was saved anyway (backend fuel_check.py). */
   mileageReason?: string;
+  /** Brought in from a driver's fill in the app ("Use these"); saving the sheet puts that fill in Fuel History. */
+  driverFillId?: number | null;
 };
 
 export function emptyDieselEntry(date = ""): DieselEntry {

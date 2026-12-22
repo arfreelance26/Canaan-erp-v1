@@ -87,7 +87,9 @@ def _ours(db, state: str) -> list[dict]:
     out = [_entry(p.name, p.district or "", state, p.pincode, p.lat, p.lon, "added")
            for p in db.query(models.Place).filter(models.Place.state == state).all()]
     if state == "TAMIL NADU":
-        for f in db.query(models.CfsYardEntry).filter(models.CfsYardEntry.deleted_at.is_(None)).all():
+        # Not fuel stations: those are for fuel logs, never a trip's place.
+        for f in db.query(models.CfsYardEntry).filter(models.CfsYardEntry.deleted_at.is_(None),
+                                                      models.CfsYardEntry.kind != "FUEL").all():
             out.append(_entry(f.name.upper(), f"{f.kind} · our facility", state, f.pincode, f.lat, f.lon, "facility"))
     seen = set()
     for d in db.query(models.CustomerDestination).all():

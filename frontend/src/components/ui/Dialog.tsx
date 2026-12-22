@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { RiCloseLine as X, RiQuestionLine as Help } from "@remixicon/react";
 import { cn } from "@/lib/utils";
+import { FormCalculatorHost, FormCalculatorPanel, FormCalculatorToggle } from "./FormCalculator";
 
 type DialogProps = {
   open: boolean;
@@ -22,13 +23,16 @@ type DialogProps = {
   /** A guided tour of this form in lib/form-tours.ts. Joshine offers it the
    *  first time the form opens, and the ? in the header runs it any time. */
   tour?: string;
+  /** A calculator docked beside the form (ui/FormCalculator.tsx): a button in
+   *  the header opens it; it can put its answer into the form's amount boxes. */
+  calculator?: boolean;
 };
 
 /** Events Joshine listens for (components/joshine/JoshinePet.tsx). */
 export const FORM_TOUR_OPENED = "canaan:form-tour-opened";
 export const FORM_TOUR_START = "canaan:form-tour-start";
 
-export function Dialog({ open, onClose, title, children, className, headerRight, sidePanel, tour }: DialogProps) {
+export function Dialog({ open, onClose, title, children, className, headerRight, sidePanel, tour, calculator }: DialogProps) {
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -42,8 +46,9 @@ export function Dialog({ open, onClose, title, children, className, headerRight,
     document.body.style.overflow = "hidden";
 
     function handleKeyDown(event: KeyboardEvent) {
-      // Esc during a guided tour ends the tour, not the form under it.
-      if (event.key === "Escape" && !document.body.classList.contains("driver-active")) onClose();
+      // Esc during a guided tour ends the tour, not the form under it; Esc in
+      // the docked calculator closes only the calculator (it marks the event).
+      if (event.key === "Escape" && !event.defaultPrevented && !document.body.classList.contains("driver-active")) onClose();
     }
 
     document.addEventListener("keydown", handleKeyDown);
@@ -64,7 +69,7 @@ export function Dialog({ open, onClose, title, children, className, headerRight,
 
   if (!open || !mounted) return null;
 
-  return createPortal(
+  const body = (
     <div className="fixed inset-0 z-[100] flex items-end justify-center gap-4 p-0 sm:items-center sm:p-6">
       {/* Backdrop */}
       <div className="absolute inset-0 bg-scrim/50 animate-scrim-in" onClick={onClose} />
@@ -87,6 +92,7 @@ export function Dialog({ open, onClose, title, children, className, headerRight,
           <h2 className="truncate text-title-3-medium text-text-primary">{title}</h2>
           <div className="flex shrink-0 items-center gap-2">
             {headerRight}
+            {calculator && <FormCalculatorToggle />}
             {tour && (
               <button
                 type="button"
@@ -115,13 +121,16 @@ export function Dialog({ open, onClose, title, children, className, headerRight,
         </div>
       </div>
 
+      {calculator && <FormCalculatorPanel />}
+
       {/* Companion side panel — desktop only */}
       {sidePanel && (
         <div className="relative hidden max-h-[92dvh] w-[340px] shrink-0 animate-modal-in lg:flex">
           {sidePanel}
         </div>
       )}
-    </div>,
-    document.body
+    </div>
   );
+
+  return createPortal(calculator ? <FormCalculatorHost>{body}</FormCalculatorHost> : body, document.body);
 }

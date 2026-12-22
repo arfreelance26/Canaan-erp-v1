@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { RiAddLine as Plus, RiSendPlaneLine as Send, RiHistoryLine as History, RiPencilLine as Pencil, RiFileList3Line as ClipboardList, RiCheckboxCircleLine as CheckCircle2, RiCloseCircleLine as XCircle, RiDeleteBinLine as Trash2, RiArrowGoBackLine as RotateCcw } from "@remixicon/react";
 import { TripTable } from "@/components/trips/TripTable";
+import { DriverStartedNotice } from "@/components/trips/DriverStartedNotice";
 import { TripFormDialog, clearTripDraft } from "@/components/trips/TripFormDialog";
 import { tripsApi, driversApi, trucksApi, customersApi, assignmentsApi, deletionApprovalsApi, type TripEditEventRow } from "@/lib/api";
 import { tripMatchesSearch, useGlobalSearchQuery } from "@/lib/trip-search";
@@ -292,6 +293,9 @@ export default function AssignTripsPage() {
           </button>
         </div>
       </div>
+
+      {/* Trips a driver started from the driver app: they've left this table (Assigned only). */}
+      <DriverStartedNotice trips={trips} drivers={drivers} />
 
       {/* Toolbar: search on the left, View on the right (same place as on the other pages) */}
       <div className="flex flex-wrap items-center gap-3">

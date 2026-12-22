@@ -551,9 +551,9 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
       { button: "Edit History", roles: ["Admin", "Maintenance"], title: "Edit History", text: "Every fuel log added, edited or deleted, and by whom.", expression: "curious", side: "bottom", align: "end" },
       { title: "Diesel price", text: "The base price per litre is set from the dashboard; here it's shown read-only.", expression: "calm" },
       { button: "Enter Fuel Log", title: "Log a fill", text: "Record a fuel fill: date, odometer, litres, price and the station.", expression: "determined", side: "left" },
-      { button: "Fuel History", title: "A truck's fills", text: "Every fill for the truck, with its km per litre.", expression: "curious", side: "left" },
+      { button: "History", title: "A truck's fills", text: "Every fill for the truck, with its km per litre.", expression: "curious", side: "left" },
     ],
-    table: "One truck per card (or row: switch with Cards / List), with its photo, last fill and mileage. Fuel History opens every fill with litres, cost and km per litre.",
+    table: "One truck per card (or row: switch with Cards / List), with its photo, last fill and mileage. History opens every fill with litres, cost and km per litre.",
   },
   "/maintenance/tyre-inventory": {
     title: "Tyre Inventory",
@@ -1000,7 +1000,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     search: "Find a truck by registration.",
     steps: [
       { button: "Manufacturers", title: "Manufacturers", text: "The AdBlue brands to pick from when a fill is logged.", expression: "calm", side: "bottom" },
-      { title: "Logging a fill", text: "Enter Log on a truck records a fill: date, odometer, litres and price. Each fill's odometer must be past the previous one. View History shows the truck's fills.", expression: "focused" },
+      { title: "Logging a fill", text: "Enter Log on a truck records a fill: date, odometer, litres and price. Each fill's odometer must be past the previous one. History shows the truck's fills.", expression: "focused" },
       { title: "Changing a log", roles: ["Admin"], text: "You edit and delete logs directly.", expression: "determined" },
       { title: "Changing a log", notRoles: ["Admin"], text: "Editing or deleting a log sends Admin a request with your reason.", expression: "calm" },
       { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every AdBlue log added, edited or deleted, and by whom.", expression: "curious", side: "bottom", align: "end" },
@@ -1051,6 +1051,27 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     about: "Time logged in, active and idle, and the modules each person uses. A picture of use, not a performance score.",
     search: "Find someone by name or role.",
     table: "One person per row: login time, active and idle time, number of actions and when they were last seen, for the period. Click a person to see their recent actions, by area.",
+  },
+  "/tools/id-forge": {
+    title: "ID Forge",
+    about: "Make a staff ID card. Create fills in the front with the person's photo and details, Edit Profile sets the company seal (on the front, above Issuing Authority) and the company details printed on the back of every card, and Download saves both sides as a PDF ready to print.",
+  },
+  "/tools/driver-enrollment": {
+    title: "Driver Enrollment",
+    about: "The printed form a new driver fills when joining, in English, Tamil or both: his details, licence, IDs, bank and languages, then what the Canaan Captain app asks of his phone (camera, location, internet) and why, a declaration he signs or thumbs, and a part for the office.",
+    steps: [
+      { target: "enrollment-language", title: "Language", text: "Make the form in English, in Tamil, or in both. Download saves it in the language picked here.", expression: "curious", side: "bottom", align: "end" },
+      { target: "enrollment-download", title: "Download", text: "Saves the four pages as an A4 PDF, ready to print and hand to the driver.", expression: "focused", side: "bottom", align: "end" },
+    ],
+  },
+  "/tools/staff-enrollment": {
+    title: "Staff Enrollment",
+    about: "The printed form a new staff member fills when joining, one for each role, in English, Tamil or both: their details, education and the role's skills, IDs and bank, then their work in Canaan ERP and what the ERP records about it, a declaration they sign, and a part for the office.",
+    steps: [
+      { target: "staff-enrollment-role", title: "Role", text: "Pick the role the person is joining as. The form changes to that role: the skills it asks about, their work in the ERP, and what they must keep private.", expression: "curious", side: "bottom", align: "end" },
+      { target: "staff-enrollment-language", title: "Language", text: "Make the form in English, in Tamil, or in both.", expression: "calm", side: "bottom", align: "end" },
+      { target: "staff-enrollment-download", title: "Download", text: "Saves the form as an A4 PDF for the role and language picked, ready to print.", expression: "focused", side: "bottom", align: "end" },
+    ],
   },
 };
 

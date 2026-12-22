@@ -75,6 +75,26 @@ def _pin_label(lat: float | None, lon: float | None, user: TokenUser) -> str | N
     return name[:300] or None
 
 
+def ensure_fuel_station(db: Session, name: str | None, by: str, where: str = "a fuel log") -> str | None:
+    """The fuel log's Fuel Station, from Our Facilities → Fuel Stations. A name
+    not on the list yet is added there, marked "Added from a fuel log by <name>",
+    so Admin can tidy it later (user, 2026-12-20). Returns the name to save:
+    the list's own spelling when it matches, ignoring case and spaces."""
+    name = " ".join((name or "").split())
+    if not name:
+        return None
+    E = models.CfsYardEntry
+    for (existing,) in db.query(E.name).filter(E.kind == "FUEL", E.deleted_at.is_(None)).all():
+        if existing.strip().lower() == name.lower():
+            return existing
+    entry = E(kind="FUEL", name=name[:200], added_from=f"Added from {where} by {by}"[:200])
+    db.add(entry)
+    db.flush()
+    db.add(models.CfsYardEditEvent(entry_id=entry.id, kind="FUEL", name=entry.name, event="Created",
+                                   detail=f"Added from {where}"[:300], actor_name=by or "Someone"))
+    return entry.name
+
+
 def _as_floats(e: models.CfsYardEntry) -> tuple[float | None, float | None]:
     return (float(e.lat) if e.lat is not None else None, float(e.lon) if e.lon is not None else None)
 

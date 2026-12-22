@@ -96,7 +96,8 @@ export default function TruckFuelRecordPage() {
       list.push(l);
       map.set(l.truckId, list);
     }
-    for (const list of map.values()) list.sort((a, b) => b.date.localeCompare(a.date));
+    // Newest first; on the same day the higher odometer is the later fill.
+    for (const list of map.values()) list.sort((a, b) => b.date.localeCompare(a.date) || Number(b.odometer) - Number(a.odometer));
     return map;
   }, [datedLogs]);
 

@@ -9,6 +9,7 @@ import { Field, inputClass } from "@/components/ui/Field";
 import { DatePickerInput } from "@/components/ui/DatePickerInput";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
+import { withTripOwn } from "@/lib/with-own-option";
 import {
   BILL_TO_OPTIONS,
   PAYMENT_TYPE_OPTIONS,
@@ -48,6 +49,7 @@ import type { ListPlace } from "@/lib/api";
 import dynamic from "next/dynamic";
 import { hasRole } from "@/lib/roles";
 import { battaTripType, cargoAllowed, cargoChoices, categoryForCargo, cargoLabel, cargoLocked, categoryLabel, categoryOptions, isOutstation, isRoundTrip, SHOW_ALL_CARGO, takesReturn } from "@/lib/trip-data";
+import { ReceivedAdvanceNote } from "@/components/trips/ReceivedAdvanceNote";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const BranchChangeNoteDialog = dynamic(() => import("@/components/fleet/BranchChangeNoteDialog").then((m) => m.BranchChangeNoteDialog));
@@ -303,6 +305,11 @@ const emptyForm: Omit<Trip, "id" | "tripId" | "status" | "vehicleId" | "assigned
   driverName: null,
   truckRegistration: null,
 };
+
+/** Trips whose Export cargo starts at TUTICORIN by default (old Outstation too). */
+function isExportOutstation(category: string | null | undefined): boolean {
+  return category === "EXPORT TRIP (OUTSTATION)" || category === "OUTSTATION";
+}
 
 export function TripFormDialog({
   open,
@@ -1650,6 +1657,16 @@ export function TripFormDialog({
       return;
     }
 
+    // The dropdown's * isn't enforced by the browser (it's not a native select):
+    // TRP-2928 was saved with none after a 20 FT truck cleared a 40 FT pick.
+    if (!form.containerSpecification) {
+      await showError(
+        specCleared || "Pick the Container Specification: 20 FT, 40 FT, 2 x 20 FT or Open Load.",
+        "Container Specification Required"
+      );
+      return;
+    }
+
     // Container number validation: must be 4 uppercase letters + 7 digits (e.g. ABCD1234567)
     const CONTAINER_REGEX = /^[A-Z]{4}[0-9]{7}$/;
     const containersToValidate: { label: string; value: string }[] = [];
@@ -1804,17 +1821,21 @@ export function TripFormDialog({
   const selectedCustomer = customers.find((c) => c.id === form.customerId);
 
   /** Cargo Classification picked (by hand, or by the trip category below): the
-   *  route still has to match, and Export starts at TUTICORIN when no origin is set. */
-  function pickCargo(val: string) {
+   *  route still has to match, and an Export Trip (Outstation) starts at TUTICORIN
+   *  when no origin is set. `category`: the trip category it's for (the one just
+   *  picked, when the category dropdown calls this). */
+  function pickCargo(val: string, category: string = form.tripCategory ?? "") {
     const spec = val === "OPEN LOAD" ? "OPEN LOAD CARGO" : form.containerSpecification === "OPEN LOAD CARGO" ? "" : form.containerSpecification;
     const wasExport = form.cargoClassification === "EXPORT";
     const keepRoute = routeStillMatches(val, spec);
     if (!keepRoute) setSelectedRouteId(null);
     setRouteListFilter({ cargo: val, spec });
-    // Export on an empty origin starts it at TUTICORIN (most exports leave from
-    // there); it never overwrites an origin that's already filled in.
+    // An Export Trip (Outstation) on an empty origin starts at TUTICORIN (most
+    // exports leave from there); it never overwrites an origin that's already
+    // filled in. Local / Local CFS / Shifting export cargo starts wherever the
+    // container is, so it's left empty (2026-12-14: a Local trip got TUTICORIN).
     const originAfter = keepRoute ? (form.origin ?? "").trim() : "";
-    const fillExport = val === "EXPORT" && !originAfter;
+    const fillExport = val === "EXPORT" && isExportOutstation(category) && !originAfter;
     if (fillExport) setAutoOrigin("TUTICORIN");
     if (!keepRoute || wasExport) setOriginKept(null);
     setForm((prev) => ({
@@ -1831,7 +1852,7 @@ export function TripFormDialog({
   function cargoForCategory(cat: string) {
     const fits = cat === "IMPORT TRIP (OUTSTATION)" ? ["IMPORT", "OPEN LOAD"]
       : cat === "EXPORT TRIP (OUTSTATION)" ? ["EXPORT", "COASTAL"] : null;
-    if (fits && !fits.includes(form.cargoClassification ?? "")) pickCargo(fits[0]);
+    if (fits && !fits.includes(form.cargoClassification ?? "")) pickCargo(fits[0], cat);
   }
 
   return (
@@ -1902,7 +1923,12 @@ export function TripFormDialog({
                     // A Return Load's cargo is always RETURN LOAD (AFTER IMPORT): filled in, locked.
                     if (form.cargoClassification !== "RETURN TRIP") pickCargo("RETURN TRIP");
                   } else {
+                    // Leaving an Export Trip (Outstation): the TUTICORIN it filled in by itself goes.
+                    const dropAutoOrigin = !isExportOutstation(val) && autoOrigin === "TUTICORIN"
+                      && form.origin === "TUTICORIN" && !selectedRouteId;
+                    if (dropAutoOrigin) setAutoOrigin(null);
                     setForm((prev) => ({ ...prev, tripCategory: val as Trip["tripCategory"], isBattaApplicable: false, isBillingApplicable: true,
+                      ...(dropAutoOrigin ? { origin: "", originLat: "", originLon: "", originTyped: null } : {}),
                       // Local / Local CFS: the branch's Default Batta (can be changed).
                       ...(val === "LOCAL" || val === "LOCAL CFS" ? { driverCompensationType: "DEFAULT" as Trip["driverCompensationType"] } : {}) }));
                     // Leaving Return Load: its cargo fits nothing else.
@@ -2407,7 +2433,7 @@ export function TripFormDialog({
                   update("driverId", val);
                   if (val === vehicleAssignmentId) update("driverChangeRemark", "");
                 }}
-                options={drivers.map(d => ({ value: d.driverId, label: d.name }))}
+                options={withTripOwn(drivers.map(d => ({ value: d.driverId, label: d.name })), initialData?.driverId, initialData?.driverName)}
                 placeholder={vehicleAssignmentId ? "Select driver" : "Pick a vehicle first"}
                 disabled={!vehicleAssignmentId}
               />
@@ -3448,6 +3474,13 @@ export function TripFormDialog({
                 onWheel={(e) => e.currentTarget.blur()}
                 className={inputClass}
                 placeholder="Enter driver advance"
+              />
+              {/* What the driver typed on Start Trip in the driver app; red when it differs. */}
+              <ReceivedAdvanceNote
+                received={initialData?.driverReceivedAdvance}
+                endAdvance={initialData?.driverEndAdvance}
+                driverAdvance={form.driverAdvance}
+                className="mt-1"
               />
             </Field>
 

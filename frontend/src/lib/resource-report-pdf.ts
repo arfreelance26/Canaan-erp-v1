@@ -24,7 +24,8 @@ export type ResourceReport = {
   kpis: { label: string; value: string; tone?: Tone | null; note?: string }[];
   tables: Table[];
   notes: string[];
-  items: { sheet: string; title: string; subtitle: string; boxes: Box[]; tables: Table[] }[];
+  /** pdf: false — an Excel-only sheet (e.g. a long list to filter), left out of the PDF. */
+  items: { sheet: string; title: string; subtitle: string; boxes: Box[]; tables: Table[]; pdf?: boolean }[];
 };
 
 const TONE: Record<Tone, RGB> = { bad: RED, warn: AMBER, good: GREEN };
@@ -93,6 +94,7 @@ export async function downloadResourceReportPdf({ report, filename, deliver }: {
 
   // ── 2. One page per item ────────────────────────────────────────────────────
   for (const it of rep.items) {
+    if (it.pdf === false) continue;
     y = newPage(it.title, it.subtitle) + 1;
     const n = it.boxes.length;
     if (n) {   // some pages (lists like Destinations) have no fact boxes

@@ -593,6 +593,7 @@ def _facilities(db: Session, search: str, today: date, role: str = "", opts: dic
         "period": _period(start, end),
         "kpis": [{"label": "Facilities", "value": str(len(entries))},
                  {"label": "CFS", "value": str(kinds["CFS"])}, {"label": "Yards", "value": str(kinds["YARD"])},
+                 {"label": "Fuel stations", "value": str(kinds["FUEL"])},
                  {"label": "Without a map pin", "value": str(sum(1 for e in entries if e.lat is None))}],
         "tables": [
             table("EVERY FACILITY", [("Type", "text"), ("Name", "text"), ("Address", "text"), ("Pincode", "text"), ("Map pin", "text"),

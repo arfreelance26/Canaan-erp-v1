@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useEffect, useMemo, useState } from "react";
 import { CompensationTable, type CompensationPerson } from "@/components/compensation/CompensationTable";
 import { CompensationGuideDialog, type GuideTab } from "@/components/compensation/CompensationGuideDialog";
-import { RiWallet3Line as Wallet, RiHistoryLine as History, RiAddLine as Plus, RiDeleteBinLine as Trash2, RiInformationLine as Info } from "@remixicon/react";
+import { RiWallet3Line as Wallet, RiHistoryLine as History, RiAddLine as Plus, RiDeleteBinLine as Trash2, RiInformationLine as Info, RiDownloadLine as DownloadAll } from "@remixicon/react";
 import { driversApi, tripsApi, financeApi, trucksApi, type CompensationEditEventRow } from "@/lib/api";
 import type { Driver } from "@/types/driver";
 import type { Trip } from "@/types/trip";
@@ -28,7 +28,7 @@ import { PagedTbody } from "@/components/ui/PagedTbody";
 const AdvanceRecordDialog = dynamic(() => import("@/components/compensation/AdvanceRecordDialog").then((m) => m.AdvanceRecordDialog));
 const SalaryRecordDialog = dynamic(() => import("@/components/compensation/SalaryRecordDialog").then((m) => m.SalaryRecordDialog));
 const SalaryStatementDialog = dynamic(() => import("@/components/compensation/SalaryStatementDialog").then((m) => m.SalaryStatementDialog));
-const HaltPayRecordDialog = dynamic(() => import("@/components/compensation/HaltPayRecordDialog").then((m) => m.HaltPayRecordDialog));
+const DownloadAllDriversDialog = dynamic(() => import("@/components/compensation/DownloadAllDriversDialog").then((m) => m.DownloadAllDriversDialog));
 const BattaRecordDialog = dynamic(() => import("@/components/compensation/BattaRecordDialog").then((m) => m.BattaRecordDialog));
 const EDIT_EVENT_ICON: Record<CompensationEditEventRow["event"], typeof Plus> = {
   "Transaction Added": Plus,
@@ -43,7 +43,8 @@ const EDIT_EVENT_COLOR: Record<CompensationEditEventRow["event"], string> = {
 export default function DriverCompensationPage() {
   // "How is this Calculated?" guide — page button, or the record dialogs' "Full guide".
   const [guideTab, setGuideTab] = useState<GuideTab | null>(null);
-  // Halt Pay Record — view-only list of every halt on the driver's closed trips.
+  const [downloadAllOpen, setDownloadAllOpen] = useState(false);
+  // Halt Pay Record — view-only list of every On Halt day (BattaRecordDialog kind="halt").
   const [haltTarget, setHaltTarget] = useState<CompensationPerson | null>(null);
   // Cleaner / Workshop Batta Records — view-only, one row per attendance day that earns it.
   const [cleanerTarget, setCleanerTarget] = useState<CompensationPerson | null>(null);
@@ -137,6 +138,15 @@ export default function DriverCompensationPage() {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-3">
+        {/* Download For All Drivers (2026-12-22): opens the three choices. */}
+        <button
+          type="button"
+          onClick={() => setDownloadAllOpen(true)}
+          className="flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-border-button-default bg-background-primary-default px-4 text-body-semibold text-text-primary shadow-sm transition duration-300 hover:bg-fill-2"
+        >
+          <DownloadAll className="h-4 w-4" />
+          Download For All Drivers
+        </button>
         <button
           type="button"
           onClick={() => setGuideTab("overview")}
@@ -192,6 +202,8 @@ export default function DriverCompensationPage() {
         open={advanceRecordTarget !== null}
         onClose={() => setAdvanceRecordTarget(null)}
         driver={advanceRecordTarget}
+        rangeFrom={exportFrom}
+        rangeTo={exportTo}
         trips={trips}
         trucks={trucks}
         onShowGuide={() => setGuideTab("advance")}
@@ -201,6 +213,8 @@ export default function DriverCompensationPage() {
         open={salaryRecordTarget !== null}
         onClose={() => setSalaryRecordTarget(null)}
         driver={salaryRecordTarget}
+        rangeFrom={exportFrom}
+        rangeTo={exportTo}
         trips={trips}
         trucks={trucks}
         onShowGuide={() => setGuideTab("salary")}
@@ -210,15 +224,19 @@ export default function DriverCompensationPage() {
         open={salaryStatementTarget !== null}
         onClose={() => setSalaryStatementTarget(null)}
         driver={salaryStatementTarget}
+        rangeFrom={exportFrom}
+        rangeTo={exportTo}
         onShowGuide={() => setGuideTab("final")}
       />
 
-      <HaltPayRecordDialog
+      {/* Halt Pay Record (2026-12-22): each On Halt attendance day at the branch's Halt Fee. */}
+      <BattaRecordDialog
+        kind="halt"
         open={haltTarget !== null}
         onClose={() => setHaltTarget(null)}
         driver={haltTarget}
-        trips={trips}
-        trucks={trucks}
+        rangeFrom={exportFrom}
+        rangeTo={exportTo}
         onShowGuide={() => setGuideTab("halt")}
       />
 
@@ -227,6 +245,8 @@ export default function DriverCompensationPage() {
         open={cleanerTarget !== null}
         onClose={() => setCleanerTarget(null)}
         driver={cleanerTarget}
+        rangeFrom={exportFrom}
+        rangeTo={exportTo}
         onShowGuide={() => setGuideTab("cleaner")}
       />
 
@@ -235,6 +255,8 @@ export default function DriverCompensationPage() {
         open={workshopTarget !== null}
         onClose={() => setWorkshopTarget(null)}
         driver={workshopTarget}
+        rangeFrom={exportFrom}
+        rangeTo={exportTo}
         onShowGuide={() => setGuideTab("workshop")}
       />
 
@@ -243,7 +265,18 @@ export default function DriverCompensationPage() {
         open={workshopAdvanceTarget !== null}
         onClose={() => setWorkshopAdvanceTarget(null)}
         driver={workshopAdvanceTarget}
+        rangeFrom={exportFrom}
+        rangeTo={exportTo}
       />
+
+      {downloadAllOpen && (
+        <DownloadAllDriversDialog
+          open
+          onClose={() => setDownloadAllOpen(false)}
+          rangeFrom={exportFrom}
+          rangeTo={exportTo}
+        />
+      )}
 
       <CompensationGuideDialog
         open={guideTab !== null}

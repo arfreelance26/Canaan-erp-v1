@@ -140,6 +140,10 @@ WORK = {
     # Fuel
     "POST /maintenance/fuel-logs": Work("Fuel log added", "Fuel", "truck", "truck_id"),
     "PUT /maintenance/fuel-logs/{log_id}": Work("Fuel log edited", "Fuel", "truck", "truck_id"),
+    "POST /maintenance/driver-fuel-fills/{fill_id}/add": Work("Driver's diesel fill added", "Fuel", "truck", "truck_id"),
+    "PUT /maintenance/driver-fuel-fills/{fill_id}": Work("Driver's diesel fill edited", "Fuel", "truck", "truck_id"),
+    "POST /maintenance/driver-adblue-fills/{fill_id}/add": Work("Driver's AdBlue fill added", "Fuel", "truck", "truck_id"),
+    "PUT /maintenance/driver-adblue-fills/{fill_id}": Work("Driver's AdBlue fill edited", "Fuel", "truck", "truck_id"),
     "POST /maintenance/adblue-logs": Work("AdBlue log added", "Fuel", "truck", "truck_id"),
     "PUT /maintenance/adblue-logs/{log_id}": Work("AdBlue log edited", "Fuel", "truck", "truck_id"),
     # Tyres
@@ -179,6 +183,15 @@ NOT_WORK = frozenset({
     "PUT /attendance/staff/{record_id}",
     "POST /auth/lockouts/reset",
     "POST /auth/login",
+    "POST /driver-app/fuel",
+    "POST /driver-app/attendance/today",
+    "POST /maintenance/driver-fuel-fills/{fill_id}/dismiss",
+    "POST /maintenance/driver-adblue-fills/{fill_id}/dismiss",
+    "POST /driver-app/adblue",
+    "POST /driver-app/trips/{trip_id}/start", "POST /driver-app/trips/{trip_id}/complete", "POST /driver-app/trips/{trip_id}/expenses", "DELETE /driver-app/trips/{trip_id}/expenses/{entry_id}", "PUT /driver-app/trips/{trip_id}/expenses/{entry_id}",
+    "POST /driver-app/login",
+    "POST /driver-app/logout",
+    "POST /driver-app/refresh",
     "POST /auth/logout",
     "POST /auth/refresh",
     "POST /branches",
@@ -187,6 +200,7 @@ NOT_WORK = frozenset({
     "PUT /celebrations/festivals",
     "PUT /celebrations/messages",
     "PUT /celebrations/switch",
+    "PUT /id-forge/company",
     "DELETE /cfs-yard/{entry_id}",
     "DELETE /cfs-yard/{entry_id}/permanent",
     "POST /cfs-yard/{entry_id}/restore",
@@ -351,6 +365,8 @@ NOT_WORK = frozenset({
 # every save in the log has a plain name, not "Saved changes in Trips".
 # tests/test_work_report.py checks every NOT_WORK route is here (or in NEVER_LOGGED).
 NOT_WORK_NAMES = {
+    "POST /maintenance/driver-fuel-fills/{fill_id}/dismiss": "Driver's diesel fill set aside",
+    "POST /maintenance/driver-adblue-fills/{fill_id}/dismiss": "Driver's AdBlue fill set aside",
     "POST /attendance/drivers/late-entry-log": "Late attendance entry logged",
     "POST /attendance/drivers/remarks": "Driver attendance remark added",
     "DELETE /attendance/drivers/remarks/{remark_id}": "Driver attendance remark deleted",
@@ -370,6 +386,7 @@ NOT_WORK_NAMES = {
     "PUT /celebrations/festivals": "Celebration days saved",
     "PUT /celebrations/messages": "Celebration messages saved",
     "PUT /celebrations/switch": "Celebrations turned on/off",
+    "PUT /id-forge/company": "ID card company details saved",
     "POST /cfs-yard/distance": "Distance between facilities looked up",
     "DELETE /cfs-yard/{entry_id}": "Facility deleted",
     "DELETE /cfs-yard/{entry_id}/permanent": "Facility permanently deleted",
@@ -531,7 +548,11 @@ NOT_WORK_NAMES = {
 # Never written to the Activity Log as a named save (the middleware skips the
 # first two; login/logout are their own kinds), so they need no name.
 NEVER_LOGGED = frozenset({"POST /activity/batch", "POST /usage/heartbeat", "POST /auth/login", "POST /auth/logout",
-                          "POST /auth/refresh"})
+                          "POST /auth/refresh", "POST /driver-app/login", "POST /driver-app/logout",
+                          "POST /driver-app/refresh",
+                          # Driver-app tokens never reach the activity tracker.
+                          "POST /driver-app/fuel", "POST /driver-app/adblue", "POST /driver-app/attendance/today",
+                          "POST /driver-app/trips/{trip_id}/start", "POST /driver-app/trips/{trip_id}/complete", "POST /driver-app/trips/{trip_id}/expenses", "DELETE /driver-app/trips/{trip_id}/expenses/{entry_id}", "PUT /driver-app/trips/{trip_id}/expenses/{entry_id}"})
 
 _LOOKUPS = {
     "trip": (models.Trip, models.Trip.trip_id, "trip_id"),

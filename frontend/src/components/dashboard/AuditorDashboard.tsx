@@ -116,7 +116,7 @@ export function AuditorDashboard() {
                 <p className="truncate text-xs text-text-secondary">{t.origin} → {t.destination}</p>
                 {t.flaggedRemark && <p className="truncate text-xs text-text-tertiary" title={t.flaggedRemark}>Flagged: &ldquo;{t.flaggedRemark}&rdquo;</p>}
               </div>
-              <p className="shrink-0 text-caption-1-medium tabular-nums text-text-tertiary">{t.vehicleId}</p>
+              <p className="shrink-0 text-caption-1-medium tabular-nums text-text-tertiary">{t.truckRegistration || t.vehicleId}</p>
             </li>
           ))}
         </ListCard>

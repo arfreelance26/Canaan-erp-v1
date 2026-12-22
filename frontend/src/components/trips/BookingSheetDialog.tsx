@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, type FormEvent } from "react";
+import { withTripOwn } from "@/lib/with-own-option";
 import { Dialog } from "@/components/ui/Dialog";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
@@ -193,6 +194,10 @@ export function BookingSheetDialog({ open, trip, closure, driver, truck, custome
   if (!trip || !form) return null;
 
   const fc = readOnly ? roClass : inputClass;
+  // The trip's own truck reg no and driver name: from the lists when given,
+  // else from the trip itself, never the bare ID (CGI-T0011 / CGI-D046).
+  const truckLabel = truck?.registrationNumber ?? trip.truckRegistration ?? trip.vehicleId ?? "";
+  const driverLabel = driver?.name ?? trip.driverName ?? trip.driverId ?? "";
   const tf = tripForm ?? trip;
   const customer = customers.find((c) => c.id === tf.customerId);
 
@@ -469,24 +474,24 @@ export function BookingSheetDialog({ open, trip, closure, driver, truck, custome
             </Field>
             <Field label="Assigned Vehicle">
               {readOnly ? (
-                <input readOnly disabled value={truck?.registrationNumber ?? trip.vehicleId ?? ""} className={roClass} />
+                <input readOnly disabled value={truckLabel} className={roClass} />
               ) : (
                 <GlassCombobox
                   value={tf.vehicleId ?? ""}
                   onChange={(val) => updateTrip("vehicleId", val)}
-                  options={trucks.map((t) => ({ value: t.truckId, label: t.registrationNumber }))}
+                  options={withTripOwn(trucks.map((t) => ({ value: t.truckId, label: t.registrationNumber })), trip.vehicleId, truckLabel)}
                   placeholder="Type truck number to search…"
                 />
               )}
             </Field>
             <Field label="Assigned Driver">
               {readOnly ? (
-                <input readOnly disabled value={driver?.name ?? trip.driverId ?? ""} className={roClass} />
+                <input readOnly disabled value={driverLabel} className={roClass} />
               ) : (
                 <GlassCombobox
                   value={tf.driverId ?? ""}
                   onChange={(val) => updateTrip("driverId", val)}
-                  options={drivers.map((d) => ({ value: d.driverId, label: d.name }))}
+                  options={withTripOwn(drivers.map((d) => ({ value: d.driverId, label: d.name })), trip.driverId, driverLabel)}
                   placeholder="Type driver name to search…"
                 />
               )}
@@ -597,7 +602,48 @@ export function BookingSheetDialog({ open, trip, closure, driver, truck, custome
                 onWheel={(e) => e.currentTarget.blur()}
                 className={fc}
               />
+              {tf.tripCategory === "RETURN TRIP" && (
+                <span className="mt-1 text-xs text-text-secondary">
+                  {tf.isBattaApplicable
+                    ? "Paid in salary: added to the driver’s Net Payable."
+                    : "Already paid beforehand: recorded only, not added to Net Payable."}
+                </span>
+              )}
             </Field>
+            {/* Set at Assign Trip; shown and changeable here too (2026-12-22). Return Trips only, like the server. */}
+            {tf.tripCategory === "RETURN TRIP" && (
+              <Field label="Is Batta Applicable" group>
+                <div className={cn("relative flex w-fit rounded-full border border-separator-border bg-fill-2 p-1", readOnly && "opacity-80")}>
+                  <span
+                    className={`absolute top-1 bottom-1 left-1 w-20 rounded-full bg-background-primary-default shadow-sm transition-transform duration-200 ease-out ${
+                      tf.isBattaApplicable ? "translate-x-20" : "translate-x-0"
+                    }`}
+                  />
+                  {(["No", "Yes"] as const).map((label) => {
+                    const value = label === "Yes";
+                    const active = !!tf.isBattaApplicable === value;
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        disabled={readOnly}
+                        aria-pressed={active}
+                        onClick={() => updateTrip("isBattaApplicable", value)}
+                        className={`relative z-10 w-20 rounded-full py-1.5 text-body-semibold transition-colors focus:outline-none disabled:cursor-not-allowed ${
+                          active ? "text-accent-text" : "text-text-secondary"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="mt-1 text-xs text-text-secondary">
+                  A Return Load&rsquo;s batta is normally paid beforehand (No): recorded only, not added to
+                  Net Payable. Set to &ldquo;Yes&rdquo; only if this driver still needs to be paid for it in salary.
+                </span>
+              </Field>
+            )}
           </div>
         </section>
 

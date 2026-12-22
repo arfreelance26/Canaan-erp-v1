@@ -3,7 +3,7 @@
 import { setVisibleInterval } from "@/lib/visible-interval";
 import { useAuth } from "@/context/AuthContext";
 import { useEffect, useState } from "react";
-import { trucksApi, fuelLogsApi, type FuelLogEditEventRow } from "@/lib/api";
+import { trucksApi, fuelLogsApi, driverFuelApi, type FuelLogEditEventRow } from "@/lib/api";
 import type { FuelLog } from "@/types/fuel-log";
 import type { Truck } from "@/types/truck";
 import { showSuccess, showError } from "@/lib/feedback";
@@ -11,7 +11,7 @@ import { FuelHistoryTable } from "@/components/maintenance/FuelHistoryTable";
 import { TruckViewToggle, useTruckView } from "@/components/fleet/TruckTiles";
 import { useAutoRefresh } from "@/hooks/useAutoRefresh";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
-import { RiGasStationLine as Fuel, RiHistoryLine as History, RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2 } from "@remixicon/react";
+import { RiGasStationLine as Fuel, RiHistoryLine as History, RiAddLine as Plus, RiPencilLine as Pencil, RiDeleteBinLine as Trash2, RiSmartphoneLine as PhoneIcon } from "@remixicon/react";
 import { ReportViewButton } from "@/components/ui/ReportViewButton";
 import type { FuelReport } from "@/lib/fuel-report-pdf";
 import { PillSearch } from "@/components/ui/PillSearch";
@@ -29,6 +29,7 @@ import { hasRole } from "@/lib/roles";
 // Dialogs load on demand, after the page has drawn (next/dynamic).
 const FuelLogFormDialog = dynamic(() => import("@/components/fleet/FuelLogFormDialog").then((m) => m.FuelLogFormDialog));
 const FuelHistoryViewDialog = dynamic(() => import("@/components/fleet/FuelHistoryViewDialog").then((m) => m.FuelHistoryViewDialog));
+const DriverFuelFillsDialog = dynamic(() => import("@/components/maintenance/DriverFuelFillsDialog").then((m) => m.DriverFuelFillsDialog));
 const EDIT_EVENT_ICON: Record<FuelLogEditEventRow["event"], typeof Plus> = {
   "Log Created": Plus,
   "Log Edited": Pencil,
@@ -116,6 +117,15 @@ export default function FuelHistoryPage() {
 
   useWebSocketEvent("fuel_updated", () => setRefreshKey(k => k + 1));
 
+  // Diesel fills drivers sent from the app, waiting to be added (Driver Fills).
+  const [driverFillsOpen, setDriverFillsOpen] = useState(false);
+  const [driverFillsWaiting, setDriverFillsWaiting] = useState(0);
+  const [driverFillsKey, setDriverFillsKey] = useState(0);
+  useEffect(() => {
+    driverFuelApi.list().then((rows) => setDriverFillsWaiting(rows.length)).catch(() => {});
+  }, [driverFillsKey, logsKey]);
+  useWebSocketEvent("driver_fuel_updated", () => setDriverFillsKey((k) => k + 1));
+
   function handleViewHistory(truck: Truck) {
     setSelectedTruck(truck);
     setHistoryViewOpen(true);
@@ -155,6 +165,17 @@ export default function FuelHistoryPage() {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setDriverFillsOpen(true)}
+            className="flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-border-button-default bg-background-primary-default px-4 text-body-semibold text-text-primary shadow-sm transition duration-300 hover:bg-fill-2"
+          >
+            <PhoneIcon className="h-4 w-4" />
+            Driver Fills
+            {driverFillsWaiting > 0 && (
+              <span className="ml-0.5 rounded-full bg-warning-solid px-1.5 py-0.5 text-caption-2-semibold text-on-solid">{driverFillsWaiting}</span>
+            )}
+          </button>
           {canViewEditHistory && (
 <button
             type="button"
@@ -204,6 +225,15 @@ export default function FuelHistoryPage() {
         onViewHistory={handleViewHistory}
         onEnterFuelLog={handleEnterFuelLog}
       />
+
+      {driverFillsOpen && (
+        <DriverFuelFillsDialog
+          open
+          onClose={() => setDriverFillsOpen(false)}
+          trucks={trucks}
+          onChanged={() => { setDriverFillsKey((k) => k + 1); setLogsKey((k) => k + 1); }}
+        />
+      )}
 
       {selectedTruck && (
         <>

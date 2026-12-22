@@ -13,6 +13,15 @@ export type DriverAttendanceRecord = {
   containerSpecification?: string | null;
   /** The advance entered when marking the day On Workshop. */
   workshopAdvance?: number | null;
+  /** The selfie the driver sent from the app that day ("Proof"), if any. */
+  proof?: DriverAttendanceProof | null;
+};
+
+export type DriverAttendanceProof = {
+  takenAt: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  accuracyM: number | null;
 };
 
 export type StaffAttendanceRecord = {
