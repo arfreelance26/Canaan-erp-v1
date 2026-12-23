@@ -121,3 +121,6 @@ quotation3.js
 
 # pytest
 .pytest_cache/
+
+# Driver app (Flutter, Canaan Captain): kept out of this repo
+/Driver/
