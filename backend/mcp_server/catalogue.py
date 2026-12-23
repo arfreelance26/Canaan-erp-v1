@@ -51,10 +51,11 @@ driver_advance_amount driver_advance_payment_method""".split())}
 NOTES = {
     "POST /trips": (
         "Books a trip; the driver sees it in the driver app at once. trip_id, booking_reference_no, assigned_date and status are filled in for you: "
-        "leave them out. driver_id and vehicle_id are the codes (driver_id, truck_id), not the numeric id. Before preparing: take the customer's route from "
-        "GET /customers/{customer_id}/destinations and send its id as customer_destination_id (or use_custom_route=true); check "
-        "GET /trips/container-in-use for a container number; and never guess a driver, truck, amount or container size. "
-        "The page also asks about the truck's last journey (Return Load); if it has an open one, tell the Admin and let them decide."),
+        "leave them out. driver_id and vehicle_id are the codes (driver_id, truck_id), not the numeric id. prepare_change checks that the "
+        "customer, route, driver, truck, container and the truck's last journey belong together, and fills in the route's id, km, price and the default "
+        "batta where you send null. Routes are under GET /customers/{customer_id}/destinations; use_custom_route=true for a one-off. Never guess a driver, "
+        "truck, amount or container size."),
+    "POST /trips/{trip_id}/sheet": "Call start_trip_sheet first: it gives the trip to compare with, the boxes and the steps. The booking's own values are filled in for you.",
     "POST /drivers": "Take driver_id from GET /drivers/next-id. The login (username and password) isn't set here: tell the Admin to set it in the ERP.",
     "POST /staff": "The login (username, password) and role aren't set here: tell the Admin to set them in the ERP.",
     "PUT /trips/{trip_id}": "trip_id in `path` is the numeric id, not the TRP- code. Send only the fields to change.",

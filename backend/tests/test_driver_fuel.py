@@ -312,3 +312,22 @@ def test_adblue_fills_take_the_same_road_into_adblue_history(client, db, setup, 
     assert (mine["rate"], mine["rate_from"]) == (90.0, "last")
     db.query(models.AdBlueLog).filter(models.AdBlueLog.truck_id == truck.id).delete()
     db.commit()
+
+
+def test_the_office_looks_at_and_dismisses_an_adblue_fill(client, db, setup, auth):
+    make_driver, make_truck = setup
+    driver, truck = make_driver(), make_truck(odometer=125000)
+    token = _login(client, driver.contact_number, PASSWORD)["access_token"]
+    fill = _send_adblue(client, token, truck.id).json()
+    office, url = auth("Admin"), f"/maintenance/driver-adblue-fills/{fill['id']}"
+
+    for which in ("odometer", "pump", "bill"):
+        assert client.get(f"{url}/photo/{which}", headers=office).content == JPEG
+    assert client.get(f"{url}/photo/pump", headers=_h(token)).status_code == 401
+
+    assert client.post(f"{url}/dismiss", headers=office, json={"reason": " "}).status_code == 422
+    assert client.post(f"{url}/dismiss", headers=office, json={"reason": "sent twice"}).status_code == 204
+    db.commit()
+    row = db.get(models.DriverFuelFill, fill["id"])
+    assert row.dismissed_at and row.dismiss_reason == "sent twice" and row.fuel_log_id is None
+    assert client.get("/maintenance/driver-adblue-fills", headers=office, params={"truck_id": truck.id}).json() == []

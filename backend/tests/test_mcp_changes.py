@@ -11,9 +11,10 @@ import models
 from mcp_helpers import Claude, new_admin
 from mcp_server import catalogue, grants, shaping
 from mcp_server.changes import WRITE_TOOLS
-from world import container_no, create_driver, create_truck, fresh_trip, complete_and_close, sheeted_trip, tag
+from world import build_world, container_no, create_driver, create_trip, create_truck, fresh_trip, sheeted_trip, tag
 
 TODAY = date.today().isoformat()
+SHEET = "POST /trips/{trip_id}/sheet"
 
 
 @pytest.fixture(scope="module")
@@ -120,6 +121,12 @@ def booking(w, truck, driver, **extra):
             "driver_compensation_type": None, "driver_advance_amount": None, "driver_advance_payment_method": None, **extra}
 
 
+@pytest.fixture(scope="module")
+def world(api):
+    """Its own customer and route: other tests edit the shared one's."""
+    return build_world(api)
+
+
 @pytest.fixture()
 def free_pair(api, world):
     truck, driver = create_truck(api), create_driver(api)
@@ -151,15 +158,17 @@ def test_a_booking_must_say_what_the_form_asks(claude, world, free_pair):
     assert "transport_hire_amount" in said and "vehicle_id" in said
 
 
-def test_the_erps_own_checks_decide(claude, api, db, world):
-    """The truck is already on a trip: refused on saving, with the ERP's reason."""
-    ready = prepare(claude, "POST /trips", body=booking(world, world.truck, world.driver))
+def test_the_erps_own_checks_decide(claude, api, db, world, free_pair):
+    """Someone books the truck after the change was prepared: refused on saving, with the ERP's reason."""
+    ready = prepare(claude, "POST /trips", body=booking(world, *free_pair))
+    create_trip(api, world, driver_id=free_pair[1]["driver_id"], vehicle_id=free_pair[0]["truck_id"])
     before = db.query(models.Trip).count()
     said = claude.tool("apply_change", True, change_id=ready["change_id"])
-    assert said.startswith("Not saved.") and len(said) > 20
+    assert said.startswith("Not saved.") and "already active" in said
     db.rollback()
     assert db.query(models.Trip).count() == before and row_of(db, ready["change_id"]).status == "failed"
     assert "Prepare it again" in claude.tool("apply_change", True, change_id=ready["change_id"])
+    assert "already active" in prepare(claude, "POST /trips", True, body=booking(world, *free_pair))
 
 
 def test_editing_a_trip_changes_only_what_was_asked(claude, api, world):
@@ -218,13 +227,6 @@ def test_editing_a_trip_sheet_keeps_the_rest(claude, api, world):
     assert float(after["other_expenses"]) == 75
     for f in ("trip_sheet_no", "trip_sheet_date", "start_km", "end_km", "hire_amount"):
         assert after[f] == before[f], f
-
-
-def test_a_first_trip_sheet_takes_nothing_from_the_trip_unseen(claude, api, world):
-    trip = fresh_trip(api, world)
-    complete_and_close(api, trip)
-    ready = prepare(claude, "POST /trips/{trip_id}/sheet", path={"trip_id": trip["id"]}, body={"trip_sheet_date": TODAY, "start_km": 1000, "end_km": 1040})
-    assert {c["field"] for c in ready["changes"]} == {"trip_sheet_date", "start_km", "end_km"} and "hire_amount" in ready["left_empty"]
 
 
 # ── Other records ───────────────────────────────────────────────────────────
