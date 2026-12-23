@@ -3399,3 +3399,37 @@ class IdCardAsset(Base):
     value = Column(Text(length=5_000_000), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc),
                         onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# Claude connector (backend/mcp_server) — Admins who connected Claude
+# ---------------------------------------------------------------------------
+
+class McpGrant(Base):
+    """One Admin's connection to Claude. Tokens aren't kept here: they are signed,
+    and `generation` says which pair is current (mcp_server/grants.py)."""
+    __tablename__ = "mcp_grants"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    public_id = Column(String(32), nullable=False, unique=True)
+    # No foreign key: a staff row can be deleted for good, and the history stays.
+    staff_id = Column(Integer, nullable=False, index=True)
+    staff_name = Column(String(150), nullable=True)
+    login_kind = Column(String(10), nullable=False)              # staff / builtin (the .env login)
+    credential_fp = Column(String(64), nullable=False)           # changes with the password
+    token_version = Column(Integer, nullable=False)              # Staff.token_version when connected
+    client_id_hash = Column(String(64), nullable=False)
+    client_name = Column(String(60), nullable=False)
+    redirect_uri = Column(String(200), nullable=False)
+    code_hash = Column(String(64), nullable=False, unique=True)
+    code_challenge = Column(String(43), nullable=False)
+    code_expires_at = Column(DateTime, nullable=False)
+    generation = Column(Integer, nullable=False, default=0)      # 0: code not exchanged yet
+    rotated_at = Column(DateTime, nullable=True)
+    access_expires_at = Column(DateTime, nullable=True)
+    refresh_expires_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=False, index=True)    # sign in again after this, whatever happens
+    created_at = Column(DateTime, nullable=False)
+    last_used_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    revoked_reason = Column(String(60), nullable=True)

@@ -168,6 +168,11 @@ WORK = {
 # Save-type routes that are not work: housekeeping, settings, chat, notes, one's
 # own attendance and leave, marking things as read, deletions and restores.
 NOT_WORK = frozenset({
+    "POST /mcp",
+    "POST /oauth/authorize",
+    "POST /oauth/register",
+    "POST /oauth/revoke",
+    "POST /oauth/token",
     "POST /activity/batch",
     "POST /attendance/drivers/late-entry-log",
     "POST /attendance/drivers/remarks",
@@ -550,6 +555,8 @@ NOT_WORK_NAMES = {
 NEVER_LOGGED = frozenset({"POST /activity/batch", "POST /usage/heartbeat", "POST /auth/login", "POST /auth/logout",
                           "POST /auth/refresh", "POST /driver-app/login", "POST /driver-app/logout",
                           "POST /driver-app/refresh",
+                          # The Claude connector keeps its own record in audit_logs.
+                          "POST /mcp", "POST /oauth/authorize", "POST /oauth/register", "POST /oauth/revoke", "POST /oauth/token",
                           # Driver-app tokens never reach the activity tracker.
                           "POST /driver-app/fuel", "POST /driver-app/adblue", "POST /driver-app/attendance/today",
                           "POST /driver-app/trips/{trip_id}/start", "POST /driver-app/trips/{trip_id}/complete", "POST /driver-app/trips/{trip_id}/expenses", "DELETE /driver-app/trips/{trip_id}/expenses/{entry_id}", "PUT /driver-app/trips/{trip_id}/expenses/{entry_id}"})

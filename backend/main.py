@@ -2579,7 +2579,8 @@ _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # worked time every 5 min) from every open tab. No page refreshes on them (the
 # Activity Log has its own "activity_updated" event), yet broadcasting them made
 # every open page in the company refetch and re-render about once a second.
-_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat", "/activity", "/usage")
+# /mcp and /oauth (Claude connector) change nothing a page shows.
+_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat", "/activity", "/usage", "/mcp", "/oauth")
 
 
 @app.middleware("http")
@@ -2635,7 +2636,8 @@ async def notes_request_size(request: Request, call_next):
 
 
 # /auth/refresh: the page quietly renewing a login, not something a person did.
-_ACTIVITY_SKIP = ("/usage/heartbeat", "/activity", "/ws", "/auth/refresh")
+# /mcp, /oauth, /.well-known: the Claude connector keeps its own record (audit_logs).
+_ACTIVITY_SKIP = ("/usage/heartbeat", "/activity", "/ws", "/auth/refresh", "/mcp", "/oauth", "/.well-known")
 
 
 @app.middleware("http")
@@ -2701,7 +2703,8 @@ async def activity_tracking(request: Request, call_next):
     # An emoji tap on a chat message isn't worth an Activity Log row.
     chat_reaction = request.method == "PUT" and path.startswith("/chat/messages/") and path.endswith("/reaction")
     if (request.method != "OPTIONS" and path != "/" and not files_get and not note_autosave
-            and not chat_reaction and not path.startswith(_ACTIVITY_SKIP)):
+            and not chat_reaction and not path.startswith(_ACTIVITY_SKIP)
+            and not request.scope.get(INTERNAL_CALL)):      # Claude reading, not the Admin opening pages
         try:
             import activity_tracker
             forwarded = request.headers.get("x-forwarded-for")
@@ -2785,6 +2788,9 @@ app.add_middleware(_CompressJson)
 app.include_router(auth.router)                              # public: /auth/login
 from routers import driver_app as _driver_app
 app.include_router(_driver_app.router)                       # driver app: own login, own token kind
+from routers import mcp as _mcp
+from mcp_server.erp import INTERNAL_CALL
+app.include_router(_mcp.router)                              # Claude connector: own Admin sign-in and tokens; 404 unless MCP_ENABLED=1
 app.include_router(files.router)                             # GET public (img tags), POST guarded inside
 from routers import compliance_records as _compliance_records
 app.include_router(_compliance_records.router, dependencies=AUTH)

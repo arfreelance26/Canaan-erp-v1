@@ -23,6 +23,10 @@ PUBLIC = {
     ("POST", "/driver-app/login"),     # the driver app's own login
     ("GET", "/files/{entity}/{entity_id}/{field}"),  # <img src> — token comes as ?token=, checked inside
     ("GET", "/compliance-records/{record_id}/file"),  # same: ?token= checked inside
+    # The Claude connector's sign-in, before there is anyone signed in (POST /mcp itself isn't public).
+    ("GET", "/.well-known/oauth-protected-resource"), ("GET", "/.well-known/oauth-protected-resource/mcp"),
+    ("GET", "/.well-known/oauth-authorization-server"), ("POST", "/oauth/register"),
+    ("GET", "/oauth/authorize"), ("POST", "/oauth/authorize"), ("POST", "/oauth/token"), ("POST", "/oauth/revoke"),
 }
 # Never call these blind: they'd end the test session or restore over the database.
 NOT_BLIND = {("POST", "/auth/logout"), ("POST", "/backup/restore")}

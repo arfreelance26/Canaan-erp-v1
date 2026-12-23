@@ -11,6 +11,8 @@ from endpoints import HITS, succeeded
 
 # Endpoints a test can't make succeed, and why. Keep this list short.
 CANNOT_SUCCEED = {
+    # Its success is a redirect back to Claude (303): tests/test_mcp_sign_in.py.
+    ("POST", "/oauth/authorize"),
 }
 
 
