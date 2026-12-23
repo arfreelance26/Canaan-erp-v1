@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 import models
 from database import SessionLocal
-from mcp_server import config, relations
+from mcp_server import config, links, relations
 from mcp_server.catalogue import AREAS, CLOSED, MUST_STATE, NOTES, RANDOM_PASSWORD, READ_AT, SIGN_IN_FIELDS, Action, actions, resolve, segment, sendable
 from mcp_server.erp import Erp, ErpBroke, ErpError
 from mcp_server.grants import now
@@ -356,10 +356,10 @@ async def prepare_change(erp: Erp, args: PrepareArgs) -> dict:
         if body or needed:
             _validate(a, _with_password(a.key, body))
 
-    found = await run_in_threadpool(_related, a.key, args.path, body, {k: body[k] for k in given}, present, itself)
+    found = await run_in_threadpool(_related, a.key, args.path, query, body, {k: body[k] for k in given}, present, itself)
     if found.problems:
         raise ErpError("Not ready to save. " + " ".join(f"({i}) {p}" for i, p in enumerate(found.problems, 1)))
-    if a.key in _FILLED_FROM_RECORDS:
+    if found.filled:
         body = {**body, **found.filled}
         kept = [f for f in kept if f not in found.filled]
         _validate(a, body)
@@ -389,7 +389,8 @@ async def prepare_change(erp: Erp, args: PrepareArgs) -> dict:
         empty = [f for f in sendable(schema, defs) if body.get(f) in (None, "") and f != "client_version"]
     watched = {c["field"]: itself[c["field"]] for c in changes if "from" in c}
     change_id = await run_in_threadpool(_keep, erp.admin, a.key, {"path": path, "query": query, "body": body if schema else None, "form": form,
-                                                                  "values": args.path, "watched": watched})
+                                                                  "values": args.path, "watched": watched,
+                                                                  "sent": {k: body[k] for k in given}, "before": _links_of(itself)})
     return {"saved": False, "change_id": change_id, "valid_for_minutes": config.CHANGE_MINUTES, "action": a.key, "title": a.title,
             **({"record": _card(present)} if present else {}), **({"related": found.related} if found.related else {}), "changes": changes,
             **({"filled_from_records": own} if (own := [f for f in found.filled if f not in given and body.get(f) not in (None, "")]) else {}),
@@ -398,22 +399,39 @@ async def prepare_change(erp: Erp, args: PrepareArgs) -> dict:
 
 
 SHEET = "POST /trips/{trip_id}/sheet"
-_FILLED_FROM_RECORDS = {"POST /trips", SHEET}
 
 
-def _related(action: str, path: Values, body: Values, given: Values, present: dict | None, itself: dict | None) -> relations.Findings:
-    """Do the records this names belong together? (relations.py)"""
-    if action not in ("POST /trips", "PUT /trips/{trip_id}", SHEET):
-        return relations.Findings()
+def _related(action: str, path: Values, query: Values, body: Values, given: Values, present: dict | None, itself: dict | None) -> relations.Findings:
+    """Do the records this names belong together? (links.py for every action, relations.py for trips and trip sheets)"""
     with SessionLocal() as db:
-        if action == "POST /trips":
-            return relations.booking(db, body)
-        if action == SHEET:
-            found = relations.sheet(db, int(path["trip_id"]), given, itself)
-            found.filled |= {"diesel_entries": given["diesel_entries"]} if given.get("diesel_entries") else {}
+        found = links.check(db, action, path, query, given, itself)
+        if found.problems:
             return found
-        return relations.edited(db, int(path["trip_id"]), {**(present or {}), **body},
-                                {k for k in given if present is None or not _same(present.get(k), body[k])})
+        if action == "POST /trips":
+            more = relations.booking(db, body)
+        elif action == SHEET:
+            more = relations.sheet(db, int(path["trip_id"]), given, itself)
+            more.filled |= {"diesel_entries": given["diesel_entries"]} if given.get("diesel_entries") else {}
+        elif action == "PUT /trips/{trip_id}":
+            more = relations.edited(db, int(path["trip_id"]), {**(present or {}), **body},
+                                    {k for k in given if present is None or not _same(present.get(k), body[k])})
+        else:
+            return found
+        more.warnings = found.warnings + more.warnings
+        return more
+
+
+def _links_of(record: dict | None) -> dict:
+    """Which records it named before the change, without its other values."""
+    return {str(i): {name: value} for i, (name, _, value) in enumerate(links._values(record or {})) if name in links.FIELDS and value not in (None, "")}
+
+
+def _still_related(action: str, request: dict) -> None:
+    """Again just before saving: a truck may have been sold since."""
+    with SessionLocal() as db:
+        found = links.check(db, action, request["values"], request["query"], request["sent"], request["before"])
+    if found.problems:
+        raise ErpError(" ".join(found.problems))
 
 
 # Sent along with a save but not part of the record.
@@ -517,6 +535,7 @@ async def _save(erp: Erp, change_id: str, key: str, request: dict) -> dict:
             current = await _itself(erp, a, request["values"], await _present(erp, a, request["values"])) or {}
             if moved := [f for f, was in request["watched"].items() if not _same(current.get(f), was)]:
                 raise ErpError(f"Someone changed {', '.join(moved)} after this was prepared. Nothing was saved. Prepare it again.")
+        await run_in_threadpool(_still_related, key, request)
         if key == "POST /trips":
             body = await run_in_threadpool(_given_by_erp, key, body)
         body = _with_password(key, body)
