@@ -11,7 +11,9 @@ import type { Truck } from "@/types/truck";
 import type { Branch } from "@/types/branch";
 import type { Customer } from "@/types/customer";
 import type { TripClosureData, BillTo } from "@/types/trip-closure";
-import { branchesApi, customersApi } from "@/lib/api";
+import { branchesApi, customersApi, tripsApi } from "@/lib/api";
+import { CONTAINER_REGEX, enforceContainerFormat, handleContainerKeyDown } from "@/lib/container-number";
+import { confirmAction, showError } from "@/lib/feedback";
 import { approxKmText, PAYMENT_TYPE_OPTIONS } from "@/lib/trip-data";
 import { todayIst } from "@/lib/format-date";
 import { useFormDraft, clearFormDraft } from "@/hooks/useFormDraft";
@@ -120,6 +122,10 @@ export function CloseTripDialog({ open, trip, driver, truck, onClose, onSubmit }
       f.billTo = (trip.billTo as BillTo) ?? "";
       // Trips created before Payment Type moved here already have one.
       f.paymentType = trip.paymentType ?? "";
+      // Container number(s) from Assign Trip, to check and correct here.
+      f.containerNumber = trip.containerNumber ?? "";
+      f.containerNumber1 = trip.containerNumber1 ?? "";
+      f.containerNumber2 = trip.containerNumber2 ?? "";
 
       setForm(f);
     }
@@ -146,12 +152,58 @@ export function CloseTripDialog({ open, trip, driver, truck, onClose, onSubmit }
   const paymentTypeValue: PaymentType | "" = !billingApplies ? "" : paymentLockedToCredit ? "Credit" : (form.paymentType ?? "");
   const paymentTypeMissing = billingApplies && !paymentTypeValue;
 
-  function handleSubmit(e: FormEvent<HTMLFormElement>) {
+  // Container number(s): optional at Assign Trip, checked and required here
+  // (2026-12-23). Open Load trips have a Cargo Reference instead: no card.
+  const isTwin = form.containerType === "2 X 20 FEET CONTAINERS";
+  const hasContainer = isTwin || form.containerType === "20 FT CONTAINER" || form.containerType === "40 FT CONTAINER";
+  const containerBoxes: { key: "containerNumber" | "containerNumber1" | "containerNumber2"; label: string; was: string }[] =
+    !hasContainer ? []
+    : isTwin ? [
+        { key: "containerNumber1", label: "First Container", was: trip?.containerNumber1 ?? "" },
+        { key: "containerNumber2", label: "Second Container", was: trip?.containerNumber2 ?? "" },
+      ]
+    : [{ key: "containerNumber", label: "Container Number", was: trip?.containerNumber ?? "" }];
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (paymentTypeMissing) return;
+    if (paymentTypeMissing || submitting) return;
+    const numbers = containerBoxes.map((b) => (form[b.key] ?? "").trim().toUpperCase());
+    for (const [i, b] of containerBoxes.entries()) {
+      if (!numbers[i]) {
+        await showError(`Enter the ${isTwin ? `container number for the ${b.label}` : "Container Number"} to close this trip.`, "Container Number Required");
+        return;
+      }
+      if (!CONTAINER_REGEX.test(numbers[i])) {
+        await showError(`Container numbers must be exactly 4 letters followed by 7 digits.\nExample: TWCU2081370\n\nGot: "${numbers[i]}"`, `Invalid ${b.label}`);
+        return;
+      }
+    }
+    if (isTwin && numbers[0] === numbers[1]) {
+      await showError("The two containers can't have the same number.", "Same Container Number");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      // Same container already on another active trip: warn, but it can still be closed.
+      if (numbers.length && trip) {
+        const inUse = await tripsApi.containerInUse(numbers, trip.id).catch(() => []);
+        if (inUse.length) {
+          const refs = inUse.map((t) => `${t.bookingReferenceNo || t.tripId} (${t.containers.join(", ")})`).join(", ");
+          const res = await confirmAction("Duplicate Warning", `This container is already on active trip(s): ${refs}\n\nClose this trip anyway?`, "Yes, Continue");
+          if (!res.isConfirmed) return;
+        }
+      }
+    } finally {
+      setSubmitting(false);
+    }
     clearFormDraft(draftKey);
     onSubmit({
       ...form,
+      containerNo: hasContainer ? numbers.join(", ") : form.containerNo,
+      containerNumber: isTwin || !hasContainer ? "" : numbers[0],
+      containerNumber1: isTwin ? numbers[0] : "",
+      containerNumber2: isTwin ? numbers[1] : "",
       paymentType: paymentTypeValue,
       driverHaltCompensation: String(halt.total),
       companyHaltPay: String(halt.companyPay),
@@ -191,9 +243,12 @@ export function CloseTripDialog({ open, trip, driver, truck, onClose, onSubmit }
             <Field label="Booking No">
               <input readOnly disabled value={form.bookingNo} className={readonlyClass} />
             </Field>
-            <Field label="Container No">
-              <input readOnly disabled value={form.containerNo} className={readonlyClass} />
-            </Field>
+            {/* Container trips: checked in its own card below. Open Load: its Cargo Reference. */}
+            {!hasContainer && (
+              <Field label="Container No">
+                <input readOnly disabled value={form.containerNo} className={readonlyClass} />
+              </Field>
+            )}
             <Field label="Release Order No">
               <input readOnly disabled value={form.releaseOrderNo} className={readonlyClass} />
             </Field>
@@ -211,6 +266,41 @@ export function CloseTripDialog({ open, trip, driver, truck, onClose, onSubmit }
             </Field>
           </div>
         </section>
+
+        {/* Container Number — entered (or not) at Assign Trip; checked, corrected and required here. */}
+        {hasContainer && (
+          <section className="flex flex-col gap-3 rounded-xl border border-separator-border bg-fill-1 p-4">
+            <div>
+              <p className="text-body-semibold text-text-primary">Container Number: check and correct</p>
+              <p className="text-caption-1-regular text-text-secondary">
+                Check against the trip sheet / EIR. Changing it here updates the trip everywhere (trip sheet, invoices, search, driver app).
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              {containerBoxes.map((b) => {
+                const value = form[b.key] ?? "";
+                const changed = !!b.was && value !== b.was;
+                return (
+                  <Field key={b.key} label={isTwin ? `Container Number for the ${b.label}` : "Container Number"} required>
+                    <input
+                      type="text"
+                      required
+                      value={value}
+                      onKeyDown={handleContainerKeyDown}
+                      onChange={(e) => update(b.key, enforceContainerFormat(e.target.value))}
+                      maxLength={11}
+                      className={inputClass}
+                      placeholder="e.g. TWCU2081370"
+                    />
+                    <span className="mt-1 text-xs text-text-secondary">
+                      {!b.was ? "Not entered at Assign Trip." : changed ? <>Was <span className="font-mono">{b.was}</span> at Assign Trip.</> : "As entered at Assign Trip."}
+                    </span>
+                  </Field>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* 2. Assignment */}
         <section className="flex flex-col gap-5">
@@ -459,7 +549,7 @@ export function CloseTripDialog({ open, trip, driver, truck, onClose, onSubmit }
           </button>
           <button
             type="submit"
-            disabled={paymentTypeMissing}
+            disabled={paymentTypeMissing || submitting}
             title={paymentTypeMissing ? "Select a Payment Type first" : undefined}
             className="rounded-lg bg-success-solid px-5 py-2 text-body-semibold text-on-solid hover:bg-success-solid-hover disabled:cursor-not-allowed disabled:opacity-50"
           >

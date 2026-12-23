@@ -130,21 +130,27 @@ export default function StaffAttendancePage() {
     }
   }, []);
 
+  // Only staff who had joined by this date (or were already marked that day) are listed and counted.
+  const onRoll = useMemo(
+    () => staff.filter((m) => !m.attendanceFrom || date >= m.attendanceFrom || !!getStaffAttendanceForDate(records, m.id, date)),
+    [staff, records, date],
+  );
+
   const summary = useMemo(() => {
     const counts = { Present: 0, Absent: 0, "On Leave": 0, "Not Marked": 0 };
-    for (const member of staff) {
+    for (const member of onRoll) {
       const record = getStaffAttendanceForDate(records, member.id, date);
       const status = record?.status ?? "Not Marked";
       counts[status as keyof typeof counts] += 1;
     }
     return counts;
-  }, [staff, records, date]);
+  }, [onRoll, records, date]);
 
   const filteredStaff = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return staff;
-    return staff.filter((member) => member.name.toLowerCase().includes(query));
-  }, [staff, search]);
+    if (!query) return onRoll;
+    return onRoll.filter((member) => member.name.toLowerCase().includes(query));
+  }, [onRoll, search]);
 
   if (loading) return <PageSkeleton hasButton={false} hasSearch statCards={4} columns={7} />;
 

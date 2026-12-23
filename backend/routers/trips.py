@@ -2147,6 +2147,148 @@ def list_deleted_trip_ids(db: Session = Depends(get_db)):
     return [i for (i,) in rows]
 
 
+CONTAINER_FIELDS = ("container_number", "container_number_1", "container_number_2")
+
+
+def _apply_close_containers(trip, payload) -> list[dict]:
+    """Close Trip's corrected container number(s) onto the trip and its sheet.
+    Only the fields that fit the trip's container spec are taken. Returns the
+    [{field, old, new}] changes for Edit History."""
+    spec = trip.container_specification or ""
+    if spec == "2 X 20 FEET CONTAINERS":
+        fields = ("container_number_1", "container_number_2")
+    elif spec in ("20 FT CONTAINER", "40 FT CONTAINER"):
+        fields = ("container_number",)
+    else:
+        return []
+    changes, changed = [], set()
+    for f in fields:
+        new = getattr(payload, f, None)
+        if new is None or new == (getattr(trip, f) or ""):
+            continue
+        changes.append({"field": f, "old": getattr(trip, f) or "", "new": new})
+        setattr(trip, f, new)
+        changed.add(f)
+    if changed:
+        _sync_sheet_from_trip(trip, changed)
+    return changes
+
+
+def _missing_containers(trip) -> str | None:
+    """What Close Trip still needs before a container trip can be closed."""
+    spec = trip.container_specification or ""
+    if spec == "2 X 20 FEET CONTAINERS":
+        if not trip.container_number_1 or not trip.container_number_2:
+            return "container numbers for both containers"
+    elif spec in ("20 FT CONTAINER", "40 FT CONTAINER") and not trip.container_number:
+        return "Container Number"
+    return None
+
+
+def _container_label(trip) -> str | None:
+    nums = [n for n in (trip.container_number, trip.container_number_1, trip.container_number_2) if n]
+    return ", ".join(nums) or None
+
+
+@router.get("/container-in-use")
+def container_in_use(numbers: str = Query(..., max_length=200), exclude: Optional[int] = None,
+                     db: Session = Depends(get_db)):
+    """Close Trip's duplicate warning: other active trips already carrying any of
+    these container numbers (comma separated). Read only."""
+    wanted = {n.strip().upper() for n in numbers.split(",") if n.strip()}
+    if not wanted:
+        return []
+    q = db.query(models.Trip).filter(
+        models.Trip.status.in_(ACTIVE_STATUSES), models.Trip.deleted_at.is_(None),
+        # Plain = per value (an IN on three similarly named columns clashed in bind names).
+        or_(*[getattr(models.Trip, f) == n for f in CONTAINER_FIELDS for n in sorted(wanted)[:10]]),
+    )
+    if exclude:
+        q = q.filter(models.Trip.id != exclude)
+    return [{"tripId": t.trip_id, "bookingReferenceNo": t.booking_reference_no,
+             "containers": sorted(wanted & {(getattr(t, f) or "").upper() for f in CONTAINER_FIELDS})}
+            for t in q.limit(20).all()]
+
+
+# A customer or route added this many days before the trip's booking date is "new"
+# on Verify Trip's alert.
+NEW_WITHIN_DAYS = 30
+
+
+@router.get("/{trip_id}/pricing-check")
+def pricing_check(trip_id: int, db: Session = Depends(get_db)):
+    """For Verify Trip's alert: is the customer new, is the route new, and does the
+    route have a Final Customer Pricing? Routes belong to one customer, so the price
+    is looked up on this customer's own route only. Read only."""
+    from datetime import timedelta
+    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    if not trip.customer_id:
+        return {"oneOff": True}
+
+    base = trip.booking_created_date or trip.scheduled_date or date_type.today()
+    since = base - timedelta(days=NEW_WITHIN_DAYS)
+    def _day(dt):
+        return dt.date() if isinstance(dt, datetime) else dt
+
+    customer = db.query(models.Customer).filter(models.Customer.id == trip.customer_id).first()
+    cust_added = _day(customer.created_at) if customer and customer.created_at else None
+    out = {
+        "oneOff": False,
+        "newWithinDays": NEW_WITHIN_DAYS,
+        "customerName": customer.name if customer else None,
+        "customerNew": bool(cust_added and cust_added >= since),
+        "customerAddedOn": cust_added.isoformat() if cust_added else None,
+        "routeLinked": False,
+        "routeName": None,
+        "routeNew": False,
+        "routeAddedOn": None,
+        "firstTripOnRoute": False,
+        "hasFinalPricing": None,
+    }
+
+    dest = None
+    if trip.customer_destination_id:
+        dest = db.query(models.CustomerDestination).filter(
+            models.CustomerDestination.id == trip.customer_destination_id,
+            models.CustomerDestination.customer_id == trip.customer_id,
+        ).first()
+    finals = db.query(models.FinalCustomerPricing).filter(
+        models.FinalCustomerPricing.customer_id == trip.customer_id).all()
+
+    if dest is None:
+        # Not linked to a route: a price can only be found by the destination text,
+        # and only when exactly one unlinked price has it (as the batta panel does).
+        by_label = [f for f in finals if f.customer_destination == trip.destination and not f.customer_destination_id]
+        if len(by_label) == 1:
+            out["hasFinalPricing"] = True
+        return out
+
+    route_added = _day(dest.created_at) if dest.created_at else None
+    earlier = db.query(func.count(models.Trip.id)).filter(
+        models.Trip.customer_destination_id == dest.id,
+        models.Trip.id != trip.id,
+        models.Trip.deleted_at.is_(None),
+        or_(models.Trip.booking_created_date < trip.booking_created_date,
+            (models.Trip.booking_created_date == trip.booking_created_date) & (models.Trip.id < trip.id)),
+    ).scalar() or 0
+    has_final = any(f.customer_destination_id == dest.id for f in finals)
+    if not has_final:
+        label = dest.destination_name or dest.destination_address
+        has_final = len([f for f in finals if not f.customer_destination_id
+                         and f.customer_destination in (label, trip.destination)]) == 1
+    out.update({
+        "routeLinked": True,
+        "routeName": dest.destination_name or dest.destination_address or trip.destination,
+        "routeAddedOn": route_added.isoformat() if route_added else None,
+        "firstTripOnRoute": earlier == 0,
+        "routeNew": bool(route_added and route_added >= since) or earlier == 0,
+        "hasFinalPricing": has_final,
+    })
+    return out
+
+
 @router.get("/{trip_id}", response_model=schemas.TripOut)
 def get_trip(trip_id: int, db: Session = Depends(get_db)):
     trip = db.query(models.Trip).options(
@@ -2485,9 +2627,21 @@ def close_trip(
         # an older trip closed without one isn't blocked.
         raise HTTPException(400, "Select a Payment Type to close this trip.")
 
+    # Container number(s): checked and corrected at Close Trip, saved on the trip
+    # (the source of truth) and copied to its sheet and this closure. Required
+    # the first time a container trip is closed (optional at Assign Trip).
+    container_changes = _apply_close_containers(trip, payload)
+    if trip.closure is None:
+        missing = _missing_containers(trip)
+        if missing:
+            raise HTTPException(400, f"Enter the {missing} to close this trip.")
+
     # payment_mode (Close Trip's old "Payment Mode") is retired — never written,
     # so the few old values are kept as they were.
-    data = payload.model_dump(exclude={"client_version", "payment_type", "payment_mode"})
+    data = payload.model_dump(exclude={"client_version", "payment_type", "payment_mode",
+                                       "container_number", "container_number_1", "container_number_2"})
+    if container_changes:
+        data["container_no"] = _container_label(trip)
 
     if trip.closure:
         closure = trip.closure
@@ -2498,7 +2652,7 @@ def close_trip(
                 "This closure was modified by someone else while you were editing. "
                 "Please refresh the page to get the latest data and try again."
             )
-        closure_changes = _changes(closure, data)
+        closure_changes = (_changes(closure, data) or []) + container_changes or None
         for field, value in data.items():
             setattr(closure, field, value)
         closure.version = (closure.version or 1) + 1
@@ -2520,6 +2674,7 @@ def close_trip(
     db.add(models.TripEditEvent(
         trip_id=trip_id, event="Trip Closed",
         actor_name=current_user.name, actor_role=current_user.role,
+        changes=container_changes or None,
     ))
     db.commit()
     db.refresh(closure)

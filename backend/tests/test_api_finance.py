@@ -130,6 +130,10 @@ def test_salary_record_adds_up_every_part(api, api_as, world, db):
     import models
     trip = sheeted_trip(api, world)
     driver_id = trip["driver_id"]
+    # Marks yesterday: the driver must have joined by then (attendance_start.py).
+    from datetime import date as _date
+    db.query(models.Driver).filter_by(driver_id=driver_id).update({"date_of_joining": _date(2024, 1, 1)})
+    db.commit()
     closure = db.query(models.TripClosure).filter_by(trip_id=trip["id"]).one()
     # The trip sheet's halt days no longer pay the driver (2026-12-22): Halt Batta is the On Halt days.
     closure.company_halt_days, closure.party_halt_days, closure.driver_halt_compensation = 1, 2, 750

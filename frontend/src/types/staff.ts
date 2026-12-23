@@ -18,6 +18,8 @@ export type Staff = {
   designation: string;
   dateOfBirth: string;
   dateOfJoining: string;
+  /** First day attendance counts: Date of Joining, else the day added (server, attendance_start.py). */
+  attendanceFrom?: string;
   email: string;
   contactNumber: string;
   address: string;

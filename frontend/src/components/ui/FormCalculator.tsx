@@ -43,6 +43,13 @@ function labelOf(el: HTMLInputElement): string {
   return text.replace(/\s*\*$/, "") || "this box";
 }
 
+/** Whether the docked calculator is open, for another side panel that takes
+ *  turns with it (only one shows at a time). Null outside a calculator form. */
+export function useFormCalculatorPanel(): { open: boolean; setOpen: (open: boolean) => void } | null {
+  const ctx = useContext(FormCalcContext);
+  return ctx ? { open: ctx.open, setOpen: ctx.setOpen } : null;
+}
+
 /** Holds the calculator for one open form. Rendered by Dialog only while the
  *  form is open, so a fresh form starts a fresh calculator. */
 export function FormCalculatorHost({ children }: { children: React.ReactNode }) {

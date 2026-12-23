@@ -10,6 +10,7 @@ from websocket_manager import emit
 from security import get_current_user, require_roles, TokenUser
 import settings_store
 import activity_tracker
+from attendance_start import before_start_message, start_of
 from routers.finance import CLEANER_BATTA_STATUSES, WORKSHOP_BATTA_STATUSES
 
 _IST = ZoneInfo("Asia/Kolkata")
@@ -92,16 +93,23 @@ def attendance_summary(
             by_person.setdefault(r.driver_id, []).append(r)
         for p in people:
             recs = by_person.get(p.driver_id, [])
+            # Days before they joined aren't theirs to mark (attendance_start.py).
+            first = max(start, start_of(p) or start)
+            if first > end and not recs:
+                continue
+            my_days = max((end - first).days + 1, 0)
             counts = {"On Trip": 0, "On Halt": 0, "Leave": 0, "On Workshop": 0}
             for r in recs:
                 if r.status in counts:
                     counts[r.status] += 1
             marked = sum(counts.values())
+            marked_in_range = sum(1 for r in recs if r.status in counts and r.date >= first)
             result.append(schemas.AttendanceSummaryOut(
                 id=str(p.id), code=p.driver_id, name=p.name,
                 on_trip=counts["On Trip"], on_halt=counts["On Halt"],
                 leave=counts["Leave"], on_workshop=counts["On Workshop"],
-                not_marked=max(total_days - marked, 0), total_days=total_days,
+                not_marked=max(my_days - marked_in_range, 0), total_days=max(my_days, marked),
+                attendance_from=start_of(p),
             ))
     else:
         people = db.query(models.Staff).order_by(models.Staff.name).all()
@@ -115,17 +123,27 @@ def attendance_summary(
         by_person: dict[int, list] = {}
         for r in records:
             by_person.setdefault(r.staff_id, []).append(r)
+        holiday_set = _holiday_dates_in_range(db, start, end)
         for p in people:
             recs = by_person.get(p.id, [])
+            # Days before they joined aren't theirs to mark (attendance_start.py).
+            first = max(start, start_of(p) or start)
+            if first > end and not recs:
+                continue
+            my_working = staff_working_days if first == start else (
+                0 if first > end else
+                (end - first).days + 1 - len(_non_working_dates(first, end, {d for d in holiday_set if d >= first})))
             counts = {"Present": 0, "Absent": 0, "On Leave": 0}
             for r in recs:
                 if r.status in counts:
                     counts[r.status] += 1
             marked = sum(counts.values())
+            marked_in_range = sum(1 for r in recs if r.status in counts and r.date >= first)
             result.append(schemas.AttendanceSummaryOut(
                 id=str(p.id), code=p.staff_id, name=p.name,
                 present=counts["Present"], absent=counts["Absent"], on_leave=counts["On Leave"],
-                not_marked=max(staff_working_days - marked, 0), total_days=staff_working_days,
+                not_marked=max(my_working - marked_in_range, 0), total_days=max(my_working, 0),
+                attendance_from=start_of(p),
             ))
     return result
 @router.get("/latest-date")
@@ -274,6 +292,9 @@ def mark_driver_attendance(payload: schemas.DriverAttendanceCreate, db: Session 
     ).first()
     driver = db.query(models.Driver).filter(models.Driver.driver_id == payload.driver_id).first()
     driver_name = driver.name if driver else payload.driver_id
+    # A day before the driver joined can't be marked; a day already marked stays editable.
+    if not existing and driver and (why := before_start_message(driver, payload.date)):
+        raise HTTPException(400, why)
     if existing:
         for field, value in values.items():
             setattr(existing, field, value)
@@ -467,6 +488,8 @@ def self_mark_staff_attendance(payload: schemas.StaffSelfMarkCreate, db: Session
     staff = db.get(models.Staff, payload.staff_id)
     if not staff:
         raise HTTPException(404, "Staff member not found.")
+    if why := before_start_message(staff, today):
+        raise HTTPException(400, why)
     now_ist = datetime.now(_IST)
     check_in = now_ist.strftime("%I:%M %p") if payload.status == "Present" else None
     record = models.StaffAttendance(
@@ -663,9 +686,13 @@ def get_staff_self_summary(
     end = date_type(year, month, last_day)
     today = _today_ist()
     effective_end = min(end, today)
+    # Days before they joined don't count (attendance_start.py).
+    joined = start_of(db.get(models.Staff, staff_id))
+    if joined and joined > start:
+        start = joined
 
     if effective_end < start:
-        # Month hasn't started yet (future month viewed — shouldn't happen, but safe)
+        # Month hasn't started yet (or they joined later) (future month viewed — shouldn't happen, but safe)
         return schemas.StaffSelfSummaryOut(
             present=0, absent=0, on_leave=0, not_marked=0, holidays=0,
             days_elapsed=0, working_days=0, percentage=0.0,
@@ -773,6 +800,9 @@ def mark_staff_attendance(payload: schemas.StaffAttendanceCreate, db: Session = 
         models.StaffAttendance.staff_id == payload.staff_id,
         models.StaffAttendance.date == payload.date,
     ).first()
+    # A day before they joined can't be marked; a day already marked stays editable.
+    if not existing and (why := before_start_message(staff, payload.date)):
+        raise HTTPException(400, why)
     if existing:
         for field, value in payload.model_dump().items():
             setattr(existing, field, value)
@@ -1078,8 +1108,9 @@ def _decide_leave(request_id: int, status: str, db: Session, user: TokenUser) ->
             holiday_dates = _holiday_dates_in_range(db, request.from_date, request.to_date)
             non_working = _non_working_dates(request.from_date, request.to_date, holiday_dates)
             d = request.from_date
+            joined = start_of(staff)
             while d <= request.to_date:
-                if d not in non_working:
+                if d not in non_working and (joined is None or d >= joined):
                     existing = db.query(models.StaffAttendance).filter(
                         models.StaffAttendance.staff_id == staff.id,
                         models.StaffAttendance.date == d,

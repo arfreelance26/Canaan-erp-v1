@@ -15,7 +15,7 @@ def _day(offset):
 
 def test_driver_attendance_and_remarks(api, api_as):
     cm = api_as("Commercial Manager")
-    driver = create_driver(api)
+    driver = create_driver(api, date_of_joining="2024-01-01")   # marks past days: must have joined by then
     marking = {"driver_id": driver["driver_id"], "date": _day(1), "status": "Present"}
     cm.post("/attendance/drivers", json=marking, expect=400)  # no vehicle type chosen
     rec = cm.post("/attendance/drivers", json={**marking, "container_specification": "20 FT CONTAINER"})

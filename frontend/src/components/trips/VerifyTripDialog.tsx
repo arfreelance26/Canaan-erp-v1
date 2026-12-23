@@ -12,12 +12,12 @@ import { haltPayFromClosure } from "@/lib/halt-pay";
 import { BattaPricingPanel } from "@/components/trips/BattaPricingPanel";
 import { AddToCalculator } from "@/components/ui/AddToCalculator";
 import { containerRef as containerRefOf } from "@/lib/trip-search";
-import { maintenanceRequestsApi, type InTripRepairStatus, type InTripRepairSoFar } from "@/lib/api";
+import { maintenanceRequestsApi, tripsApi, type InTripRepairStatus, type InTripRepairSoFar, type TripPricingCheck } from "@/lib/api";
 import { prompt, showError, showSuccess } from "@/lib/feedback";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
-import { formatDateTime } from "@/lib/format-date";
+import { formatDate, formatDateTime } from "@/lib/format-date";
 
-import { RiCheckLine as OkIcon, RiCloseLine as NoIcon } from "@remixicon/react";
+import { RiCheckLine as OkIcon, RiCloseLine as NoIcon, RiErrorWarningLine as WarnIcon } from "@remixicon/react";
 const DRIVER_BATTA = "Driver Batta";
 export type InvoiceHint = { label: string; value: number };
 export const INVOICE_HINTS_KEY = (tripId: string) => `erp_invoice_hints_${tripId}`;
@@ -79,6 +79,18 @@ export function VerifyTripDialog({
   const [inTripTicked, setInTripTicked] = useState(false);
   const [inTripSending, setInTripSending] = useState(false);
   const [inTripKey, setInTripKey] = useState(0);
+  // New customer / new route / no Final Customer Pricing: a small alert at the top (information only).
+  const [priceCheck, setPriceCheck] = useState<TripPricingCheck | null>(null);
+
+  useEffect(() => {
+    if (!open || !trip) return;
+    let live = true;
+    setPriceCheck(null);
+    tripsApi.pricingCheck(trip.id)
+      .then((r) => { if (live) setPriceCheck(r); })
+      .catch(() => {});   // Couldn't load: no alert; nothing else depends on it.
+    return () => { live = false; };
+  }, [open, trip?.id, trip?.customerId, trip?.customerDestinationId]);
 
   useEffect(() => {
     if (!open || !trip) return;
@@ -400,6 +412,27 @@ export function VerifyTripDialog({
 
   const containerRef = containerRefOf(trip);
 
+  // The alert's lines: only the ones that apply.
+  const priceAlerts: string[] = [];
+  if (priceCheck?.oneOff) {
+    priceAlerts.push("One-off customer (typed in, not from Our Customers): no route or Final Customer Pricing to check.");
+  } else if (priceCheck) {
+    if (priceCheck.customerNew) {
+      priceAlerts.push(`New customer: ${priceCheck.customerName ?? "this customer"} was added on ${formatDate(priceCheck.customerAddedOn)}.`);
+    }
+    if (!priceCheck.routeLinked) {
+      priceAlerts.push("Route not linked: this trip isn't tied to one of the customer's routes, so its pricing can't be matched for sure.");
+    } else if (priceCheck.routeNew) {
+      const route = priceCheck.routeName ?? trip.destination;
+      priceAlerts.push(priceCheck.firstTripOnRoute
+        ? `New route: this is the first trip on ${route} for this customer.`
+        : `New route: ${route} was added on ${formatDate(priceCheck.routeAddedOn)}.`);
+    }
+    if (priceCheck.hasFinalPricing === false || (!priceCheck.routeLinked && !priceCheck.hasFinalPricing)) {
+      priceAlerts.push("No Final Customer Pricing for this route. Add it in Our Customers → Final Customer Pricing (For Accounts).");
+    }
+  }
+
   return (
     <Dialog open={open} onClose={onClose} title={`Verify Trip — ${trip.tripId}`} className="max-w-4xl" tour={readOnly ? undefined : "verify-trip"} sidePanel={battaPanel} calculator>
       <div className="flex flex-col gap-4">
@@ -428,6 +461,16 @@ export function VerifyTripDialog({
               <p className="text-body-semibold text-text-primary">Trip sheet pending verification</p>
               <p className="text-xs text-text-secondary">Uploaded by Commercial Manager · Review all details before confirming.</p>
             </div>
+          </div>
+        )}
+
+        {/* New customer / new route / no Final Customer Pricing — information only, never blocks. */}
+        {priceAlerts.length > 0 && (
+          <div role="status" className="flex gap-3 rounded-xl border border-warning-border bg-warning-surface px-4 py-3">
+            <WarnIcon className="mt-0.5 size-4 shrink-0 text-warning-text" aria-hidden />
+            <ul className="flex flex-col gap-1 text-caption-1-medium text-warning-text">
+              {priceAlerts.map((line) => <li key={line}>{line}</li>)}
+            </ul>
           </div>
         )}
 

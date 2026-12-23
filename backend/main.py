@@ -475,6 +475,8 @@ def _run_schema_migrations():
         "ALTER TABLE customer_destinations ADD COLUMN destination_lat DECIMAL(9,6) NULL",
         "ALTER TABLE customer_destinations ADD COLUMN destination_lon DECIMAL(9,6) NULL",
         "ALTER TABLE customer_destinations ADD COLUMN distance_source VARCHAR(20) NULL",
+        # When the route was added (Verify Trip's "New route" alert); older routes stay empty
+        "ALTER TABLE customer_destinations ADD COLUMN created_at DATETIME NULL",
         "ALTER TABLE trips ADD COLUMN approx_trip_distance DECIMAL(8,2) NULL",
         # User who entered/last modified a fuel log (ERP staff name, not the system marker)
         "ALTER TABLE fuel_logs ADD COLUMN entered_by_name VARCHAR(100) NULL",

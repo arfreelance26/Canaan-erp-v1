@@ -57,6 +57,7 @@ const STATUS_DISPLAY: Record<string, { abbr: string; cls: string; title: string 
   "On Workshop": { abbr: "W", cls: "bg-purple-surface-strong text-purple-text", title: "On Workshop" },
   "Holiday":     { abbr: "H", cls: "bg-accent-surface-strong text-accent-text",         title: "Holiday" },
   "Not Marked":  { abbr: ".", cls: "bg-fill-1 text-text-tertiary",      title: "Not Marked" },
+  "Not joined":  { abbr: "—", cls: "text-text-tertiary",                 title: "Not joined yet" },
 };
 
 function RemarksList({ remarks }: { remarks: DriverAttendanceRemark[] }) {
@@ -374,7 +375,9 @@ export default function AttendanceReportPage() {
                         const isSunday = new Date(yy, mm - 1, dd).getDay() === 0;
                         const holidayName = !isDriver ? holidayMap[d] : undefined;
                         const isHoliday = !isDriver && (isSunday || Boolean(holidayName));
-                        const st = recorded ?? (isHoliday ? "Holiday" : "Not Marked");
+                        // Before their joining date: "Not joined", unless that day was marked.
+                        const notJoined = !recorded && !!r.attendanceFrom && d < r.attendanceFrom;
+                        const st = recorded ?? (notJoined ? "Not joined" : isHoliday ? "Holiday" : "Not Marked");
                         const disp = STATUS_DISPLAY[st] ?? STATUS_DISPLAY["Not Marked"];
                         const cellTitle = st === "Holiday"
                           ? `${formatDate(d)} — ${isSunday ? "Sunday" : holidayName}`

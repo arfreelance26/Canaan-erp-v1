@@ -29,6 +29,7 @@ from openpyxl.styles import Alignment, Font
 from sqlalchemy.orm import Session
 
 import models
+from attendance_start import start_of
 from maintenance_report import TOTAL_FILL, _band, _d, _iso, _link, _pairs, _period_label, _sheet_names, _title
 from pl_export import DATE, IST, NAVY, Sheet, _fill
 
@@ -110,18 +111,25 @@ def collect(db: Session, category: str, start: date, end: date, search: str = ""
             continue
         if getattr(p, "deleted_at", None) is not None and not by.get(key(p)):
             continue      # people who left show only if they have days in the period
+        joined = start_of(p)
+        if joined and joined > end and not by.get(key(p)):
+            continue      # joined after the period: nothing to show
         chosen.append(p)
 
     out = []
     for p, sheet in zip(chosen, _sheet_names([p.name for p in chosen])):
         mine = by.get(key(p), {})
+        joined = start_of(p)
+        my_due = [d for d in due_days if not joined or d >= joined]
         counts = Counter()
         rows = []
         minutes_total, timed_days, auto_closed = 0, 0, 0
         for d in days:
             r = mine.get(d)
             note = []
-            if d in off:
+            if joined and d < joined and (r is None or r.status == "Not Marked"):
+                status = "Not joined"   # before their joining date: not theirs to mark
+            elif d in off:
                 status = r.status if r and r.status != "Not Marked" else ("Holiday" if d in holidays else "Sunday")
             elif r and r.status != "Not Marked":
                 status = r.status
@@ -162,9 +170,11 @@ def collect(db: Session, category: str, start: date, end: date, search: str = ""
             row["note"] = " · ".join(note)
             rows.append(row)
         marked = sum(n for st, n in counts.items() if st != "Not Marked")
-        counts["Not Marked"] = max(len(due_days) - marked, 0)
+        # Same count as before, leaving out the days before they joined.
+        marked_before = sum(1 for d, x in mine.items() if joined and d < joined and x.status != "Not Marked")
+        counts["Not Marked"] = max(len(my_due) - (marked - marked_before), 0)
         on_duty = sum(n for st, n in counts.items() if codes.get(st, ("", "", False))[2])
-        base = len(due_days)
+        base = len(my_due)
         out.append({
             "key": str(key(p)), "code": code_of(p), "name": p.name, "role": role_of(p), "sheet": sheet,
             "left": getattr(p, "deleted_at", None) is not None,
@@ -262,6 +272,7 @@ def _summary(wb: Workbook, rep: dict) -> Sheet:
         if rep["holidays"]:
             notes.append("Holidays in the period: " + ", ".join(f"{_d(h['date']).strftime('%d-%m')} {h['name']}" for h in rep["holidays"]) + ".")
     notes.append("Not Marked = the days counted (up to today) minus the days with attendance entered, the same way as the Attendance Report page.")
+    notes.append("Days before someone's joining date (or the day they were added, if it's blank) show as \"Not joined\" and aren't counted.")
     if rep["period_open"]:
         notes.append("The period isn't over yet — days after today are shown as \"Not yet\" and aren't counted.")
     if rep["most_unmarked"]:
@@ -302,6 +313,8 @@ def _register(wb: Workbook, rep: dict) -> Sheet:
                 code, fill = fills["Leave" if row["status"] == "On Leave" and "Leave" in fills else row["status"]]
             elif row["status"] in ("Sunday", "Holiday"):
                 code, fill = ("S" if row["status"] == "Sunday" else "Ho"), OFF_FILL
+            elif row["status"] == "Not joined":
+                code, fill = "—", OFF_FILL   # before their joining date
             else:
                 code, fill = "", None
             c = s.put(r, 2 + i, code, fill=fill)

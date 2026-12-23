@@ -477,6 +477,9 @@ class CustomerDestination(Base):
     cargo_classification = Column(Enum("IMPORT", "EXPORT", "CFS LADEN", "EMPTY", "OPEN LOAD", "COASTAL"), nullable=True)
     container_type = Column(Enum("20 FEET", "40 FEET", "2 X 20 FEET", "OPEN LOAD"), nullable=True)
     weight_in_tons = Column(Enum("NORMAL", "Up to 20 Tons", "Between 20 - 25 Tons", "Between 25-28 Tons", "Between 28-30 Tons"), nullable=True)
+    # When the route was added (2026-12-23). Empty for routes added before then;
+    # Verify Trip then calls a route "new" only on its first trip (trips.pricing_check).
+    created_at = Column(DateTime, nullable=True, default=lambda: datetime.now(timezone.utc))
 
     customer = relationship("Customer", back_populates="destinations")
 

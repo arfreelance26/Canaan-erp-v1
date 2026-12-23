@@ -1,7 +1,8 @@
 "use client";
 
 import { RiLoader4Line as Loader2, RiCloseLine as X, RiInformationLine as Info, RiStarLine as Sparkles, RiMapPin2Line as MapPin, RiTruckLine as TruckIcon, RiUserLine as User, RiCheckLine as Check, RiCheckboxCircleLine as CheckCircle2, RiAlertLine as AlertTriangle, RiBuilding2Line as Building2, RiStore2Line as Warehouse } from "@remixicon/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { CONTAINER_REGEX, enforceContainerFormat, handleContainerKeyDown } from "@/lib/container-number";
 import { useAuth } from "@/context/AuthContext";
 import { Dialog } from "@/components/ui/Dialog";
 import { CustomerInsightsPanel } from "./CustomerInsightsPanel";
@@ -180,27 +181,7 @@ function CfsYardListDialog({
 const sectionHeadingClass =
   "text-caption-1-semibold text-accent-text-strong bg-accent-surface px-3 py-2 rounded-lg";
 
-// Enforce AAAA1234567 format: 4 uppercase letters then up to 7 digits, ignore all else
-function enforceContainerFormat(value: string): string {
-  const upper = value.toUpperCase();
-  let letters = "";
-  let digits = "";
-  for (const ch of upper) {
-    if (letters.length < 4 && /[A-Z]/.test(ch)) letters += ch;
-    else if (letters.length === 4 && digits.length < 7 && /[0-9]/.test(ch)) digits += ch;
-  }
-  return letters + digits;
-}
-
-// Block invalid keystrokes in real-time: pos 0–3 = letters only, pos 4–10 = digits only
-function handleContainerKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-  const { key, ctrlKey, metaKey, currentTarget } = e;
-  if (key.length > 1 || ctrlKey || metaKey) return; // allow Backspace, arrows, Ctrl+C, etc.
-  const pos = currentTarget.selectionStart ?? currentTarget.value.length;
-  if (pos < 4 && !/[a-zA-Z]/.test(key)) { e.preventDefault(); return; }
-  if (pos >= 4 && pos < 11 && !/[0-9]/.test(key)) { e.preventDefault(); return; }
-  if (pos >= 11) e.preventDefault();
-}
+// Container number typing rules: lib/container-number.ts (shared with Close Trip).
 
 type AssignableDriver = {
   driver: Driver;
@@ -1668,7 +1649,6 @@ export function TripFormDialog({
     }
 
     // Container number validation: must be 4 uppercase letters + 7 digits (e.g. ABCD1234567)
-    const CONTAINER_REGEX = /^[A-Z]{4}[0-9]{7}$/;
     const containersToValidate: { label: string; value: string }[] = [];
     if (form.containerSpecification === "2 X 20 FEET CONTAINERS") {
       containersToValidate.push({ label: "Container 1", value: form.containerNumber1 ?? "" });
@@ -2110,10 +2090,10 @@ export function TripFormDialog({
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             {form.containerSpecification === "2 X 20 FEET CONTAINERS" ? (
               <>
-                <Field label="Container Number for the First Container" required>
+                {/* Optional here since 2026-12-23: checked, corrected and required at Close Trip. */}
+                <Field label="Container Number for the First Container">
                   <input
                     type="text"
-                    required
                     value={form.containerNumber1}
                     onKeyDown={handleContainerKeyDown}
                     onChange={(e) => update("containerNumber1", enforceContainerFormat(e.target.value))}
@@ -2122,10 +2102,9 @@ export function TripFormDialog({
                     placeholder="Enter container number"
                   />
                 </Field>
-                <Field label="Container Number for the Second Container" required>
+                <Field label="Container Number for the Second Container">
                   <input
                     type="text"
-                    required
                     value={form.containerNumber2}
                     onKeyDown={handleContainerKeyDown}
                     onChange={(e) => update("containerNumber2", enforceContainerFormat(e.target.value))}
@@ -2136,10 +2115,9 @@ export function TripFormDialog({
                 </Field>
               </>
             ) : form.containerSpecification === "20 FT CONTAINER" || form.containerSpecification === "40 FT CONTAINER" ? (
-              <Field label="Container Number" required>
+              <Field label="Container Number">
                 <input
                   type="text"
-                  required
                   value={form.containerNumber}
                   onKeyDown={handleContainerKeyDown}
                   onChange={(e) => update("containerNumber", enforceContainerFormat(e.target.value))}

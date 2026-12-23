@@ -24,6 +24,12 @@ export type TripClosureData = {
   toLocation: string;
   tripCompletedDate: string;
 
+  // The trip's container number(s), checked and corrected at Close Trip (required there).
+  // Sent only when set; saved onto the trip and its sheet.
+  containerNumber?: string;
+  containerNumber1?: string;
+  containerNumber2?: string;
+
   // 4. Billing (all editable)
   hireAmount: string;
   transportAmount: string;

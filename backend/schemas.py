@@ -10,6 +10,7 @@ from datetime import date, datetime, timezone
 from datetime import date as _DateType
 from decimal import Decimal
 from typing import Literal, Optional
+from pydantic import computed_field
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _CONTAINER_RE = re.compile(r'^[A-Z]{4}[0-9]{7}$')
@@ -195,6 +196,13 @@ class DriverOut(DriverBase):
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
+    @computed_field
+    @property
+    def attendance_from(self) -> Optional[date]:
+        """First day attendance counts: Date of Joining, else the day added (attendance_start.py)."""
+        from attendance_start import attendance_start
+        return attendance_start(self.date_of_joining, self.created_at)
+
 
 # ---------------------------------------------------------------------------
 # Staff
@@ -305,6 +313,13 @@ class StaffOut(StaffBase):
     frozen_reason: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+
+    @computed_field
+    @property
+    def attendance_from(self) -> Optional[date]:
+        """First day attendance counts: Date of Joining, else the day added (attendance_start.py)."""
+        from attendance_start import attendance_start
+        return attendance_start(self.date_of_joining, self.created_at)
 
 
 # ---------------------------------------------------------------------------
@@ -1451,6 +1466,25 @@ class TripCloseIn(TripClosureCreate):
     it's the trip's Payment Type, chosen at Close Trip (it used to be on the
     Trip Form) and saved onto the trip. Omitted = leave the trip's as it is."""
     payment_type: Optional[PaymentType] = None
+    # The trip's container number(s), checked and corrected at Close Trip
+    # (2026-12-23: optional at Assign Trip, required when the trip is first
+    # closed). Saved onto the trip and its sheet. Omitted = leave as they are.
+    container_number: Optional[str] = None
+    container_number_1: Optional[str] = None
+    container_number_2: Optional[str] = None
+
+    @field_validator("container_number", "container_number_1", "container_number_2", mode="before")
+    @classmethod
+    def validate_close_container(cls, v: object) -> object:
+        if v is None or v == "":
+            return None
+        normalized = str(v).strip().upper().replace(" ", "")
+        if not _CONTAINER_RE.match(normalized):
+            raise ValueError(
+                f"Container number must be 4 uppercase letters followed by 7 digits "
+                f"(e.g. TWCU2081370), got: {v!r}"
+            )
+        return normalized
 
 
 class TripClosureOut(TripClosureCreate):
@@ -1761,6 +1795,8 @@ class AttendanceSummaryOut(BaseModel):
     on_workshop: int = 0
     not_marked: int
     total_days: int
+    # First day their attendance counts (attendance_start.py); days before show "Not joined".
+    attendance_from: Optional[date] = None
 
 
 # Self-service mark attendance (today only — no date field accepted from client)

@@ -23,6 +23,7 @@ import { GlassCombobox } from "@/components/ui/GlassCombobox";
 import { RiDeleteBinLine as Trash2, RiAddCircleLine as PlusCircle, RiErrorWarningLine as WarnIcon, RiMagicLine as AutoIcon, RiLinksLine as LinkIcon, RiTruckLine as TruckIcon, RiMapPin2Line as MapPin, RiToolsLine as RepairIcon, RiInformationLine as Info, RiSmartphoneLine as PhoneIcon, RiImageLine as ImageIcon, RiFileTextLine as SheetIcon, RiCheckLine as UseIcon } from "@remixicon/react";
 import { emptyKmNote } from "@/lib/approx-km";
 import { cn } from "@/lib/utils";
+import { TypedSoFarPanel, TypedSoFarToggle, type TypedRow, type TypedSection } from "@/components/trips/TypedSoFarPanel";
 import { haltPayFromClosure } from "@/lib/halt-pay";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import { withTripOwn } from "@/lib/with-own-option";
@@ -400,6 +401,10 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
   // until that sheet is in. Admin may go on (saving still asks for a reason).
   const [missingFirst, setMissingFirst] = useState<SheetKmMissing[] | null>(null);
   const [missingOverride, setMissingOverride] = useState(false);
+  // "What you've typed" beside the form (header button left of the Calculator).
+  const [typedOpen, setTypedOpen] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => { if (!open) setTypedOpen(false); }, [open]);
   useEffect(() => {
     setMissingOverride(false);
     if (!open || !trip || readOnly || existingSheet || !/^\d+$/.test(trip.id)) { setMissingFirst(null); return; }
@@ -917,10 +922,83 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
   const odometerAhead = !ro && !existingSheet && autoStart && !!currentTruck
     ? Number(currentTruck.odometer) - n(form.startKm) : 0;
 
+  // "What you've typed": from Trip Distance & Cargo down, in the form's order.
+  // Empty optional boxes are left out; empty required (*) ones say "Not filled".
+  const typedSections: TypedSection[] = (() => {
+    const money = (v: string) => `₹${n(v).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
+    const km = (v: string) => `${n(v).toLocaleString("en-IN")} km`;
+    const need = (label: string, field: string, v: string, show: (v: string) => string): TypedRow =>
+      v === "" || v == null ? { label, field, missing: true } : { label, field, value: show(v) };
+    const has = (v: string) => v !== "" && v != null && n(v) !== 0;
+    const distance: TypedRow[] = [
+      ...(!kmOnHead ? [
+        need("Start km", "Start km *", form.startKm, km),
+        need("End km", "End km *", form.endKm, km),
+        ...(form.totalKm ? [{ label: "Total km", field: "Total km *", value: km(form.totalKm), strong: true }] : []),
+      ] : []),
+      ...(form.cargoWeight ? [{ label: "Cargo Weight", field: "Cargo Weight (tons)", value: form.cargoWeight }] : []),
+    ];
+    const fills = form.dieselEntries
+      .map((e, i) => ({ e, i }))
+      .filter(({ e }) => has(e.litres) || has(e.totalCost));
+    const litres = fills.reduce((sum, { e }) => sum + n(e.litres), 0);
+    const diesel: TypedRow[] = fills.map(({ e, i }, k) => ({
+      label: `Fill ${k + 1}${e.date ? ` · ${formatDate(e.date)}` : ""}${e.fuelStation ? ` · ${e.fuelStation}` : ""}`,
+      value: `${n(e.litres).toLocaleString("en-IN")} L${has(e.costPerLitre) ? ` × ₹${e.costPerLitre}` : ""} = ${money(e.totalCost)}`,
+      field: "Quantity (Litres)", nth: i,
+    }));
+    if (fills.length > 1) {
+      diesel.push({ label: "Total diesel", value: `${litres.toLocaleString("en-IN")} L · ${money(String(fills.reduce((sum, { e }) => sum + n(e.totalCost), 0)))}`, strong: true });
+    }
+    const halt: TypedRow[] = [
+      ...(companyHaltDays > 0 ? [{ label: `Company halt · ${companyHaltDays} day${companyHaltDays > 1 ? "s" : ""}`, value: money(String(companyHaltPay)) }] : []),
+      ...(partyHaltDays > 0 ? [{ label: `Party halt · ${partyHaltDays} day${partyHaltDays > 1 ? "s" : ""} (customer)`, value: money(String(partyHaltPay)) }] : []),
+    ];
+    const expenseBoxes: [string, string, string][] = [
+      ["Port Pass", "Port Pass Expense (பாஸ்) *", form.portPassExpense],
+      ["Weight Sheet", "Weight Sheet Expense (எடை) *", form.weightSheetExpense],
+      ["Mamol", "Mamol Expense (இறக்கு / ஏற்று மாமூல்) *", form.mamolExpense],
+      ["Claimable Mamol", "Claimable Mamol Expense *", form.claimableMamolExpense],
+      ["Traffic, RTO / Police", "Traffic, RTO / Police Expense *", form.trafficRtoExpense],
+      ["Lift On / Off", "Lift On / Off (லிப்டான்) *", form.liftOnOffExpense],
+      ["Crane Operator", "Crane Operator Expense *", form.craneOperatorExpense],
+      ["Parking", "Parking Expenses *", form.parkingExpense],
+      ["Other Expenses", "Other Expenses *", form.otherExpenses],
+    ];
+    // Required, but a 0 is fine: shown only when it has an amount, flagged when empty.
+    const expenses: TypedRow[] = expenseBoxes
+      .filter(([, , v]) => v === "" || v == null || n(v) !== 0)
+      .map(([label, field, v]) => need(label, field, v, money));
+    if (has(form.tripExpensesTotal)) expenses.push({ label: "Trip Expenses total", value: money(form.tripExpensesTotal), strong: true });
+    const settlement: TypedRow[] = [
+      ...(has(form.driverPay) ? [{ label: "Driver Batta", field: "Driver Batta Amount (₹)", value: money(form.driverPay) }] : []),
+      ...(has(form.driverAdvance) ? [{ label: "Driver Advance", field: "Driver Advance (₹)", value: money(form.driverAdvance) }] : []),
+      ...(has(form.additionalDriverAdvance) ? [{ label: "Additional Driver Advance", field: "Additional Driver Advance (₹)", value: money(form.additionalDriverAdvance) }] : []),
+      ...(form.driverBalance !== "" && form.driverBalance != null ? [{ label: "Driver Balance", field: "Driver Balance", value: money(form.driverBalance), strong: true }] : []),
+    ];
+    const summary: TypedRow[] = [
+      ...(has(form.driverExpensesTotal) ? [{ label: "Driver Expenses (out-of-pocket)", value: money(form.driverExpensesTotal) }] : []),
+      ...(has(form.totalExpense) ? [{ label: "Total Expense", value: money(form.totalExpense), strong: true }] : []),
+    ];
+    return [
+      { title: "Trip Distance & Cargo", rows: distance },
+      { title: "Diesel", rows: diesel },
+      { title: "Halt", rows: halt },
+      { title: "Trip Expenses", rows: expenses },
+      { title: "Toll", rows: [need("Toll Charges", "Toll Charges (டோல்) *", form.tollCharges, money)].filter((r) => r.missing || n(form.tollCharges) !== 0) },
+      { title: "Driver Settlement", rows: settlement },
+      { title: "Expense Summary", rows: summary },
+      { title: "Remarks", rows: form.remarks?.trim() ? [{ label: "Remarks", field: "Remarks *", value: form.remarks.trim() }]
+                                 : ro ? [] : [{ label: "Remarks", field: "Remarks *", missing: true }] },
+    ];
+  })();
+
   return (
     <>
-    <Dialog open={open} onClose={onClose} title={ro ? `View Trip Sheet — ${trip.tripId}` : `Trip Sheet — ${trip.tripId}`} className="max-w-4xl" tour={ro ? undefined : "trip-sheet"} calculator>
-      <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+    <Dialog open={open} onClose={onClose} title={ro ? `View Trip Sheet — ${trip.tripId}` : `Trip Sheet — ${trip.tripId}`} className="max-w-4xl" tour={ro ? undefined : "trip-sheet"} calculator
+      headerRight={<TypedSoFarToggle open={typedOpen} onOpenChange={setTypedOpen} />}
+      sidePanel={typedOpen ? <TypedSoFarPanel sections={typedSections} formRoot={formRef} onClose={() => setTypedOpen(false)} /> : undefined}>
+      <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-5">
         {/* An earlier trip of this truck has no sheet: say so on top, blur the form. */}
         {missingFirst && !missingOverride && (
           <div role="alert" className="sticky top-0 z-10 flex flex-col gap-3 rounded-xl border border-warning-border bg-warning-surface px-4 py-3.5 shadow-sm">

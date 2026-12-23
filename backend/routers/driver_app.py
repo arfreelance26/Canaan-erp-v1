@@ -806,6 +806,9 @@ def driver_attendance_mark(status: str = Form(...), photo: UploadFile | None = F
         raise HTTPException(422, "Pick On Trip, On Halt, On Workshop or Leave.")
     selfie = _picture(photo, "selfie") if payload.status != "Leave" else None
     day = today_ist()
+    from attendance_start import before_start_message
+    if why := before_start_message(driver, day):
+        raise HTTPException(409, why)
     row = _today_row(db, driver, day)
     if row is not None and row.status != "Not Marked":
         raise HTTPException(409, f"Today is already marked {row.status}. Please talk to the office to change it.")

@@ -10,7 +10,7 @@ import { DecimalInput } from "@/components/ui/DecimalInput";
 import { Field, inputClassLower } from "@/components/ui/Field";
 import { cn } from "@/lib/utils";
 import { getAttendanceForDate } from "@/lib/attendance-data";
-import { formatDateTime } from "@/lib/format-date";
+import { formatDate, formatDateTime } from "@/lib/format-date";
 import { confirmDelete, showError } from "@/lib/feedback";
 import { attendanceApi, securityApi } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
@@ -576,7 +576,15 @@ export function DriverAttendanceTable({ drivers, records, remarks, date, readOnl
                   <Avatar photoUrl={driver.photoUrl} label={driver.name} size={44} />
                 </td>
                 <td className="px-4 py-3 font-medium text-text-primary whitespace-nowrap">{driver.driverId}</td>
-                <td className="px-4 py-3 text-text-secondary whitespace-nowrap">{driver.name}</td>
+                <td className="px-4 py-3 text-text-secondary whitespace-nowrap">
+                  {driver.name}
+                  {/* Listed only because this day was already marked (before joining). */}
+                  {driver.attendanceFrom && date < driver.attendanceFrom && (
+                    <span className="block text-caption-1-regular text-warning-text">
+                      Marked before joining date ({formatDate(driver.attendanceFrom)})
+                    </span>
+                  )}
+                </td>
                 <td className="px-4 py-3">
                   <AttendanceRadioGroup driverId={driver.driverId} driverName={driver.name} record={record || undefined} onMark={onMark} readOnly={readOnly} />
                 </td>

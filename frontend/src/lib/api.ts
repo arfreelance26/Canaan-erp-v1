@@ -685,6 +685,7 @@ function toDriver(b: B): Driver {
     aadhaarFileName: b.aadhaar_file_name ?? null,
     dateOfBirth: b.date_of_birth ?? "",
     dateOfJoining: b.date_of_joining ?? "",
+    attendanceFrom: b.attendance_from ?? "",
     email: b.email ?? "",
     contactNumber: b.contact_number ?? "",
     address: b.address ?? "",
@@ -749,6 +750,7 @@ export function toStaff(b: B): Staff {
     softwareDesignation: b.software_designation || "Trip Sheet Register",
     dateOfBirth: b.date_of_birth ?? "",
     dateOfJoining: b.date_of_joining ?? "",
+    attendanceFrom: b.attendance_from ?? "",
     email: b.email ?? "",
     contactNumber: b.contact_number ?? "",
     address: b.address ?? "",
@@ -1223,6 +1225,10 @@ function fromClosure(f: TripClosureData) {
     ...(f.companyHaltPay !== undefined && f.companyHaltPay !== "" ? { company_halt_pay: n(f.companyHaltPay) } : {}),
     ...(f.partyHaltPay !== undefined && f.partyHaltPay !== "" ? { party_halt_pay: n(f.partyHaltPay) } : {}),
     closure_remarks: f.closureRemarks || null,
+    // Close Trip's checked container number(s): saved on the trip. Left out = unchanged.
+    ...(f.containerNumber ? { container_number: f.containerNumber } : {}),
+    ...(f.containerNumber1 ? { container_number_1: f.containerNumber1 } : {}),
+    ...(f.containerNumber2 ? { container_number_2: f.containerNumber2 } : {}),
     client_version: f.version,  // echo version back for optimistic locking
   };
 }
@@ -2951,6 +2957,21 @@ async function tripPhoto(path: string): Promise<Blob> {
   return res.blob();
 }
 
+export type TripPricingCheck = {
+  oneOff: boolean;
+  newWithinDays?: number;
+  customerName?: string | null;
+  customerNew?: boolean;
+  customerAddedOn?: string | null;
+  routeLinked?: boolean;
+  routeName?: string | null;
+  routeNew?: boolean;
+  routeAddedOn?: string | null;
+  firstTripOnRoute?: boolean;
+  /** null: no linked route and no price found by its name. */
+  hasFinalPricing?: boolean | null;
+};
+
 export const tripsApi = {
   list: (status?: string, opts?: { hasClosure?: boolean }) => {
     const qs = new URLSearchParams();
@@ -2987,6 +3008,14 @@ export const tripsApi = {
     return req<B[]>(`/trips/return-options?${qs}`).then((rows) => mapList(rows ?? [], toReturnOption));
   },
   /** Before detaching / cancelling / deleting: what it would break in a journey (or null). */
+  /** Close Trip's duplicate warning: other active trips with any of these container numbers. */
+  containerInUse: (numbers: string[], excludeDbId?: string) => {
+    const qs = new URLSearchParams({ numbers: numbers.join(",") });
+    if (excludeDbId) qs.set("exclude", excludeDbId);
+    return req<{ tripId: string; bookingReferenceNo: string | null; containers: string[] }[]>(`/trips/container-in-use?${qs}`);
+  },
+  /** Verify Trip's alert: new customer / new route (30 days) / no Final Customer Pricing on this customer's route. */
+  pricingCheck: (dbId: string) => req<TripPricingCheck>(`/trips/${dbId}/pricing-check`),
   journeyImpact: (dbId: string) => req<{ message: string | null }>(`/trips/${dbId}/journey-impact`),
   /** Trip Sheet: the trips linked after this one (its Return Trips, or the next Outstation trip). */
   linked: (dbId: string) =>
@@ -3647,6 +3676,7 @@ export const attendanceApi = {
         onWorkshop: Number(b.on_workshop) || 0,
         notMarked: Number(b.not_marked) || 0,
         totalDays: Number(b.total_days) || 0,
+        attendanceFrom: b.attendance_from ?? "",
       }))
     ),
 };

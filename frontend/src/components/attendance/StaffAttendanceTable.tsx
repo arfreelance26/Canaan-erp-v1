@@ -5,7 +5,7 @@ import { RiCheckboxCircleLine as CheckCircle2, RiCloseCircleLine as XCircle, RiC
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/lib/utils";
 import { getStaffAttendanceForDate } from "@/lib/attendance-data";
-import { formatDateTime } from "@/lib/format-date";
+import { formatDate, formatDateTime } from "@/lib/format-date";
 import type { Staff } from "@/types/staff";
 import type { StaffAttendanceRecord } from "@/types/attendance";
 
@@ -184,7 +184,15 @@ export function StaffAttendanceTable({ staff, records, date, onMark, onCloseShif
                   <Avatar photoUrl={member.photoUrl} label={member.name} size={44} />
                 </td>
                 <td className="px-4 py-3 font-medium text-text-primary">{member.staffId}</td>
-                <td className="px-4 py-3 text-text-secondary">{member.name}</td>
+                <td className="px-4 py-3 text-text-secondary">
+                  {member.name}
+                  {/* Listed only because this day was already marked (before joining). */}
+                  {member.attendanceFrom && date < member.attendanceFrom && (
+                    <span className="block text-caption-1-regular text-warning-text">
+                      Marked before joining date ({formatDate(member.attendanceFrom)})
+                    </span>
+                  )}
+                </td>
                 <td className="px-4 py-3 text-text-secondary">{member.softwareDesignation}</td>
                 <td className="px-4 py-3">
                   <AttendanceRadioGroup

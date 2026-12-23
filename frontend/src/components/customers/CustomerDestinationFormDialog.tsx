@@ -104,6 +104,8 @@ export function CustomerDestinationFormDialog({
   // with the places it matched, so a wrong match is easy to spot.
   const [distance, setDistance] = useState<RouteDistance | null>(null);
   const [calculating, setCalculating] = useState(false);
+  // Typed km out of range: said under the field, the save waits.
+  const [kmError, setKmError] = useState("");
   const [distanceError, setDistanceError] = useState("");
   const canCalculate = pinned || Boolean((form.originAddress ?? "").trim() && (form.destinationAddress ?? "").trim());
 
@@ -180,6 +182,7 @@ export function CustomerDestinationFormDialog({
       setDropdownOpen(false);
       setCustomerError(false);
       setRouteError(false);
+      setKmError("");
       setMapOpen(false);
       setNaming("");
       setPicked({ origin: null, destination: null });
@@ -218,7 +221,9 @@ export function CustomerDestinationFormDialog({
       const next = { ...prev, [key]: value };
       const where = key === "originAddress" || key === "originState" || key === "destinationAddress" || key === "destinationState";
       const byPins = prev.originLat != null && prev.destinationLat != null;
-      return where && !byPins && prev[key] !== value ? { ...next, approxDistanceKm: "", distanceSource: null } : next;
+      // A km typed by hand stays when the places change; a measured one is measured again.
+      const typed = prev.distanceSource === "typed";
+      return where && !byPins && !typed && prev[key] !== value ? { ...next, approxDistanceKm: "", distanceSource: null } : next;
     });
     // A new place: the old result no longer applies.
     if (key === "originAddress" || key === "originState" || key === "destinationAddress" || key === "destinationState") {
@@ -270,6 +275,11 @@ export function CustomerDestinationFormDialog({
     );
     if (duplicate) {
       setRouteError(true);
+      return;
+    }
+    const km = Number(form.approxDistanceKm);
+    if (form.approxDistanceKm && (!Number.isFinite(km) || km < 1 || km > 5000)) {
+      setKmError("Enter the km as a number between 1 and 5000.");
       return;
     }
     onSave({ id: initialData?.id ?? crypto.randomUUID(), ...form });
@@ -414,16 +424,22 @@ export function CustomerDestinationFormDialog({
           </Field>
 
           <Field label="Approx KM (one way)" className="sm:col-span-2">
-            {/* Not typed here: Calculate road distance, the map pins, or the Assign Trip form measure it. */}
+            {/* Typed by hand (2026-12-23), or filled by Calculate road distance / the map pins. */}
             <div className="flex flex-wrap items-center gap-2">
             <div className="relative w-44">
               <input
                 type="text"
-                readOnly
-                tabIndex={-1}
+                inputMode="numeric"
+                aria-label="Approx KM (one way)"
+                maxLength={4}
                 value={form.approxDistanceKm ? String(Math.round(Number(form.approxDistanceKm))) : ""}
-                className={`${inputClass} cursor-default bg-fill-1 pr-12 tabular-nums text-text-secondary`}
-                placeholder="Not measured yet"
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, "").slice(0, 4);
+                  setKmError("");
+                  setForm((prev) => ({ ...prev, approxDistanceKm: digits, distanceSource: digits ? "typed" : null }));
+                }}
+                className={`${inputClass} pr-12 tabular-nums`}
+                placeholder="Type or calculate"
               />
               <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-text-tertiary">km</span>
             </div>
@@ -439,8 +455,11 @@ export function CustomerDestinationFormDialog({
             </button>
             </div>
             <span className="mt-1 text-xs text-text-tertiary">
-              {!form.approxDistanceKm
-                ? "Press Calculate road distance, or pin both ends on the map. Otherwise the Assign Trip form measures it the first time this route is used."
+              {kmError ? <span className="text-danger-text">{kmError}</span>
+                : !form.approxDistanceKm
+                ? "Type the km, press Calculate road distance, or pin both ends on the map. Otherwise the Assign Trip form measures it the first time this route is used."
+                : form.distanceSource === "typed"
+                  ? "Typed by hand. Calculate road distance or the map pins will replace it."
                 : form.distanceSource === "map"
                   ? "Measured between the map pins. Move the pins to change it."
                   : "Measured from the addresses. Pin both ends on the map for an exact km."}

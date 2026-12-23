@@ -19,7 +19,7 @@ def _preview(api, category, search, start=MON, end=SUN):
 
 def test_driver_counts_match_the_attendance_summary(api, db):
     import models
-    d = create_driver(api)
+    d = create_driver(api, date_of_joining="2024-01-01")   # joined before the test week
     for i, status in enumerate(["On Trip", "On Trip", "On Halt", "Leave", "On Workshop"]):   # 2 days left unmarked
         db.add(models.DriverAttendance(driver_id=d["driver_id"], date=MON + timedelta(days=i), status=status))
     db.add(models.DriverAttendanceRemark(driver_id=d["driver_id"], date=MON, remark="Loaded late"))
@@ -39,7 +39,7 @@ def test_driver_counts_match_the_attendance_summary(api, db):
 
 def test_staff_working_days_skip_sundays_and_holidays(api, db):
     import models
-    s = create_staff(api)
+    s = create_staff(api, date_of_joining="2024-01-01")   # joined before the test week
     db.add(models.Holiday(date=MON + timedelta(days=2), name="Pytest Holiday", type="Company"))   # Wednesday
     for i in (0, 1):
         db.add(models.StaffAttendance(staff_id=s["id"], staff_name=s["name"], date=MON + timedelta(days=i), status="Present",

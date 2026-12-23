@@ -184,9 +184,15 @@ export default function DriverAttendancePage() {
     return date < cutoffStr;
   }, [date, isAdmin]);
 
+  // Only drivers who had joined by this date (or were already marked that day) are listed and counted.
+  const onRoll = useMemo(
+    () => drivers.filter((d) => !d.attendanceFrom || date >= d.attendanceFrom || !!getAttendanceForDate(records, d.driverId, date)),
+    [drivers, records, date],
+  );
+
   const summary = useMemo(() => {
     const counts = { "On Trip": 0, "On Halt": 0, "Leave": 0, "On Workshop": 0, "Not Marked": 0 };
-    for (const driver of drivers) {
+    for (const driver of onRoll) {
       const record = getAttendanceForDate(records, driver.driverId, date);
       const status = record?.status ?? "Not Marked";
       if (status in counts) {
@@ -196,13 +202,13 @@ export default function DriverAttendancePage() {
       }
     }
     return counts;
-  }, [drivers, records, date]);
+  }, [onRoll, records, date]);
 
   const filteredDrivers = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return drivers;
-    return drivers.filter((driver) => driver.name.toLowerCase().includes(query));
-  }, [drivers, search]);
+    if (!query) return onRoll;
+    return onRoll.filter((driver) => driver.name.toLowerCase().includes(query));
+  }, [onRoll, search]);
 
   if (loading) return <PageSkeleton hasButton={false} hasSearch statCards={4} columns={5} />;
 

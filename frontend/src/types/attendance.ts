@@ -72,6 +72,8 @@ export type AttendanceSummaryRow = {
   onWorkshop: number;
   notMarked: number;
   totalDays: number;
+  /** First day their attendance counts; days before show "Not joined". */
+  attendanceFrom?: string;
 };
 
 export type StaffSelfSummary = {
