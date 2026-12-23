@@ -23,6 +23,16 @@ def new_admin(db, role="Admin", password=PASSWORD):
     return person
 
 
+def way_back(res) -> str:
+    """Where the page after signing in sends the browser. Not a redirect: see pages.return_page."""
+    import re
+    from html import unescape
+    assert res.status_code == 200 and "location" not in res.headers, res.text[-600:]
+    url = unescape(re.search(r'http-equiv="refresh" content="0;url=([^"]+)"', res.text)[1])
+    assert f'<a href="{res.text.split("0;url=")[1].split(chr(34))[0]}">' in res.text          # and a link, should that fail
+    return url
+
+
 class Claude:
     """One app going through registration, sign-in and calls."""
 
@@ -50,9 +60,9 @@ class Claude:
 
     def code(self, username, password=PASSWORD):
         res = self.sign_in(username, password)
-        assert res.status_code == 303, res.text[-600:]
-        assert res.headers["location"].startswith(self.redirect + "?")
-        back = dict(parse_qsl(urlsplit(res.headers["location"]).query))
+        url = way_back(res)
+        assert url.startswith(self.redirect + "?")
+        back = dict(parse_qsl(urlsplit(url).query))
         assert back["state"] == "st&1" and back["iss"] == BASE
         return back["code"]
 

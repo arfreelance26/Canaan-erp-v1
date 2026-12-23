@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from fastapi.responses import HTMLResponse
 
+from mcp_server import config
 from mcp_server.clients import Client, is_loopback
 
 _STYLE = """
@@ -20,10 +21,14 @@ button.main{background:var(--accent);border-color:var(--accent);color:var(--on)}
 """
 
 
+_READS = "It can't change anything."
+_WRITES = ("<strong>It can also add, edit and delete records in the live ERP under your name</strong>, after showing you each change. "
+           "Passwords, roles and files stay out of its reach.")
+
+
 def _page(body: str, status: int) -> HTMLResponse:
     nonce = secrets.token_urlsafe(16)
-    # No form-action on purpose: browsers apply it to the redirect after the form
-    # too, and would stop the return to Claude. Everything shown is escaped.
+    # Everything shown is escaped.
     csp = f"default-src 'none'; style-src 'nonce-{nonce}'; frame-ancestors 'none'; base-uri 'none'"
     return HTMLResponse(
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -34,6 +39,18 @@ def _page(body: str, status: int) -> HTMLResponse:
 
 def error_page(message: str, status: int = 400) -> HTMLResponse:
     return _page(f"<h1>Claude can't be connected</h1><p>{escape(message)}</p><p>Close this page and start again from Claude.</p>", status)
+
+
+def return_page(url: str) -> HTMLResponse:
+    """Back to Claude after the form. A page and not a redirect: the hosting puts its
+    own form-action rule on every reply, browsers apply that to a form's redirect too,
+    and a correct sign-in then stopped here without a word (2026-12-23)."""
+    link = escape(url)
+    page = _page(f'<h1>Returning to Claude</h1><p>If nothing happens, <a href="{link}">continue to Claude</a>.</p>', 200)
+    page.body = page.body.replace(b"</title>", f'</title><meta http-equiv="refresh" content="0;url={link}">'.encode(), 1)
+    page.headers["content-length"] = str(len(page.body))
+    page.headers["Referrer-Policy"] = "no-referrer"
+    return page
 
 
 def sign_in_page(client: Client, params: dict[str, str], error: str = "", status: int = 200) -> HTMLResponse:
@@ -50,7 +67,7 @@ def sign_in_page(client: Client, params: dict[str, str], error: str = "", status
     return _page(
         f"<h1>Connect Claude to Canaan ERP</h1>"
         f"<p><strong>{escape(client.name)}</strong> is asking to read the ERP as you: trips, profit, fuel, maintenance, attendance, driver pay and documents. "
-        f"It can't change anything. What it reads is sent to Anthropic to answer you.</p>{where}{problem}"
+        f"{_WRITES if config.write_enabled() else _READS} What it reads is sent to Anthropic to answer you.</p>{where}{problem}"
         f'<form method="post" action="/oauth/authorize">{hidden}'
         f'<label for="u">ERP username</label><input id="u" name="username" autocomplete="username" autocapitalize="none" maxlength="150" autofocus>'
         f'<label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" maxlength="200">'

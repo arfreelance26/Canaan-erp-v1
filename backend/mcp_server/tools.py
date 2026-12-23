@@ -3,7 +3,7 @@ endpoints and picks the fields worth showing; none works out a figure of its
 own, so an answer always equals the page it comes from.
 
 To add one: an argument class, an `async def` that returns a dict, and @tool.
-Only GET endpoints (erp.Erp has no other method)."""
+Only GET endpoints here; changes go through changes.py."""
 from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Awaitable, Callable, Literal
@@ -83,6 +83,7 @@ class Tool:
     description: str
     args: type[Args]
     run: Callable[[Erp, Args], Awaitable[dict]]
+    saves: bool = False                # changes the ERP: Claude's app asks the person first
 
 
 TOOLS: dict[str, Tool] = {}
@@ -118,7 +119,7 @@ def describe(t: Tool) -> dict:
     return {
         "name": t.name, "title": t.title, "description": t.description,
         "inputSchema": {"type": "object", "properties": {}, **schema},
-        "annotations": {"title": t.title, "readOnlyHint": True, "destructiveHint": False,
+        "annotations": {"title": t.title, "readOnlyHint": not t.saves, "destructiveHint": t.saves,
                         "idempotentHint": True, "openWorldHint": False},
     }
 

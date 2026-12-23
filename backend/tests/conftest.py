@@ -95,6 +95,7 @@ def pytest_configure(config):
     os.environ["GEOAPIFY_API_KEY"] = ""
     # The Claude connector is off by default; its endpoints are tested switched on.
     os.environ["MCP_ENABLED"] = "1"
+    os.environ["MCP_WRITE"] = "1"
     os.environ["MCP_PUBLIC_URL"] = "https://erp-backend.test"
 
     import database

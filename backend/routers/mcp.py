@@ -15,7 +15,7 @@ import re
 from urllib.parse import parse_qsl, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 import settings_store
@@ -23,7 +23,8 @@ from audit import record_audit
 from database import SessionLocal
 from mcp_server import clients, config, grants, protocol
 from mcp_server.erp import Erp
-from mcp_server.pages import error_page, sign_in_page
+from mcp_server.shaping import scrub
+from mcp_server.pages import error_page, return_page, sign_in_page
 from security import has_role
 
 
@@ -66,7 +67,7 @@ def _in_session(work, *args, **kwargs):
 async def protected_resource():
     return {
         "resource": config.resource_url(), "authorization_servers": [config.base_url()],
-        "scopes_supported": [config.SCOPE], "bearer_methods_supported": ["header"], "resource_name": config.SERVER_TITLE,
+        "scopes_supported": [*config.scope(config.write_enabled()).split()], "bearer_methods_supported": ["header"], "resource_name": config.SERVER_TITLE,
     }
 
 
@@ -81,7 +82,7 @@ async def authorization_server():
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"], "revocation_endpoint_auth_methods_supported": ["none"],
-        "scopes_supported": [config.SCOPE], "authorization_response_iss_parameter_supported": True,
+        "scopes_supported": [*config.scope(config.write_enabled()).split()], "authorization_response_iss_parameter_supported": True,
     }
 
 
@@ -100,7 +101,7 @@ async def register(request: Request):
     return JSONResponse({
         "client_id": client.id, "client_name": client.name, "redirect_uris": list(client.redirect_uris),
         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
-        "token_endpoint_auth_method": "none", "scope": config.SCOPE,
+        "token_endpoint_auth_method": "none", "scope": config.scope(config.write_enabled()),
     }, 201)
 
 
@@ -109,9 +110,9 @@ async def register(request: Request):
 _REQUEST_FIELDS = ("response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "scope", "resource")
 
 
-def _return_to(redirect_uri: str, state: str | None, **result) -> RedirectResponse:
+def _return_to(redirect_uri: str, state: str | None, **result) -> Response:
     query = {**result, "iss": config.base_url(), **({"state": state} if state else {})}
-    return RedirectResponse(f"{redirect_uri}?{urlencode(query)}", status_code=303, headers={"Cache-Control": "no-store"})
+    return return_page(f"{redirect_uri}?{urlencode(query)}")
 
 
 def _same_resource(value: str | None) -> bool:
@@ -172,7 +173,7 @@ def _sign_in(db, request: Request, client: clients.Client, fields: dict[str, str
 
     code = grants.start(db, staff_pk=person.id, login_kind=grants.BUILTIN if builtin else grants.STAFF,
                         client_id=client.id, client_name=client.name, redirect_uri=params["redirect_uri"],
-                        code_challenge=params["code_challenge"])
+                        code_challenge=params["code_challenge"], can_write=config.write_enabled())
     return _return_to(params["redirect_uri"], params.get("state"), code=code)
 
 
@@ -244,7 +245,7 @@ def _revoke(db, value: str, client_id: str) -> tuple | None:
 # ── The MCP endpoint ────────────────────────────────────────────────────────
 
 def _please_sign_in(had_token: bool) -> JSONResponse:
-    challenge = (f'Bearer resource_metadata="{config.base_url()}/.well-known/oauth-protected-resource/mcp", scope="{config.SCOPE}"'
+    challenge = (f'Bearer resource_metadata="{config.base_url()}/.well-known/oauth-protected-resource/mcp", scope="{config.scope(config.write_enabled())}"'
                  + (', error="invalid_token"' if had_token else ""))
     return JSONResponse({"detail": "Sign in to the ERP as an Admin to use this."}, 401, headers={"WWW-Authenticate": challenge})
 
@@ -268,7 +269,7 @@ async def mcp(request: Request):
         return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": protocol.PARSE_ERROR, "message": "Not valid JSON."}}, 400)
     reply = await protocol.handle(message, request.headers, Erp(request.app, admin))
     if reply.tool:
-        asked = json.dumps(message["params"].get("arguments") or {}, ensure_ascii=False, default=str)
+        asked = json.dumps(scrub(message["params"].get("arguments") or {}), ensure_ascii=False, default=str)[:4000]
         await run_in_threadpool(record_audit, "mcp.tool", outcome=reply.outcome, request=request, actor_id=admin.id,
                                 actor_name=admin.name, actor_role=admin.role, resource=reply.tool,
                                 detail=f"connection {admin.grant_id} {asked}")

@@ -38,6 +38,7 @@ class Admin:
     staff_id: str | None
     token_version: int
     client_name: str
+    can_write: bool = False
 
 
 def now() -> datetime:
@@ -93,7 +94,12 @@ def _live_admin(db: Session, grant: models.McpGrant) -> Admin | None:
         db.commit()
         return None
     return Admin(grant.id, row.id, row.name, row.software_designation, row.staff_id,
-                 int(row.token_version or 0), grant.client_name)
+                 int(row.token_version or 0), grant.client_name, _can_write(grant))
+
+
+def _can_write(grant: models.McpGrant) -> bool:
+    """Agreed to when connecting, and still switched on."""
+    return bool(grant.can_write) and config.write_enabled()
 
 
 # ── Tokens ──────────────────────────────────────────────────────────────────
@@ -139,14 +145,14 @@ def _token_reply(grant: models.McpGrant) -> dict:
     return {
         "access_token": _access_token(grant), "token_type": "Bearer",
         "expires_in": max(int((grant.access_expires_at - now()).total_seconds()), 0),
-        "refresh_token": _refresh_token(grant), "scope": config.SCOPE,
+        "refresh_token": _refresh_token(grant), "scope": config.scope(_can_write(grant)),
     }
 
 
 # ── Steps ───────────────────────────────────────────────────────────────────
 
 def start(db: Session, *, staff_pk: int, login_kind: str, client_id: str, client_name: str,
-          redirect_uri: str, code_challenge: str) -> str:
+          redirect_uri: str, code_challenge: str, can_write: bool = False) -> str:
     """The Admin signed in and agreed: a new grant, and its one-time code."""
     at = now()
     G = models.McpGrant
@@ -159,7 +165,7 @@ def start(db: Session, *, staff_pk: int, login_kind: str, client_id: str, client
         public_id=secrets.token_hex(16), staff_id=row.id, staff_name=row.name, login_kind=login_kind,
         credential_fp=_credential(login_kind, row.password_hash), token_version=int(row.token_version or 0),
         client_id_hash=_sha256(client_id), client_name=client_name, redirect_uri=redirect_uri,
-        code_hash=_sha256(code), code_challenge=code_challenge,
+        code_hash=_sha256(code), code_challenge=code_challenge, can_write=can_write,
         code_expires_at=at + timedelta(seconds=config.CODE_SECONDS), generation=0,
         created_at=at, expires_at=at + timedelta(days=config.GRANT_MAX_DAYS),
     ))

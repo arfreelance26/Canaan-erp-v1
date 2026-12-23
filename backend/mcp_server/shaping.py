@@ -10,7 +10,7 @@ from mcp_server.config import MAX_RESULT_CHARS
 # (A GSTIN contains the business's PAN.) Matched anywhere in a field's name, in any reply, at any depth.
 _PRIVATE = re.compile(
     r"aadha?ar|password|passcode|secret|token|username|licen[cs]e_(number|no)|account_(number|no)|ifsc|loan_(number|no)|"
-    r"bank_|^pan(_|$)|gstin|(^|_)esi(_|$)|form_11|phone|mobile|contact|email|address|birth|(^|_)lat$|(^|_)lon$|"
+    r"bank_|^pan(_|$)|gstin|gst_(number|no)|^latitude$|^longitude$|(^|_)esi(_|$)|form_11|phone|mobile|contact|email|address|birth|(^|_)lat$|(^|_)lon$|"
     r"device|photo|avatar|_url$|file_name|^href$|^link$", re.I)
 
 
@@ -19,7 +19,25 @@ class TooLarge(Exception):
 
 
 def private(field: str) -> bool:
-    return bool(_PRIVATE.search(field))
+    return bool(_PRIVATE.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", field)))      # accountNumber as account_number
+
+
+HIDDEN = "(hidden)"
+# Personal numbers inside free text, such as "Phone: 98... -> 97..." in an edit history:
+# GSTIN / PAN / IFSC / Aadhaar / mobile / bank account.
+_NUMBERS = re.compile(
+    r"\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]\b|\b[A-Z]{5}\d{4}[A-Z]\b|\b[A-Z]{4}0[A-Z\d]{6}\b|"
+    r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b|(?<![\w.])(?:\+?91[ -]?)?[6-9]\d{4}[ -]?\d{5}\b(?!\.)|\b\d{11,18}\b", re.I)
+
+
+def without_numbers(value):
+    """The same data with personal numbers blanked wherever they appear in text.
+    For the general read tools, whose fields aren't picked one by one."""
+    if isinstance(value, dict):
+        return {k: without_numbers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [without_numbers(v) for v in value]
+    return _NUMBERS.sub(HIDDEN, value) if isinstance(value, str) else value
 
 
 def scrub(value):

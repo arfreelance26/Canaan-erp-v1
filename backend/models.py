@@ -3425,6 +3425,7 @@ class McpGrant(Base):
     code_challenge = Column(String(43), nullable=False)
     code_expires_at = Column(DateTime, nullable=False)
     generation = Column(Integer, nullable=False, default=0)      # 0: code not exchanged yet
+    can_write = Column(Boolean, nullable=False, default=False, server_default="0")   # agreed that Claude may change things
     rotated_at = Column(DateTime, nullable=True)
     access_expires_at = Column(DateTime, nullable=True)
     refresh_expires_at = Column(DateTime, nullable=True)
@@ -3433,3 +3434,22 @@ class McpGrant(Base):
     last_used_at = Column(DateTime, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
     revoked_reason = Column(String(60), nullable=True)
+
+
+class McpChange(Base):
+    """A change Claude prepared for an Admin, and whether it was saved
+    (mcp_server/changes.py). `status` lets each one be saved only once."""
+    __tablename__ = "mcp_changes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    public_id = Column(String(16), nullable=False, unique=True)
+    grant_id = Column(Integer, nullable=False, index=True)       # mcp_grants.id; no foreign key, as above
+    staff_id = Column(Integer, nullable=False)
+    staff_name = Column(String(150), nullable=True)
+    action = Column(String(200), nullable=False)                 # "PUT /trips/{trip_id}"
+    request = Column(Text, nullable=False)                       # path, query, body; without personal details once saved
+    status = Column(String(10), nullable=False)                  # prepared / saving / saved / failed / unsure
+    result = Column(String(1000), nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    applied_at = Column(DateTime, nullable=True)

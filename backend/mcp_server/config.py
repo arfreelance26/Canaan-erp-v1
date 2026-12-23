@@ -10,14 +10,16 @@ _log = logging.getLogger("canaan.mcp")
 
 SERVER_NAME = "canaan-erp"
 SERVER_TITLE = "Canaan ERP"
-SERVER_VERSION = "1.0.0"
-SCOPE = "erp.read"
+SERVER_VERSION = "1.1.0"
+READ_SCOPE, WRITE_SCOPE = "erp.read", "erp.write"
 
 CODE_SECONDS = 5 * 60                 # sign-in page -> token exchange
 ACCESS_SECONDS = 60 * 60
 REFRESH_IDLE_DAYS = 30                # unused this long: sign in again
 GRANT_MAX_DAYS = 90                   # sign in again at least this often
 REFRESH_RETRY_SECONDS = 60            # the same refresh repeated after a lost reply
+
+CHANGE_MINUTES = 15                   # a prepared change waits this long for the Admin's yes
 
 MAX_BODY_BYTES = 64 * 1024
 MAX_RESULT_CHARS = 50_000             # Claude Code cuts results off at 25,000 tokens
@@ -48,6 +50,15 @@ def enabled() -> bool:
         _log.error("MCP_ENABLED=1 but MCP_PUBLIC_URL is missing or isn't a plain https address: the Claude connector stays off.")
         return False
     return True
+
+
+def write_enabled() -> bool:
+    """May Claude also change things? A second switch, so reading can stay on without it."""
+    return os.getenv("MCP_WRITE", "0").strip() == "1"
+
+
+def scope(can_write: bool) -> str:
+    return f"{READ_SCOPE} {WRITE_SCOPE}" if can_write else READ_SCOPE
 
 
 def allowed_origins() -> set[str]:

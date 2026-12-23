@@ -976,6 +976,8 @@ def _run_schema_migrations():
         "ALTER TABLE tyre_inventory ADD COLUMN proof_file_name VARCHAR(255) NULL",
         "ALTER TABLE tyre_inventory ADD COLUMN proof_size_bytes INT NULL",
         "ALTER TABLE tyre_inventory ADD COLUMN proof_data LONGBLOB NULL",
+        # mcp_grants — connected with leave to change things (Claude connector)
+        "ALTER TABLE mcp_grants ADD COLUMN can_write TINYINT(1) NOT NULL DEFAULT 0",
     ]
     # Role rename detection must happen BEFORE the enum is expanded: if the column
     # definition already contains 'Yard Staff', the previous intermediate rename

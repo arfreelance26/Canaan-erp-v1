@@ -16,4 +16,8 @@ cut access: docs/claude-connector.md.
 Written without the official `mcp` package: it needs newer anyio / pydantic than
 this backend's pinned FastAPI allows. No state is kept in memory between
 requests, because production runs several Passenger processes.
+
+With MCP_WRITE=1 it can also change things:
+    catalogue   which of the ERP's endpoints are open, read from its routes
+    changes     prepare -> the Admin's yes -> apply, and the record of each (mcp_changes)
 """

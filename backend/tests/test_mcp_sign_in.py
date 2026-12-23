@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 
 import models
-from mcp_helpers import BASE, CLAUDE, PASSWORD, Claude, new_admin
+from mcp_helpers import BASE, CLAUDE, PASSWORD, Claude, new_admin, way_back
 from mcp_server import grants
 
 
@@ -103,12 +103,12 @@ def test_an_unknown_app_or_address_is_never_redirected(client):
 def test_other_bad_requests_go_back_to_claude(client, wrong, error):
     app = Claude(client).register()
     res = client.get("/oauth/authorize", params=app.request(**wrong), follow_redirects=False)
-    assert res.status_code == 303 and f"error={error}" in res.headers["location"] and "iss=" in res.headers["location"]
+    assert f"error={error}" in way_back(res) and "iss=" in way_back(res)
 
 
 def test_cancel_goes_back_without_a_code(client, admin):
     app = Claude(client).register()
-    where = app.sign_in(admin.username, decision="deny").headers["location"]
+    where = way_back(app.sign_in(admin.username, decision="deny"))
     assert "error=access_denied" in where and "code=" not in where
 
 
@@ -163,7 +163,7 @@ def test_the_device_lock_holds_here_too(client, db, admin, monkeypatch):
     assert app.sign_in(admin.username).status_code == 403
     _change(db, admin, device_hash=auth.serialize_devices([{"h": auth.hash_device_token("my-browser"), "kind": "web"}]))
     assert app.sign_in(admin.username, cookies={auth.DEVICE_COOKIE: "another"}).status_code == 403
-    assert app.sign_in(admin.username, cookies={auth.DEVICE_COOKIE: "my-browser"}).status_code == 303
+    assert "code=" in way_back(app.sign_in(admin.username, cookies={auth.DEVICE_COOKIE: "my-browser"}))
 
 
 # ── Codes and tokens ────────────────────────────────────────────────────────

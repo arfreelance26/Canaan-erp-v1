@@ -7,6 +7,7 @@ import pytest
 import models
 from mcp_helpers import Claude, new_admin
 from mcp_server import protocol, shaping
+from mcp_server.changes import WRITE_TOOLS
 from mcp_server.tools import TOOLS
 
 YEAR = {"date_from": "2026-01-01", "date_to": "2026-12-31"}
@@ -36,7 +37,7 @@ def test_a_client_that_sends_the_version_each_time(claude):
     found = claude.modern("server/discover").json()["result"]
     assert "2026-07-28" in found["supportedVersions"] and found["resultType"] == "complete"
     listed = claude.modern("tools/list").json()["result"]
-    assert [t["name"] for t in listed["tools"]] == list(TOOLS) and listed["ttlMs"] and listed["cacheScope"] == "private"
+    assert [t["name"] for t in listed["tools"]] == [*TOOLS, *WRITE_TOOLS] and listed["ttlMs"] and listed["cacheScope"] == "private"
     called = claude.modern("tools/call", {"name": "list_trucks", "arguments": {"limit": 1}})
     assert called.status_code == 200 and called.json()["result"]["isError"] is False
     assert claude.modern("tools/call", {"name": "list_trucks", "arguments": {}}, {"Mcp-Name": "=?base64?bGlzdF90cnVja3M=?="}).status_code == 200
@@ -78,10 +79,11 @@ def test_origin_and_size(claude, monkeypatch):
 
 # ── The catalogue ───────────────────────────────────────────────────────────
 
-def test_every_tool_is_described_and_read_only(claude):
+def test_every_tool_is_described_and_only_one_saves(claude):
     for t in claude.rpc("tools/list").json()["result"]["tools"]:
         assert re.fullmatch(r"[a-z_]{1,64}", t["name"]) and len(t["description"]) > 25 and t["title"]
-        assert t["annotations"]["readOnlyHint"] is True and t["annotations"]["destructiveHint"] is False
+        saves = t["name"] == "apply_change"           # the only one that touches the ERP
+        assert t["annotations"]["readOnlyHint"] is not saves and t["annotations"]["destructiveHint"] is saves
         schema = t["inputSchema"]
         assert schema["type"] == "object" and schema["additionalProperties"] is False
         assert '"null"' not in json.dumps(schema)
