@@ -17,7 +17,6 @@ from sqlalchemy.orm import Session, joinedload, load_only
 import models
 import trip_km
 from categories import is_outstation
-from mcp_server import turns
 
 
 @dataclass
@@ -127,11 +126,6 @@ def booking(db: Session, body: dict) -> Findings:
     if truck and driver:
         _erp_rules(db, {**body, **f.filled}, f)
         _last_trip(db, body, truck, f)
-        turn, skipped = turns.check(db, {**body, **f.filled}, runs)
-        if turn:
-            f.related["whose turn"] = turn
-        if skipped:
-            f.warnings.append(skipped)
     return f
 
 
