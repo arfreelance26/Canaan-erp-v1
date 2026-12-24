@@ -95,7 +95,7 @@ SAMPLES = {
     "maintenance_report": {**YEAR, "include_records": True}, "attendance_report": {**YEAR, "category": "driver", "include_days": True},
     "approvals": {"kind": "edit"},
 }
-NO_ARGS = set(TOOLS) - set(SAMPLES) - {"get_trip", "driver_pay", "customer_routes"}
+NO_ARGS = set(TOOLS) - set(SAMPLES) - {"get_trip", "driver_pay", "customer_routes", "suggest_driver"}
 
 
 @pytest.mark.parametrize("name", sorted([*SAMPLES, *NO_ARGS]))
@@ -229,6 +229,7 @@ def test_no_personal_or_bank_details(claude, db, world):
         texts += [json.dumps(claude.tool("get_trip", trip_id=world.trip["trip_id"])),
                   json.dumps(claude.tool("list_drivers", search=driver.driver_id)),
                   json.dumps(claude.tool("driver_pay", driver_id=driver.driver_id, include_rows=True, **YEAR))]
+        texts.append(json.dumps(claude.tool("suggest_driver", scheduled_date="2026-12-01", container_specification="20 FT CONTAINER", branch=world.branch["name"])))
         for text in texts:
             assert not any(s in text for s in secrets_)
             assert not [k for k in _keys(json.loads(text)) if shaping.private(k)]

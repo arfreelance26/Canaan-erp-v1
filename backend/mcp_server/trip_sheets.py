@@ -24,7 +24,8 @@ HOW = """\
 3. If the paper gives its own total, add up what you read and say whether it agrees.
 4. diesel_entries is a list of {date, odometer, litres, costPerLitre, totalCost, fuelStation}; if a fill is also under driver_app.diesel_fills, add its driverFillId.
 5. prepare_change with action 'POST /trips/{trip_id}/sheet', path {trip_id: trip.id} and every box in the body. The booking's own values, dates, batta and advances are filled in for you: leave them out.
-6. Show the Admin a table of what you read and what will be saved, with the warnings, and wait for their yes."""
+6. A new sheet is entered only after its paper is received. If `receiving` says it isn't yet, the same save first marks it as delivered and received, then saves the figures: tell the Admin so.
+7. Show the Admin a table of what you read and what will be saved, with the warnings, and wait for their yes."""
 
 
 class SheetArgs(Args):
@@ -53,6 +54,7 @@ def _look(given: str, want_photo: bool) -> tuple[dict, str | None]:
             raise ErpError(f"There is no trip {given}. Check the trip ID with the Admin.")
         app = relations.app_figures(db, trip)
         out = {"trip": relations.identity(db, trip), "action": SHEET, "boxes": relations.FROM_PAPER, "driver_app": app,
+               "receiving": {"delivered": bool(trip.trip_sheet_collected), "received": bool(trip.trip_sheet_received)},
                "usual_amounts": relations.sheet_defaults(db), "steps": HOW}
         if trip.closure is None:
             out["not_yet"] = f"This trip is {trip.status} and not closed yet. Its Close Trip comes before the trip sheet."

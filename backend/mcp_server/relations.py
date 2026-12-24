@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, joinedload, load_only
 import models
 import trip_km
 from categories import is_outstation
+from mcp_server import turns
 
 
 @dataclass
@@ -25,6 +26,7 @@ class Findings:
     warnings: list[str] = field(default_factory=list)     # the Admin decides
     filled: dict = field(default_factory=dict)            # values taken from related records
     related: dict = field(default_factory=dict)           # the names behind the ids
+    first: list[str] = field(default_factory=list)        # steps done just before the save (receiving)
 
 
 def today() -> date:
@@ -51,6 +53,40 @@ def _money(value) -> str:
 
 def _blank(value) -> bool:
     return value in (None, "")
+
+
+# ── Handing the paper over, before a trip sheet is entered ──────────────────
+
+DELIVER, RECEIVE = "collect-sheet", "receive-sheet"
+
+
+def receiving(trip: models.Trip) -> list[str]:
+    """What Trip Reconciliation still expects before this trip's sheet is entered:
+    Mark as Delivered (Yard), then Sheet Received (Trip Sheet Register)."""
+    if trip.sheet is not None or trip.trip_sheet_received:
+        return []
+    return [RECEIVE] if trip.trip_sheet_collected else [DELIVER, RECEIVE]
+
+
+def still_to_receive(db: Session, trip_id: int) -> list[str]:
+    trip = db.query(models.Trip).options(joinedload(models.Trip.sheet)).filter(models.Trip.id == trip_id).first()
+    return receiving(trip) if trip else []
+
+
+def _receive(trip, f: Findings) -> None:
+    f.first = receiving(trip)
+    if not f.first:
+        return
+    if trip.status != "Completed" and DELIVER in f.first:
+        f.problems.append(f"{trip.trip_id} is {trip.status}: only a Completed trip's sheet can be marked as delivered and received.")
+        return
+    f.warnings.append(("The paper sheet is marked as delivered and received" if DELIVER in f.first else "The paper sheet is marked as received")
+                      + " in the Admin's name first, then the figures are saved. Say yes only if the paper is really in hand.")
+    if trip.trip_sheet_rejected:
+        f.warnings.append(f"This sheet was rejected earlier by {trip.trip_sheet_rejected_by or 'the Trip Sheet Register'}: {trip.trip_sheet_reject_reason or 'no reason given'}.")
+    if trip.in_trip_state is None:
+        f.warnings.append("In-trip expenses haven't been sent for verification yet. Receiving the sheet sends them, or \"no expenses\" if none were entered. "
+                          "If there were repairs on the way, enter them first.")
 
 
 # ── Booking ─────────────────────────────────────────────────────────────────
@@ -91,6 +127,11 @@ def booking(db: Session, body: dict) -> Findings:
     if truck and driver:
         _erp_rules(db, {**body, **f.filled}, f)
         _last_trip(db, body, truck, f)
+        turn, skipped = turns.check(db, {**body, **f.filled}, runs)
+        if turn:
+            f.related["whose turn"] = turn
+        if skipped:
+            f.warnings.append(skipped)
     return f
 
 
@@ -407,6 +448,7 @@ def sheet(db: Session, trip_id: int, body: dict, stored: dict | None) -> Finding
     if trip.closure is None:
         f.problems.append(f"{trip.trip_id} is {trip.status} and not closed yet. Its Close Trip comes before the trip sheet.")
         return f
+    _receive(trip, f)
     own = sheet_from_trip(trip, first=stored is None)
     for name in MIRRORED:
         if name in body and not _alike(body[name], own[name]):

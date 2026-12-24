@@ -125,6 +125,56 @@ def test_a_sheet_from_a_photo(claude, api, closed):
     assert float(again["already_saved"]["toll_charges"]) == 450
 
 
+def _sheet_state(api, trip):
+    t = next(t for t in api.get("/trips") if t["id"] == trip["id"])
+    return t["trip_sheet_collected"], t["trip_sheet_received"]
+
+
+def test_the_paper_is_received_before_the_figures_are_saved(claude, api, closed):
+    where = {"path": {"trip_id": closed["id"]}}
+    assert claude.tool("start_trip_sheet", trip=closed["trip_id"])["receiving"] == {"delivered": False, "received": False}
+    ready = prepare(claude, SHEET, body=paper(), **where)
+    assert ready["done_first"] == ["Mark the trip sheet as delivered", "Mark the trip sheet as received"]
+    assert any("really in hand" in w for w in ready["warnings"]) and any("In-trip expenses" in w for w in ready["warnings"])
+    assert _sheet_state(api, closed) == (False, False), "preparing must not receive"
+    assert claude.tool("apply_change", change_id=ready["change_id"])["done_first"] == ready["done_first"]
+    assert _sheet_state(api, closed) == (True, True) and api.get(f"/trips/{closed['id']}/sheet")
+    # A correction of a saved sheet receives nothing.
+    assert "done_first" not in prepare(claude, SHEET, body={"toll_charges": 80}, **where)
+
+
+def test_only_the_steps_still_open_are_done(claude, api, closed):
+    where = {"path": {"trip_id": closed["id"]}, "body": paper()}
+    api.post(f"/trips/{closed['id']}/collect-sheet", json={"collected": True})
+    ready = prepare(claude, SHEET, **where)
+    assert ready["done_first"] == ["Mark the trip sheet as received"]
+    api.post(f"/trips/{closed['id']}/receive-sheet")            # someone else, meanwhile
+    assert "done_first" not in claude.tool("apply_change", change_id=ready["change_id"])
+
+
+def test_a_delivery_undone_meanwhile_stops_the_save(claude, api, closed):
+    api.post(f"/trips/{closed['id']}/collect-sheet", json={"collected": True})
+    ready = prepare(claude, SHEET, path={"trip_id": closed["id"]}, body=paper())
+    api.post(f"/trips/{closed['id']}/reject-sheet", json={"reason": "torn page"})
+    assert "Prepare it again" in claude.tool("apply_change", True, change_id=ready["change_id"])
+    assert _sheet_state(api, closed) == (False, False) and api.get(f"/trips/{closed['id']}/sheet") is None
+    assert any("torn page" in w for w in prepare(claude, SHEET, path={"trip_id": closed["id"]}, body=paper())["warnings"])
+
+
+def test_refused_figures_say_the_sheet_stays_received(claude, api, closed, monkeypatch):
+    from mcp_server.erp import Erp, ErpError
+    send = Erp.send
+
+    async def refuse(self, method, path, *a, **k):
+        if path.endswith("/sheet"):
+            raise ErpError("No.")
+        return await send(self, method, path, *a, **k)
+    ready = prepare(claude, SHEET, path={"trip_id": closed["id"]}, body=paper())
+    monkeypatch.setattr(Erp, "send", refuse)
+    said = claude.tool("apply_change", True, change_id=ready["change_id"])
+    assert said.startswith("Not saved. No.") and "this was done and stays" in said and _sheet_state(api, closed) == (True, True)
+
+
 def test_every_box_must_be_said(claude, closed):
     said = prepare(claude, SHEET, True, path={"trip_id": closed["id"]}, body={"start_km": 1000, "end_km": 1040})
     assert "toll_charges" in said and "can't be read" in said

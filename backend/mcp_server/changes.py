@@ -390,10 +390,11 @@ async def prepare_change(erp: Erp, args: PrepareArgs) -> dict:
     watched = {c["field"]: itself[c["field"]] for c in changes if "from" in c}
     change_id = await run_in_threadpool(_keep, erp.admin, a.key, {"path": path, "query": query, "body": body if schema else None, "form": form,
                                                                   "values": args.path, "watched": watched,
-                                                                  "sent": {k: body[k] for k in given}, "before": _links_of(itself)})
+                                                                  "sent": {k: body[k] for k in given}, "before": _links_of(itself), "first": found.first})
     return {"saved": False, "change_id": change_id, "valid_for_minutes": config.CHANGE_MINUTES, "action": a.key, "title": a.title,
             **({"record": _card(present)} if present else {}), **({"related": found.related} if found.related else {}), "changes": changes,
             **({"filled_from_records": own} if (own := [f for f in found.filled if f not in given and body.get(f) not in (None, "")]) else {}),
+            **({"done_first": [_STEPS[s] for s in found.first]} if found.first else {}),
             **({"left_empty": empty} if empty else {}), **({"query": query} if query else {}), "warnings": warnings,
             "next": "Show this to the Admin and ask. Call apply_change only after they agree to it."}
 
@@ -419,6 +420,18 @@ def _related(action: str, path: Values, query: Values, body: Values, given: Valu
             return found
         more.warnings = found.warnings + more.warnings
         return more
+
+
+_STEPS = {relations.DELIVER: "Mark the trip sheet as delivered", relations.RECEIVE: "Mark the trip sheet as received"}
+
+
+def _to_receive(trip_id: int, agreed: list[str]) -> list[str]:
+    """The receiving steps still open now. Someone may have done one meanwhile; one the Admin didn't see isn't done."""
+    with SessionLocal() as db:
+        left = relations.still_to_receive(db, trip_id)
+    if set(left) - set(agreed):
+        raise ErpError("The trip sheet's delivery was undone or rejected after this was prepared. Nothing was saved. Prepare it again.")
+    return left
 
 
 def _links_of(record: dict | None) -> dict:
@@ -528,7 +541,7 @@ def _finish(change_id: str, status: str, result: str) -> None:
 
 
 async def _save(erp: Erp, change_id: str, key: str, request: dict) -> dict:
-    status, result = "unsure", "stopped part-way"
+    status, result, done = "unsure", "stopped part-way", []
     try:
         a, body = _action(erp, key), request["body"]
         if request["watched"]:
@@ -539,17 +552,23 @@ async def _save(erp: Erp, change_id: str, key: str, request: dict) -> dict:
         if key == "POST /trips":
             body = await run_in_threadpool(_given_by_erp, key, body)
         body = _with_password(key, body)
+        if key == SHEET:
+            for step in await run_in_threadpool(_to_receive, int(request["values"]["trip_id"]), request.get("first", [])):
+                await erp.send("POST", f"/trips/{int(request['values']['trip_id'])}/{step}", {}, {"collected": True} if step == relations.DELIVER else None)
+                done.append(_STEPS[step])
         answer = await erp.send(a.method, request["path"], request["query"], body, form=request["form"])
         status, result = "saved", "ok"
         # The save stands even if its reply is an odd shape.
-        return {"saved": True, "action": key, "title": a.title,
+        return {"saved": True, "action": key, "title": a.title, **({"done_first": done} if done else {}),
                 **({"record": _card(answer)} if isinstance(answer, dict) else {})}
     except ErpBroke:
         result = "the ERP failed while saving"
         raise ErpError("The ERP failed while saving this. It may or may not have been saved: read the record before trying again.")
     except ErpError as exc:
         status, result = "failed", str(exc)
-        raise ErpError(f"Not saved. {exc}")
+        # Said plainly: receiving stands even when the figures were refused.
+        before = f" But this was done and stays: {'; '.join(done)}." if done else ""
+        raise ErpError(f"Not saved. {exc}{before}")
     except Exception:  # noqa: BLE001 — the reason goes to the log, not to Claude
         _log.exception("MCP change %s failed", key)
         raise ErpError("Something went wrong while saving this. It may or may not have been saved: read the record before trying again.")
