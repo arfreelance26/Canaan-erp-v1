@@ -33,6 +33,8 @@ type CustomerDestinationFormDialogProps = {
   onClose: () => void;
   onSave: (destination: CustomerDestination) => void;
   initialData: CustomerDestination | null;
+  /** What a new route starts with (read from a booking message). */
+  prefill?: Partial<CustomerDestination>;
   customers: Customer[];
   destinations: CustomerDestination[];
 };
@@ -80,6 +82,7 @@ export function CustomerDestinationFormDialog({
   onClose,
   onSave,
   initialData,
+  prefill,
   customers,
   destinations,
 }: CustomerDestinationFormDialogProps) {
@@ -175,9 +178,9 @@ export function CustomerDestinationFormDialog({
 
   useEffect(() => {
     if (open) {
-      const { id: _id, ...rest } = initialData ?? { id: "", ...emptyForm };
+      const { id: _id, ...rest } = initialData ?? { id: "", ...emptyForm, ...prefill };
       setForm(rest);
-      const preselected = customers.find((c) => c.id === (initialData?.customerId ?? ""));
+      const preselected = customers.find((c) => c.id === (initialData?.customerId ?? prefill?.customerId ?? ""));
       setSearch(preselected?.name ?? "");
       setDropdownOpen(false);
       setCustomerError(false);
@@ -191,7 +194,7 @@ export function CustomerDestinationFormDialog({
     }
   }, [open, initialData]);
 
-  useFormDraft(DRAFT_KEY, open && !initialData, form, setForm);
+  useFormDraft(DRAFT_KEY, open && !initialData && !prefill, form, setForm);
 
   // Close dropdown on outside click, restore display text to selected customer
   useEffect(() => {

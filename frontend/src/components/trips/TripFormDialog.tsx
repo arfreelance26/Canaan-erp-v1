@@ -196,6 +196,9 @@ type TripFormDialogProps = {
   // this to know it's safe to commit a pending branch change (see handleSubmit).
   onSave: (trip: Trip) => Promise<boolean>;
   initialData?: Trip | null;
+  /** A new trip's values read from a booking message (Paste booking details).
+   *  Keep the same object while the form is open. The draft is left alone. */
+  prefill?: Partial<Trip> | null;
   existingTrips: Trip[];
   customers: Customer[];
   assignableDrivers: AssignableDriver[];
@@ -297,6 +300,7 @@ export function TripFormDialog({
   onClose,
   onSave,
   initialData,
+  prefill,
   existingTrips,
   customers,
   assignableDrivers,
@@ -494,16 +498,26 @@ export function TripFormDialog({
           String(yest.getMonth() + 1).padStart(2, "0"),
           String(yest.getDate()).padStart(2, "0"),
         ].join("-");
-        setVehicleAssignmentId("");
+        // Read from a message: the truck always comes with its own assigned driver.
+        const pair = prefill?.vehicleId ? assignableDrivers.find((a) => a.truck.truckId === prefill.vehicleId && !a.isActive) : undefined;
+        setVehicleAssignmentId(pair?.driver.driverId ?? "");
         setCustomerDestinations([]);
         setCustomerPricing([]);
         setFinalCustomerPricingList([]);
+        const { vehicleId: _vehicleId, ...given } = prefill ?? {};
         setForm({
           ...emptyForm,
           bookingCreatedDate: yesterdayStr,
           scheduledDate: todayStr,
           bookingReferenceNo: generateBookingReferenceNo(existingTrips, yesterdayStr),
+          ...(prefill ? { movementCategory: "Own Fleet" as const, ...given, driverId: pair?.driver.driverId ?? "" } : {}),
         });
+        if (prefill?.origin) setAutoOrigin(prefill.origin);
+        if (prefill?.customerId) {
+          customersApi.listDestinations(prefill.customerId).then(setCustomerDestinations).catch(() => {});
+          customersApi.listPricing(prefill.customerId).then(setCustomerPricing).catch(() => {});
+          customersApi.listFinalPricing(prefill.customerId).then(setFinalCustomerPricingList).catch(() => {});
+        }
       }
     }
   }, [open, initialData]);
@@ -525,7 +539,7 @@ export function TripFormDialog({
     return () => { live = false; };
   }, [open, initialData, bookingDate]);
 
-  useFormDraft(TRIP_DRAFT_KEY, open && !initialData, form, (draft) => {
+  useFormDraft(TRIP_DRAFT_KEY, open && !initialData && !prefill, form, (draft) => {
     // Always re-derive date defaults so a stale draft doesn't restore old values
     const todayStr = todayIst();
     const [ty, tm, td] = todayStr.split("-").map(Number);
@@ -555,7 +569,7 @@ export function TripFormDialog({
 
   // vehicleAssignmentId is not part of `form`, so useFormDraft can't save/restore it.
   // We persist it in a separate sessionStorage key using the same restoredRef pattern.
-  const draftActive = open && !initialData;
+  const draftActive = open && !initialData && !prefill;
 
   // Restore: runs when the form opens and assignableDrivers are available.
   // Defined after the [open, initialData] effect so both fire in the same flush —

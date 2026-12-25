@@ -45,7 +45,7 @@ export const FORM_TOURS: Record<string, FormTour> = {
   "trip-sheet": {
     title: "the trip sheet",
     steps: [
-      { title: "Entering a trip sheet", text: "Copy the driver's trip sheet in, section by section. Trip details already known are filled in for you.", expression: "happy" },
+      { title: "Entering a trip sheet", text: "Copy the driver's trip sheet in, section by section. Trip details already known are filled in for you. With Upload trip sheet on top, photos of the paper are read and the figures offered for you to check.", expression: "happy" },
       { field: "Trip Information", title: "Trip details", text: "Filled in from the booking. Admin can change them directly.", roles: ["Admin"], expression: "focused", side: "right" },
       { field: "Trip Information", title: "Trip details", text: "Filled in from the booking and locked. If one is wrong, ask for an edit; once Admin approves, you can change it.", notRoles: NOT_ADMIN, expression: "focused", side: "right" },
       { field: "Approx Distance for this Trip", title: "Approx distance", text: "The km this trip's route should take, from the booking. Profitability counts the trip on it; what the sheet runs beyond it is empty running.", expression: "curious", side: "right" },

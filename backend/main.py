@@ -2869,6 +2869,10 @@ from routers import quick_summary as _quick_summary_router
 app.include_router(_quick_summary_router.router, dependencies=AUTH)
 from routers import party_halt as _party_halt_router
 app.include_router(_party_halt_router.router, dependencies=AUTH)
+from routers import ai_fill as _ai_fill_router
+app.include_router(_ai_fill_router.router, dependencies=AUTH)
+from routers import ai_chat as _ai_chat_router
+app.include_router(_ai_chat_router.router, dependencies=AUTH)
 
 
 @app.exception_handler(IntegrityError)

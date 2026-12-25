@@ -284,6 +284,12 @@ def _route(db, body, customer, f):
     P = models.CustomerPricing
     price = db.query(P.rate, P.commission_amount).filter(P.customer_id == customer.id, P.customer_destination_id == route.id,
                                                          P.status == "ACTIVE").order_by(P.id.desc()).first()
+    if price is None:
+        # An old price that was never linked to a route: found by the route's name,
+        # as the Assign Trip page does (TripFormDialog findPricingForDestination).
+        price = (db.query(P.rate, P.commission_amount)
+                 .filter(P.customer_id == customer.id, P.customer_destination_id.is_(None), P.status == "ACTIVE",
+                         P.customer_destination == (route.destination_name or route.destination_address)).order_by(P.id).first())
     hire = price.rate if price else None
     if price and price.commission_amount and _blank(body.get("transport_commission_amount")):
         f.filled["transport_commission_amount"] = str(price.commission_amount)

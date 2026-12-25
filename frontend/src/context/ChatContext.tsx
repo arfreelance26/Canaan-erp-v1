@@ -11,9 +11,13 @@ import {
   type SetStateAction,
 } from "react";
 import { useAuth } from "./AuthContext";
+import { aiChatApi } from "@/lib/api";
 import type { ChatMessage } from "@/lib/ai/erpAgent";
 
+/** The assistant's chat: open or closed, and the conversation (kept in this browser, per person). */
 interface ChatContextType {
+  /** Switched on at the server (GEMINI_API_KEY). null until known. */
+  enabled: boolean | null;
   isOpen: boolean;
   toggle: () => void;
   close: () => void;
@@ -31,6 +35,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hydrated, setHydrated] = useState(false);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
 
   const storageKey = user ? `canaan_chat_${user.id ?? "admin"}` : null;
 
@@ -38,16 +43,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!storageKey) {
       setMessages([]);
+      setIsOpen(false);
+      setEnabled(null);
       setHydrated(true);
       return;
     }
+    let current = true;
+    aiChatApi.status().then((s) => { if (current) setEnabled(s.enabled); }).catch(() => { if (current) setEnabled(false); });
     try {
       const stored = localStorage.getItem(storageKey);
-      if (stored) setMessages(JSON.parse(stored) as ChatMessage[]);
+      setMessages(stored ? (JSON.parse(stored) as ChatMessage[]) : []);
     } catch {
-      /* corrupt data — start fresh */
+      setMessages([]); // corrupt data — start fresh
     }
     setHydrated(true);
+    return () => { current = false; };
   }, [storageKey]);
 
   // Persist to localStorage on every change (after initial hydration)
@@ -75,7 +85,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   return (
     <ChatContext.Provider
-      value={{ isOpen, toggle, close, messages, setMessages, clearMessages }}
+      value={{ enabled, isOpen, toggle, close, messages, setMessages, clearMessages }}
     >
       {children}
     </ChatContext.Provider>

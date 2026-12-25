@@ -37,6 +37,7 @@ import type { CfsYardEntry } from "@/types/cfs-yard";
 import type { MaintenanceCategory, MaintenanceCategoryRepair } from "@/types/maintenance-category";
 import type { ChatMember, ChatMessage, ChatConversation, ChatConversationDetail, ChatPresence, ChatOwnerConversation, ChatOwnerHistoryEntry } from "@/types/chat";
 import type { PaymentRequest } from "@/types/payment-request";
+import type { AiBooking, AiJob, AiPicked, AiRest, AiRestCheck, AiRestRow, AiSheet, AiSheetKey } from "@/types/ai-fill";
 
 import { cacheGet, cacheStore, cacheReuse, cacheGeneration, dedupe, cacheInvalidate, emitRevalidated, FRESH_MS, mapList, convert } from "./api-cache";
 import { DOWNLOAD_TIMEOUT_MESSAGE, UNREACHABLE_MESSAGE } from "./connection-problem";
@@ -8763,4 +8764,125 @@ export const eventsApi = {
     req<B>(`/events/${id}/complete`, { method: "POST" }).then((d) => convert(d, toEvent)),
 
   cancel: (id: number): Promise<void> => req<void>(`/events/${id}`, { method: "DELETE" }),
+};
+
+// ---------------------------------------------------------------------------
+// AI form filling (backend routers/ai_fill.py): Assign Trip's "Paste booking
+// details" and the Trip Sheet's "Upload trip sheet". It reads and offers; the
+// forms save as they always do.
+// ---------------------------------------------------------------------------
+
+const camelKey = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
+
+function toAiJob(r: any): AiJob {
+  return {
+    id: r.id, status: r.status, total: r.total, left: r.left, booked: r.booked ?? [], text: r.text ?? null, files: r.files ?? [],
+    customerSaid: r.customer_said ?? null, by: r.by ?? null, at: r.at, like: r.like ?? null,
+  };
+}
+
+function toAiBooking(r: any): AiBooking {
+  const prefill = Object.fromEntries(
+    Object.entries(r.values as Record<string, unknown>).filter(([, v]) => v !== null && v !== "")
+      .map(([k, v]) => [camelKey(k), typeof v === "boolean" ? v : String(v)]),
+  ) as Partial<Trip>;
+  return {
+    ...toAiJob(r), n: r.n, prefill, problems: r.problems, warnings: r.warnings, unclear: r.unclear, waitingFor: r.waiting_for,
+    lines: r.lines.map((l: any) => ({
+      key: l.key, label: l.label, status: l.status, said: l.said, shows: l.shows, note: l.note, addPrice: !!l.add_price,
+      options: l.options.map((o: any) => ({ value: String(o.value), label: o.label })),
+    })),
+    newCustomer: r.new_customer,
+    newRoute: r.new_route && {
+      customerId: String(r.new_route.customer_id), originAddress: r.new_route.origin_address, originState: r.new_route.origin_state,
+      destinationAddress: r.new_route.destination_address, cargoClassification: r.new_route.cargo_classification, containerType: r.new_route.container_type,
+    },
+  };
+}
+
+function toAiRest(r: any): AiRest {
+  return {
+    ...toAiJob(r), both: r.both, trucks: r.trucks,
+    rows: r.rows.map((x: any) => ({ n: x.n, vehicleId: x.vehicle_id ?? "", containerNumber: x.container_number ?? "", containerNumber2: x.container_number_2 ?? "", note: x.note })),
+  };
+}
+
+const fromAiRestRow = (r: AiRestRow) => ({
+  n: r.n, vehicle_id: r.vehicleId, container_number: r.containerNumber || null, container_number_2: r.containerNumber2 || null,
+});
+
+function toAiSheet(r: any): AiSheet {
+  return {
+    pictures: r.pictures, sameTrip: r.same_trip, wrongTrip: r.wrong_trip, notSureOfTrip: r.not_sure_of_trip, total: r.total, remarks: r.remarks, unclear: r.unclear,
+    fields: r.fields.map((f: any) => ({ ...f, key: camelKey(f.key) as AiSheetKey })), diesel: r.diesel, otherLines: r.other_lines,
+  };
+}
+
+/** Reading takes 10 to 60 seconds, and it isn't tried again by itself: each try is paid for. */
+async function readWithAi(path: string, files: File[], fields: Record<string, string>): Promise<any> {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) form.append(k, v);
+  for (const f of files) form.append("files", f, f.name);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 130_000);
+  try {
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}${path}`, { method: "POST", headers: authHeaders(), body: form, signal: controller.signal });
+    } catch {
+      throw controller.signal.aborted
+        ? new NetworkError("timeout", "Reading took too long. Try fewer pictures, or fill in the form by hand.")
+        : new NetworkError("unreachable", UNREACHABLE_MESSAGE);
+    }
+    if (res.status === 401) {
+      handleUnauthorized();
+      throw new Error("Session expired. Please log in again.");
+    }
+    if (!res.ok) throw new Error(await extractDetail(res, "Couldn't read this. Fill in the form by hand."));
+    return await res.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/** The assistant's chat (lib/ai/erpAgent.ts). */
+export const aiChatApi = {
+  status: () => req<{ enabled: boolean }>("/ai-chat/status"),
+  /** One request to the AI: its answer, or look-ups to run first. Never repeated by itself: each is paid for. */
+  turn: <S>(body: { steps: S[]; tools: string[]; pages: Record<string, string> }, signal: AbortSignal) =>
+    rawReq<{ steps: S[] }>("/ai-chat/turn", { method: "POST", body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(110_000)]) }),
+  /** Reads an ERP list as the signed-in person. */
+  lookUp: <T>(path: string) => req<T>(path),
+};
+
+export const aiFillApi = {
+  status: () => req<{ enabled: boolean }>("/ai-fill/status"),
+  readBooking: (text: string, files: File[]) =>
+    readWithAi("/ai-fill/bookings", files, { text })
+      .then((r) => ({ seenBefore: r.seen_before as string | null, bookings: r.bookings.map(toAiBooking) as AiBooking[] })),
+  openBookings: () => rawReq<any[]>("/ai-fill/bookings").then((rows) => rows.map(toAiJob)),
+  match: (id: number, picked: AiPicked) => {
+    const { customer_id, route_id, ...rest } = picked;
+    return rawReq<any>(`/ai-fill/bookings/${id}/match`, { method: "POST", body: JSON.stringify({
+      ...rest, ...(customer_id ? { customer_id: Number(customer_id) } : {}), ...(route_id ? { route_id: Number(route_id) } : {}) }) }).then(toAiBooking);
+  },
+  /** The form saved a trip of this message. */
+  booked: (id: number, tripId: string, n: number) =>
+    rawReq<any>(`/ai-fill/bookings/${id}/booked`, { method: "POST", body: JSON.stringify({ trip_id: Number(tripId), n }) }).then(toAiJob),
+  rest: (id: number) => rawReq<any>(`/ai-fill/bookings/${id}/rest`).then(toAiRest),
+  checkRest: (id: number, rows: AiRestRow[]) =>
+    rawReq<{ results: AiRestCheck[] }>(`/ai-fill/bookings/${id}/rest/check`, { method: "POST", body: JSON.stringify({ rows: rows.map(fromAiRestRow) }) }).then((r) => r.results),
+  /** Books one more trip like the first; its trip code comes back. */
+  bookSame: (id: number, row: AiRestRow) =>
+    rawReq<any>(`/ai-fill/bookings/${id}/rest`, { method: "POST", body: JSON.stringify(fromAiRestRow(row)) })
+      .then((r) => { cacheInvalidate("/trips"); return { job: toAiJob(r), tripCode: r.trip_id as string }; }),
+  drop: (id: number) => rawReq<any>(`/ai-fill/bookings/${id}/drop`, { method: "POST" }).then(toAiJob),
+  readSheet: (tripId: string, files: File[], driverPhotos: boolean) =>
+    readWithAi(`/ai-fill/sheets/${tripId}`, files, { driver_photos: String(driverPhotos) }).then(toAiSheet),
+  /** A picture that was given with a message. */
+  file: async (id: number): Promise<Blob> => {
+    const res = await fetch(`${BASE}/ai-fill/files/${id}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error("Couldn't open this picture.");
+    return res.blob();
+  },
 };

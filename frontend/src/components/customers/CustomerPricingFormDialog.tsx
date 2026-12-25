@@ -17,6 +17,8 @@ type CustomerPricingFormDialogProps = {
   onClose: () => void;
   onSave: (pricing: CustomerPricing) => void;
   initialData: CustomerPricing | null;
+  /** What a new price starts with (read from a booking message). */
+  prefill?: Partial<CustomerPricing>;
   customers: Customer[];
   destinations: CustomerDestination[];
   existingPricing: CustomerPricing[];
@@ -37,6 +39,7 @@ export function CustomerPricingFormDialog({
   onClose,
   onSave,
   initialData,
+  prefill,
   customers,
   destinations,
   existingPricing,
@@ -50,9 +53,9 @@ export function CustomerPricingFormDialog({
 
   useEffect(() => {
     if (open) {
-      const { id: _id, ...rest } = initialData ?? { id: "", ...emptyForm };
+      const { id: _id, ...rest } = initialData ?? { id: "", ...emptyForm, ...prefill };
       setForm(rest);
-      const preselected = customers.find((c) => c.id === (initialData?.customerId ?? ""));
+      const preselected = customers.find((c) => c.id === (initialData?.customerId ?? prefill?.customerId ?? ""));
       setSearch(preselected?.name ?? "");
       setDropdownOpen(false);
       setCustomerError(false);
@@ -61,7 +64,7 @@ export function CustomerPricingFormDialog({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialData]);
 
-  useFormDraft(DRAFT_KEY, open && !initialData, form, setForm);
+  useFormDraft(DRAFT_KEY, open && !initialData && !prefill, form, setForm);
 
   // Close dropdown on outside click
   useEffect(() => {

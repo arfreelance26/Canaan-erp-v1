@@ -20,6 +20,8 @@ type CustomerFormDialogProps = {
   onClose: () => void;
   onSave: (customer: Customer) => void;
   initialData: Customer | null;
+  /** What a new customer starts with (read from a booking message). */
+  prefill?: Partial<Customer>;
 };
 
 const emptyForm: Omit<Customer, "id"> = {
@@ -34,18 +36,18 @@ const emptyForm: Omit<Customer, "id"> = {
   applicableForEInvoice: "",
 };
 
-export function CustomerFormDialog({ open, onClose, onSave, initialData }: CustomerFormDialogProps) {
+export function CustomerFormDialog({ open, onClose, onSave, initialData, prefill }: CustomerFormDialogProps) {
   const [form, setForm] = useState<Omit<Customer, "id">>(emptyForm);
 
   useEffect(() => {
     if (open) {
-      const { id: _id, ...rest } = initialData ?? { id: "", ...emptyForm };
+      const { id: _id, ...rest } = initialData ?? { id: "", ...emptyForm, ...prefill };
       // A new customer starts with a picture of its own (Shuffle to change it).
       setForm(initialData ? rest : { ...rest, avatarStyle: "notionists", avatarSeed: newAvatarSeed() });
     }
   }, [open, initialData]);
 
-  useFormDraft(DRAFT_KEY, open && !initialData, form, setForm);
+  useFormDraft(DRAFT_KEY, open && !initialData && !prefill, form, setForm);
 
   function update<K extends keyof Omit<Customer, "id">>(key: K, value: Omit<Customer, "id">[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));

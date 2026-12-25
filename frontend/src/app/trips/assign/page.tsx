@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { RiAddLine as Plus, RiSendPlaneLine as Send, RiHistoryLine as History, RiPencilLine as Pencil, RiFileList3Line as ClipboardList, RiCheckboxCircleLine as CheckCircle2, RiCloseCircleLine as XCircle, RiDeleteBinLine as Trash2, RiArrowGoBackLine as RotateCcw } from "@remixicon/react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { RiAddLine as Plus, RiSendPlaneLine as Send, RiHistoryLine as History, RiPencilLine as Pencil, RiFileList3Line as ClipboardList, RiCheckboxCircleLine as CheckCircle2, RiCloseCircleLine as XCircle, RiDeleteBinLine as Trash2, RiArrowGoBackLine as RotateCcw, RiClipboardLine as Paste } from "@remixicon/react";
 import { TripTable } from "@/components/trips/TripTable";
 import { DriverStartedNotice } from "@/components/trips/DriverStartedNotice";
 import { TripFormDialog, clearTripDraft } from "@/components/trips/TripFormDialog";
-import { tripsApi, driversApi, trucksApi, customersApi, assignmentsApi, deletionApprovalsApi, type TripEditEventRow } from "@/lib/api";
+import { tripsApi, driversApi, trucksApi, customersApi, assignmentsApi, deletionApprovalsApi, aiFillApi, type TripEditEventRow } from "@/lib/api";
 import { tripMatchesSearch, useGlobalSearchQuery } from "@/lib/trip-search";
 import { useAuth } from "@/context/AuthContext";
 import type { Trip } from "@/types/trip";
+import type { AiBooking, AiJob } from "@/types/ai-fill";
+import { PendingBookings } from "@/components/ai-fill/PendingBookings";
 import type { Driver } from "@/types/driver";
 import type { Truck } from "@/types/truck";
 import { confirmAction, showError, showSuccess } from "@/lib/feedback";
@@ -33,6 +35,8 @@ import dynamic from "next/dynamic";
 import { PagedTbody } from "@/components/ui/PagedTbody";
 
 // Dialogs load on demand, after the page has drawn (next/dynamic).
+const PasteBookingDialog = dynamic(() => import("@/components/ai-fill/PasteBookingDialog").then((m) => m.PasteBookingDialog));
+const BookRestDialog = dynamic(() => import("@/components/ai-fill/BookRestDialog").then((m) => m.BookRestDialog));
 const EditRequestDialog = dynamic(() => import("@/components/attendance/EditRequestDialog").then((m) => m.EditRequestDialog));
 const EDIT_EVENT_ICON: Record<TripEditEventRow["event"], typeof Plus> = {
   "Booking Created": Plus,
@@ -96,6 +100,48 @@ export default function AssignTripsPage() {
   const [editHistoryEvents, setEditHistoryEvents] = useState<TripEditEventRow[]>([]);
   const [editHistoryLoading, setEditHistoryLoading] = useState(false);
   const [editHistorySearch, setEditHistorySearch] = useState("");
+
+  // Paste booking details (components/ai-fill): shown once an AI key is set on the server.
+  const [aiOn, setAiOn] = useState(false);
+  const [jobs, setJobs] = useState<AiJob[]>([]);
+  const [paste, setPaste] = useState<{ start: AiBooking | null } | null>(null);
+  const [filled, setFilled] = useState<AiBooking | null>(null);   // the form was filled from this one
+  const [restOf, setRestOf] = useState<number | null>(null);
+  const loadJobs = useCallback(() => { aiFillApi.openBookings().then(setJobs).catch(() => {}); }, []);
+  useEffect(() => {
+    aiFillApi.status().then((s) => { setAiOn(s.enabled); if (s.enabled) loadJobs(); }).catch(() => {});
+  }, [loadJobs]);
+
+  async function continueJob(id: number) {
+    try {
+      setPaste({ start: await aiFillApi.match(id, {}) });
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Couldn't open these booking details.");
+    }
+  }
+
+  async function dropJob(job: AiJob) {
+    const what = job.booked.length > 0 ? `The other ${job.left} won't be booked. The ${job.booked.length} already booked stay.` : "These booking details are taken off this list.";
+    const result = await confirmAction("Not needed any more?", what, "Take it off");
+    if (!result.isConfirmed) return;
+    try {
+      await aiFillApi.drop(job.id);
+      loadJobs();
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Couldn't take it off.");
+    }
+  }
+
+  /** The form saved a trip read from a message: count it, then ask about the rest of the job. */
+  async function countBooked(from: AiBooking, created: Trip) {
+    try {
+      const job = await aiFillApi.booked(from.id, created.id, from.n);
+      if (job.left > 0) setRestOf(job.id);
+    } catch (err: unknown) {
+      showError(err instanceof Error ? `The trip is booked, but the message's list wasn't updated: ${err.message}` : "The trip is booked, but the message's list wasn't updated.");
+    }
+    loadJobs();
+  }
 
   function openEditHistory() {
     setEditHistoryOpen(true);
@@ -172,10 +218,12 @@ export default function AssignTripsPage() {
 
   function handleAdd() {
     setEditingTrip(null);
+    setFilled(null);
     setDialogOpen(true);
   }
 
   function handleEdit(trip: Trip) {
+    setFilled(null);
     setEditingTrip(trip);
     setDialogOpen(true);
   }
@@ -189,7 +237,8 @@ export default function AssignTripsPage() {
       } else {
         const created = await tripsApi.create(trip);
         setTrips((prev) => [...prev, created]);
-        clearTripDraft();
+        if (filled) void countBooked(filled, created);
+        else clearTripDraft();
         // The number on the form was taken meanwhile: the server gave the next free one.
         showSuccess(created.bookingReferenceNo && created.bookingReferenceNo !== trip.bookingReferenceNo
           ? `Trip assigned. Booking Reference No is ${created.bookingReferenceNo} (the one shown was just taken).`
@@ -197,6 +246,7 @@ export default function AssignTripsPage() {
       }
       setDialogOpen(false);
       setEditingTrip(null);
+      setFilled(null);
       return true;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to save trip. Please try again.";
@@ -283,6 +333,16 @@ export default function AssignTripsPage() {
             Edit History
           </button>
 )}
+          {aiOn && (
+            <button
+              type="button"
+              onClick={() => setPaste({ start: null })}
+              className="flex h-10 items-center gap-2 whitespace-nowrap rounded-full border border-border-button-default bg-background-primary-default px-4 text-body-medium text-text-primary shadow-sm transition duration-300 hover:bg-fill-2"
+            >
+              <Paste className="h-4 w-4" />
+              Paste booking details
+            </button>
+          )}
           <button
             type="button"
             onClick={handleAdd}
@@ -296,6 +356,8 @@ export default function AssignTripsPage() {
 
       {/* Trips a driver started from the driver app: they've left this table (Assigned only). */}
       <DriverStartedNotice trips={trips} drivers={drivers} />
+
+      <PendingBookings jobs={jobs} onContinue={(j) => void continueJob(j.id)} onRest={(j) => setRestOf(j.id)} onDrop={(j) => void dropJob(j)} />
 
       {/* Toolbar: search on the left, View on the right (same place as on the other pages) */}
       <div className="flex flex-wrap items-center gap-3">
@@ -343,15 +405,42 @@ export default function AssignTripsPage() {
         onClose={() => {
           setDialogOpen(false);
           setEditingTrip(null);
+          setFilled(null);
         }}
         onSave={handleSave}
         initialData={editingTrip}
+        prefill={filled?.prefill}
         existingTrips={trips}
         customers={customers}
         assignableDrivers={assignableDrivers}
         drivers={drivers}
         unassignedTrucks={unassignedTrucks}
       />
+
+      {paste && (
+        <PasteBookingDialog
+          start={paste.start}
+          customers={customers}
+          onCustomer={(c) => setCustomers((prev) => [...prev, c])}
+          onRead={loadJobs}
+          onClose={() => { setPaste(null); loadJobs(); }}
+          onOpenForm={(booking) => {
+            setPaste(null);
+            setEditingTrip(null);
+            setFilled(booking);
+            setDialogOpen(true);
+          }}
+        />
+      )}
+      {restOf !== null && (
+        <BookRestDialog
+          key={restOf}
+          jobId={restOf}
+          onClose={() => { setRestOf(null); loadJobs(); }}
+          onBooked={() => { setRefreshKey((k) => k + 1); loadJobs(); }}
+          onForm={() => { const id = restOf; setRestOf(null); void continueJob(id); }}
+        />
+      )}
 
       {/* Edit History — every Create/Edit/Sheet/Close/Verify/Delete/Restore
           ever logged, across every trip, in one searchable log. */}

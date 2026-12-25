@@ -3453,3 +3453,45 @@ class McpChange(Base):
     created_at = Column(DateTime, nullable=False)
     expires_at = Column(DateTime, nullable=False, index=True)
     applied_at = Column(DateTime, nullable=True)
+
+
+class AiRead(Base):
+    """One booking message, or one trip sheet's photos, read by AI (ai_fill/).
+    Kept as it was given, with what was read and which trips came of it, so a
+    disputed booking can be looked up. A 5 x 20 job stays "open" until all five
+    are booked or the rest is dropped. The assistant's chat leaves a row per request
+    too (kind "chat"), for the limits and the cost only: never what was asked."""
+    __tablename__ = "ai_reads"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    kind = Column(String(10), nullable=False, index=True)        # booking / sheet / chat
+    status = Column(String(10), nullable=False, index=True)      # reading / open / done / dropped / failed
+    staff_id = Column(Integer, nullable=True, index=True)
+    staff_name = Column(String(150), nullable=True)
+    staff_role = Column(String(100), nullable=True)
+    source_text = Column(Text, nullable=True)                    # the message as pasted
+    said = Column(JSON, nullable=True)                           # what the AI read
+    picked = Column(JSON, nullable=True)                         # what the person chose (customer, route...)
+    trip_id = Column(Integer, nullable=True, index=True)         # sheet: the trip it was read for
+    total = Column(Integer, nullable=False, default=1, server_default="1")   # booking: how many trips it asks for
+    booked = Column(JSON, nullable=True)                         # booking: [{id, code, n}], n = which truck of the message
+    model = Column(String(60), nullable=True)
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    millis = Column(Integer, nullable=True)
+    problem = Column(String(300), nullable=True)
+    created_at = Column(DateTime, nullable=False, index=True, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    closed_at = Column(DateTime, nullable=True)
+    closed_by = Column(String(150), nullable=True)
+
+
+class AiReadFile(Base):
+    """A picture given with an AiRead."""
+    __tablename__ = "ai_read_files"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    read_id = Column(Integer, ForeignKey("ai_reads.id", ondelete="CASCADE"), nullable=False, index=True)
+    file_name = Column(String(255), nullable=True)
+    mime = Column(String(40), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    data = deferred(Column(LargeBinary(length=26214400), nullable=False))

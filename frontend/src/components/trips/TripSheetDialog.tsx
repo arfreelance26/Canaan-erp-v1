@@ -27,7 +27,9 @@ import { TypedSoFarPanel, TypedSoFarToggle, type TypedRow, type TypedSection } f
 import { haltPayFromClosure } from "@/lib/halt-pay";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import { withTripOwn } from "@/lib/with-own-option";
+import type { SheetFill } from "@/components/ai-fill/SheetReader";
 
+const SheetReader = dynamic(() => import("@/components/ai-fill/SheetReader").then((m) => m.SheetReader));
 const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
 
 /** The driver's typed km looked wrong and the driver said it was correct in the app. */
@@ -545,6 +547,20 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
     });
   }
 
+  /** "Upload trip sheet": the ticked figures go in as if typed. Fills are added
+   *  after the ones already there; empty fill rows are used up first. */
+  function fillFromPhotos({ values, diesel }: SheetFill) {
+    if (values.startKm) typeKm("start", values.startKm);
+    if (values.endKm) typeKm("end", values.endKm);
+    setForm((prev) => {
+      const typed = prev.dieselEntries.filter((e) => [e.odometer, e.litres, e.costPerLitre, e.totalCost, e.fuelStation].some((v) => v?.trim()));
+      return recalcDerived({
+        ...prev, ...values, startKm: prev.startKm, endKm: prev.endKm,
+        ...(diesel.length > 0 ? { dieselEntries: [...typed, ...diesel] } : {}),
+      }, haltPay);
+    });
+  }
+
   function updateAdvanceField(field: "driver" | "additional", value: string) {
     setForm((prev) => {
       const newDriverAdv = field === "driver"     ? value : prev.driverAdvance;
@@ -1031,6 +1047,9 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
           aria-hidden={!!missingFirst && !missingOverride}
           className={cn("flex flex-col gap-5 transition-[filter]", missingFirst && !missingOverride && "pointer-events-none select-none blur-sm")}
         >
+        {!ro && tripDbId && (
+          <SheetReader key={tripDbId} tripId={tripDbId} form={form} hasDriverPhotos={!!driverEnd?.has_sheet || driverFills.length > 0} onFill={fillFromPhotos} />
+        )}
         {/* ── 1. Trip Information ── */}
         <p className={sh}>Trip Information</p>
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">

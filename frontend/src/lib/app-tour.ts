@@ -172,6 +172,7 @@ export function appTourFor(role: string | undefined, { pagesOnly = false } = {})
     steps.push(
       { part: "The top bar", target: "search", title: "Find anything", text: "Jump to any page, or find a trip, truck, driver, customer or staff member. Press Ctrl+K (⌘K on a Mac) or / from anywhere.", expression: "sparkle", side: "bottom", align: "start" },
       { target: "invite", roles: ["Admin"], title: "Invite", text: "Call a person or a Canaan Chat group to your room; it pops up on their screen straight away.", expression: "determined", side: "bottom", align: "end" },
+      { target: "assistant", title: "Ask me anything", text: "Opens our chat. Ask about trips, trucks or pending work in your own words, or to be taken to a page. I only look things up; I never change a record.", expression: "happy", side: "bottom", align: "end" },
       { target: "calculator", title: "Calculator", text: "A quick calculator, percentages included, without leaving the page.", expression: "wink", side: "bottom", align: "end" },
       { target: "network", title: "Connection", text: "How fast the server is answering right now. If pages feel slow, check here first.", expression: "focused", side: "bottom", align: "end" },
       { target: "display", title: "Your display", text: `Light or dark theme and text size, saved for you. Press ${SHORTCUTS.theme.key} to switch the theme.`, expression: "wink", side: "bottom", align: "end" },

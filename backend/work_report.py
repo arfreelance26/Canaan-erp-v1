@@ -45,6 +45,7 @@ Work = namedtuple("Work", "label group rec field", defaults=(None, None))
 WORK = {
     # Trips
     "POST /trips": Work("Trip booked", "Trips", field="trip_id"),
+    "POST /ai-fill/bookings/{read_id}/rest": Work("Trip booked", "Trips", field="trip_id"),   # "book the others the same"
     "PUT /trips/{trip_id}": Work("Booking edited", "Trips", "trip"),
     "PATCH /trips/{trip_id}/status": Work("Trip status updated", "Trips", "trip"),
     "POST /trips/{trip_id}/close": Work("Booking sheet completed", "Trips", "trip"),
@@ -227,6 +228,14 @@ NOT_WORK = frozenset({
     "PUT /chat/messages/{message_id}/reaction",
     "POST /customers/routes/{dest_id}/distance",   # Assign Trip: a route's km (a lookup, saved on the route)
     "POST /trips/after-outstation-km",              # Assign Trip: the empty run after an Outstation trip (a lookup)
+    # AI form filling reads and offers; saving the form is the work.
+    "POST /ai-fill/bookings",
+    "POST /ai-fill/bookings/{read_id}/match",
+    "POST /ai-fill/bookings/{read_id}/booked",
+    "POST /ai-fill/bookings/{read_id}/rest/check",
+    "POST /ai-fill/bookings/{read_id}/drop",
+    "POST /ai-fill/sheets/{trip_id}",
+    "POST /ai-chat/turn",                           # asking the assistant only looks things up
     "POST /trips/empty-run-km",                     # Assign Trip: a Return Load's empty run (a lookup)
     "POST /pl-summary/journeys/{trip_id}/measure",  # Journey Profitability: a route's one-way km (a lookup)
     "POST /customers/route-distance",   # a distance lookup (Calculate / Pick on map); the route save is the work
@@ -514,6 +523,13 @@ NOT_WORK_NAMES = {
     "PUT /trip-expense-rates": "Trip expense rates saved",
     "POST /trips/after-outstation-km": "Empty run after an Outstation trip looked up",
     "POST /trips/empty-run-km": "Empty run looked up",
+    "POST /ai-fill/bookings": "Booking message read with AI",
+    "POST /ai-fill/bookings/{read_id}/match": "Booking message matched to records",
+    "POST /ai-fill/bookings/{read_id}/booked": "Booking message's trip counted",
+    "POST /ai-fill/bookings/{read_id}/rest/check": "Rest of a booking message checked",
+    "POST /ai-fill/bookings/{read_id}/drop": "Booking message taken off the list",
+    "POST /ai-fill/sheets/{trip_id}": "Trip sheet photos read with AI",
+    "POST /ai-chat/turn": "Assistant asked",
     "DELETE /trips/{trip_id}": "Trip deleted",
     "DELETE /trips/{trip_id}/permanent": "Trip permanently deleted",
     "POST /trips/{trip_id}/restore": "Trip restored",
