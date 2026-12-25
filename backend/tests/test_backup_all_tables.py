@@ -46,3 +46,23 @@ def test_files_zip_has_compliance_file(api, db, truck):
     z = zipfile.ZipFile(io.BytesIO(api.get("/backup/files").content))
     name = f"truck_compliance_records/{rec.id}/file_blob__pytest.pdf"
     assert name in z.namelist() and z.read(name) == b"%PDF-pytest"
+
+
+def test_a_big_table_is_never_held_in_memory(api, db, tmp_path):
+    """Built in memory, the backup outgrew the server and could not be downloaded (2026-12-25)."""
+    import tracemalloc
+    from sqlalchemy import text
+    db.execute(text("INSERT INTO audit_logs (created_at, event, detail) "
+                    "WITH RECURSIVE n AS (SELECT 1 i UNION ALL SELECT i + 1 FROM n WHERE i < 900) "
+                    "SELECT NOW(), 'pytest.big', REPEAT('x', 40000) FROM n"))
+    db.commit()
+    try:
+        out = tmp_path / "all.sql"
+        tracemalloc.start()
+        B.write_sql(db, str(out))
+        peak = tracemalloc.get_traced_memory()[1]
+        assert out.stat().st_size > 36_000_000 and peak < 30_000_000
+    finally:
+        tracemalloc.stop()
+        db.execute(text("DELETE FROM audit_logs WHERE event = 'pytest.big'"))
+        db.commit()

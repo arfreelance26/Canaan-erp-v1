@@ -24,7 +24,6 @@ if _BACKEND not in _sys.path:
 _os.chdir(_BACKEND)
 # --------------------------------------------------------------------------------------
 
-import io
 import os
 import shutil
 import tempfile
@@ -32,7 +31,7 @@ import zipfile
 from datetime import datetime, timezone
 
 from database import SessionLocal
-from routers.backup import build_excel_bytes, build_sql_bytes, build_files_zip_bytes
+from routers.backup import write_excel, write_files_zip, write_sql
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARCHIVE_DIR = os.path.join(HERE, "archives")
@@ -44,43 +43,34 @@ def _log(msg: str) -> None:
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
 
 
-def build_combined_zip() -> tuple[str, bytes]:
-    """Generate all three artifacts and pack them into a single zip. Returns (filename, bytes)."""
+def build_combined_zip(folder: str) -> str:
+    """Write all three artifacts into `folder`, pack them into a single zip there, and return its path."""
     db = SessionLocal()
     try:
-        _log("Building Excel workbook…")
-        xlsx = build_excel_bytes(db)
-        _log("Building SQL dump…")
-        sql = build_sql_bytes(db)
-        _log("Building documents/photos archive…")
-        files_zip = build_files_zip_bytes(db)
+        path = os.path.join(folder, f"canaan_erp_backup_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.zip")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for label, write, name in (("Excel workbook", write_excel, "canaan_erp_backup.xlsx"),
+                                       ("SQL dump", write_sql, "canaan_erp_backup.sql"),
+                                       ("documents/photos archive", write_files_zip, "canaan_erp_files.zip")):
+                _log(f"Building {label}…")
+                part = os.path.join(folder, name)
+                write(db, part)
+                zf.write(part, name)
+                os.unlink(part)
+        return path
     finally:
         db.close()
-
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    name = f"canaan_erp_backup_{ts}.zip"
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("canaan_erp_backup.xlsx", xlsx)
-        zf.writestr("canaan_erp_backup.sql", sql)
-        zf.writestr("canaan_erp_files.zip", files_zip)
-    return name, buf.getvalue()
 
 
 def main() -> int:
     _log("=== Canaan ERP scheduled backup starting ===")
     try:
-        name, data = build_combined_zip()
-        _log(f"Combined archive built: {name} ({len(data) / 1_048_576:.2f} MB)")
-
-        # Write to a temp file (Drive upload needs a filesystem path).
         tmp_dir = tempfile.mkdtemp(prefix="canaan_backup_")
-        tmp_path = os.path.join(tmp_dir, name)
-        with open(tmp_path, "wb") as f:
-            f.write(data)
-
         try:
+            tmp_path = build_combined_zip(tmp_dir)
+            name = os.path.basename(tmp_path)
+            _log(f"Combined archive built: {name} ({os.path.getsize(tmp_path) / 1_048_576:.2f} MB)")
+
             # Import here so a missing google lib doesn't stop local artifact builds.
             from backup.drive_uploader import upload_file
 
