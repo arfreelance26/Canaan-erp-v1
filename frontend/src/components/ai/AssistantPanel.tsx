@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { RiArrowUpLine, RiCheckLine, RiCloseLine, RiErrorWarningLine, RiLoader4Line, RiRefreshLine, RiStopFill } from "@remixicon/react";
+import { RiArrowUpLine, RiCheckboxCircleLine, RiCheckLine, RiCloseLine, RiErrorWarningLine, RiLoader4Line, RiRefreshLine, RiStopFill } from "@remixicon/react";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { JoshineFace } from "@/components/joshine/JoshineFace";
 import { Bubble, BubbleContent } from "@/components/shadcn/bubble";
@@ -31,21 +31,45 @@ const SUGGESTIONS = [
 
 const STEP_ICON = { running: RiLoader4Line, done: RiCheckLine, error: RiErrorWarningLine };
 
-function Steps({ steps }: { steps: ChatStep[] }) {
+/** What the assistant did before answering: each tool it used, what it asked for and what came back. */
+function Thinking({ steps, running = false, seconds }: { steps: ChatStep[]; running?: boolean; seconds?: number }) {
+  const [open, setOpen] = useState(true);
+  if (!steps.length) return running ? <TraceLine status="running"><TraceIcon><RiLoader4Line className="animate-spin motion-reduce:animate-none" /></TraceIcon><TraceTitle>Thinking…</TraceTitle></TraceLine> : null;
+  const tools = `${steps.length} ${steps.length === 1 ? "tool" : "tools"}`;
+  const Icon = running ? RiLoader4Line : RiCheckboxCircleLine;
   return (
-    <Trace>
-      {steps.map((s) => {
-        const Icon = STEP_ICON[s.status];
-        return (
-          <TraceLine key={s.id} status={s.status === "done" ? undefined : s.status}>
-            <TraceIcon><Icon className={s.status === "running" ? "animate-spin motion-reduce:animate-none" : undefined} /></TraceIcon>
-            <TraceTitle>{s.title}</TraceTitle>
-            {s.detail && <TraceDescription className="max-w-40 truncate">{s.detail}</TraceDescription>}
-          </TraceLine>
-        );
-      })}
-    </Trace>
+    <TraceCollapsible open={open} onOpenChange={setOpen}>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={running ? "running" : undefined}>
+          <TraceIcon><Icon className={running ? "animate-spin motion-reduce:animate-none" : undefined} /></TraceIcon>
+          <TraceTitle>{running ? "Thinking…" : seconds ? `Thought for ${seconds}s` : "Thought"}</TraceTitle>
+          <TraceDescription>used {tools}</TraceDescription>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <Trace className="gap-3">
+          {steps.map((s) => {
+            const StepIcon = STEP_ICON[s.status];
+            return (
+              <div key={s.id} className="flex min-w-0 flex-col gap-0.5">
+                <TraceLine status={s.status === "done" ? undefined : s.status}>
+                  <TraceIcon><StepIcon className={s.status === "running" ? "animate-spin motion-reduce:animate-none" : undefined} /></TraceIcon>
+                  <TraceTitle>{s.title}</TraceTitle>
+                  {s.outcome && s.status === "done" && <TraceDescription>{s.outcome}</TraceDescription>}
+                </TraceLine>
+                {s.tool && <code className="ps-6 font-mono text-caption-1-regular text-text-tertiary">{s.tool}{s.detail && ` (${s.detail})`}</code>}
+                {s.status === "error" && s.outcome && <p className="ps-6 text-caption-1-regular text-text-error-primary">{s.outcome}</p>}
+              </div>
+            );
+          })}
+        </Trace>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
+}
+
+function Answer({ children }: { children: string }) {
+  return <Bubble variant="ghost" className="w-full"><BubbleContent className="w-full"><Markdown>{children}</Markdown></BubbleContent></Bubble>;
 }
 
 function ChatEntry({ message }: { message: ChatMessage }) {
@@ -61,19 +85,11 @@ function ChatEntry({ message }: { message: ChatMessage }) {
   if (message.role === "error") {
     return <Message role="alert"><MessageContent><Bubble variant="destructive"><BubbleContent>{message.content}</BubbleContent></Bubble></MessageContent></Message>;
   }
-  const steps = message.steps ?? [];
   return (
     <Message>
       <MessageContent>
-        {steps.length > 0 && (
-          <TraceCollapsible>
-            <TraceCollapsibleTrigger>
-              <TraceLine><TraceTitle>{steps.length === 1 ? steps[0].title : `Did ${steps.length} look-ups`}</TraceTitle></TraceLine>
-            </TraceCollapsibleTrigger>
-            <TraceCollapsibleContent><Steps steps={steps} /></TraceCollapsibleContent>
-          </TraceCollapsible>
-        )}
-        <Bubble variant="ghost"><BubbleContent><Markdown>{message.content}</Markdown></BubbleContent></Bubble>
+        <Thinking steps={message.steps ?? []} seconds={message.seconds} />
+        <Answer>{message.content}</Answer>
       </MessageContent>
     </Message>
   );
@@ -87,8 +103,8 @@ export function AssistantPanel() {
   const router = useRouter();
   const fade = useScrollFade();
   const [draft, setDraft] = useState("");
-  /** The look-ups of the answer being worked on; null when idle. */
-  const [working, setWorking] = useState<ChatStep[] | null>(null);
+  /** The answer being worked on: its look-ups and its words so far; null when idle. */
+  const [working, setWorking] = useState<{ steps: ChatStep[]; answer: string } | null>(null);
   const request = useRef<AbortController | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -107,21 +123,24 @@ export function AssistantPanel() {
     const controller = new AbortController();
     request.current = controller;
     let steps: ChatStep[] = [];
+    let answer = "";
+    const update = () => setWorking({ steps, answer });
     const add = (m: ChatMessage) => setMessages((all) => [...all, { ...m, id: crypto.randomUUID() }]);
     setDraft("");
-    setWorking([]);
+    update();
     add({ role: "user", content: question });
     try {
-      const answer = await ask({
+      const done = await ask({
         question, history, role, signal: controller.signal,
-        onSteps: (s) => { steps = s; setWorking(s); },
+        onSteps: (s) => { steps = s; update(); },
+        onAnswer: (a) => { answer = a; update(); },
         onOpenPage: (href) => {
           router.push(href);
           // On a phone the chat covers the page it just opened.
           if (window.matchMedia("(max-width: 767px)").matches) close();
         },
       });
-      add({ role: "assistant", content: answer, steps });
+      add({ role: "assistant", content: done.answer, steps, seconds: done.seconds });
     } catch (e) {
       if (controller.signal.aborted) return;
       add({ role: "error", content: e instanceof Error ? e.message : "Something went wrong. Try again." });
@@ -185,10 +204,12 @@ export function AssistantPanel() {
                   ))}
                   {working && (
                     <MessageScrollerItem messageId="working">
-                      <div role="status" className="flex flex-col gap-2">
-                        {working.length > 0 && <Steps steps={working} />}
-                        {!working.some((s) => s.status === "running") && <TraceLine status="running"><TraceTitle>Thinking…</TraceTitle></TraceLine>}
-                      </div>
+                      <Message>
+                        <MessageContent aria-busy>
+                          <Thinking steps={working.steps} running={!working.answer} />
+                          {working.answer && <Answer>{working.answer}</Answer>}
+                        </MessageContent>
+                      </Message>
                     </MessageScrollerItem>
                   )}
                 </MessageScrollerContent>

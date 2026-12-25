@@ -17,7 +17,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
+from http.client import HTTPException
+from typing import Callable, Iterable, Iterator
 
 _log = logging.getLogger("canaan.ai")
 
@@ -99,48 +102,119 @@ def read(system: str, text: str, pictures: list[Picture], schema: dict, *, think
         "input": [{"type": "text", "text": text},
                   *({"type": "image", "mime_type": p.mime, "data": base64.b64encode(p.data).decode(), "resolution": "high"} for p in pictures)],
     }
-    reply, used = _run(body)
-    return Reading(data=_json(reply), **used)
+    began = time.monotonic()
+    with _slot():
+        reply = _ask(body, began + TIMEOUT_S, " Fill in the form by hand for now.", _post)
+    return Reading(data=_json(reply), **_used(body, reply, began))
 
 
-def converse(system: str, steps: list[dict], tools: list[dict]) -> Turn:
-    """The next turn of a chat: an answer, or function calls to be run first. `steps` is the whole conversation."""
+def converse(system: str, steps: list[dict], tools: list[dict]) -> Iterator[str | Turn]:
+    """The next turn of a chat: the answer's words as they are written, then the whole Turn (an
+    answer, or function calls to be run first). `steps` is the whole conversation."""
     if not enabled():
         raise AiError("The assistant isn't switched on yet.")
     body = {
-        "model": model(), "system_instruction": system, "store": False,
+        "model": model(), "system_instruction": system, "store": False, "stream": True,
         "generation_config": {"thinking_level": "low", "max_output_tokens": MAX_OUTPUT_TOKENS},
         "input": steps, **({"tools": tools} if tools else {}),
     }
-    reply, used = _run(body, instead="")
-    answered = reply.get("steps") or []
-    calls = any(s.get("type") == "function_call" for s in answered)
-    if reply.get("status") not in ("completed", "requires_action") or not (calls or _text(reply).strip()):
-        _log.warning("Gemini chat ended as %s: %s", reply.get("status"), str(reply.get("errors"))[:300])
-        raise AiError("The assistant couldn't finish this answer. Try asking again, in a simpler way.")
-    return Turn(steps=answered, **used)
-
-
-def _run(body: dict, instead: str = " Fill in the form by hand for now.") -> tuple[dict, dict]:
-    """The reply, and what it used."""
     began = time.monotonic()
+    building, ended = _Steps(), {}
+    with _slot(), closing(_ask(body, began + TIMEOUT_S, "", _open)) as answer:
+        try:
+            for event in _events(answer):
+                if event.get("event_type") == "interaction.completed":
+                    ended = event.get("interaction") or {}
+                elif event.get("event_type") == "error":
+                    ended = {"status": "failed", "errors": event.get("error")}
+                    break
+                elif words := building.add(event):
+                    yield words
+                if time.monotonic() > began + TIMEOUT_S:
+                    ended = {"status": "too slow"}
+                    break
+        except (OSError, HTTPException, ValueError) as exc:
+            _log.warning("Gemini's answer broke off: %s", type(exc).__name__)
+            raise AiError("The answer broke off. Try asking again.") from exc
+    answered = building.done()
+    calls = any(s.get("type") == "function_call" for s in answered)
+    if ended.get("status") not in ("completed", "requires_action") or not (calls or _text({"steps": answered}).strip()):
+        _log.warning("Gemini chat ended as %s: %s", ended.get("status"), str(ended.get("errors"))[:300])
+        raise AiError("The assistant couldn't finish this answer. Try asking again, in a simpler way.")
+    yield Turn(steps=answered, **_used(body, ended, began))
+
+
+class _Steps:
+    """Puts the model's steps back together from the pieces of a stream. They must go back to
+    Google exactly as they were made, thought signatures included."""
+
+    def __init__(self):
+        self.steps: dict[int, dict] = {}
+        self.arguments: dict[int, str] = {}
+
+    def add(self, event: dict) -> str:
+        """Takes one event in; returns the words of the answer it brought, if any."""
+        kind, i = event.get("event_type"), event.get("index")
+        if kind == "step.start":
+            self.steps[i] = dict(event.get("step") or {})
+            return _text({"steps": [self.steps[i]]})
+        if kind != "step.delta" or i not in self.steps:
+            return ""
+        step, delta = self.steps[i], event.get("delta") or {}
+        if delta.get("type") == "text":
+            content = step["content"] = list(step.get("content") or [])
+            if content and content[-1].get("type") == "text":
+                content[-1] = {**content[-1], "text": (content[-1].get("text") or "") + (delta.get("text") or "")}
+            else:
+                content.append({"type": "text", "text": delta.get("text") or ""})
+            return (delta.get("text") or "") if step.get("type") == "model_output" else ""
+        if delta.get("type") == "thought_signature":
+            step["signature"] = delta.get("signature") or ""
+        elif delta.get("type") == "arguments_delta":
+            self.arguments[i] = self.arguments.get(i, "") + (delta.get("arguments") or "")
+        return ""
+
+    def done(self) -> list[dict]:
+        for i, said in self.arguments.items():
+            try:
+                self.steps[i]["arguments"] = json.loads(said) if said.strip() else {}
+            except ValueError as exc:
+                raise AiError("The assistant couldn't finish this answer. Try asking again, in a simpler way.") from exc
+        return [self.steps[i] for i in sorted(self.steps)]
+
+
+def _events(lines: Iterable[bytes]) -> Iterator[dict]:
+    """The events of a server-sent stream ("data: {...}" lines, ended by "data: [DONE]")."""
+    for line in lines:
+        said = line.decode("utf-8").strip()
+        if said == "data: [DONE]":
+            return
+        if said.startswith("data:"):
+            yield json.loads(said[5:])
+
+
+@contextmanager
+def _slot():
     if not _slots.acquire(timeout=10):
         raise AiError("The AI is answering several people just now. Try again in a minute.")
     try:
-        reply = _ask(body, began + TIMEOUT_S, instead)
+        yield
     finally:
         _slots.release()
+
+
+def _used(body: dict, reply: dict, began: float) -> dict:
     usage = reply.get("usage") or {}
-    return reply, {"model": body["model"], "input_tokens": int(usage.get("total_input_tokens") or 0),
-                   "output_tokens": int(usage.get("total_output_tokens") or 0) + int(usage.get("total_thought_tokens") or 0),
-                   "millis": int((time.monotonic() - began) * 1000)}
+    return {"model": body["model"], "input_tokens": int(usage.get("total_input_tokens") or 0),
+            "output_tokens": int(usage.get("total_output_tokens") or 0) + int(usage.get("total_thought_tokens") or 0),
+            "millis": int((time.monotonic() - began) * 1000)}
 
 
-def _ask(body: dict, until: float, instead: str) -> dict:
-    """The request, tried once more when Google is only busy. `instead`: what the person can do without the AI."""
+def _ask(body: dict, until: float, instead: str, send: Callable):
+    """The request (`send` is _post or _open), tried once more when Google is only busy. `instead`: what the person can do without the AI."""
     for last in (False, True):
         try:
-            return _post(body, max(5.0, until - time.monotonic()))
+            return send(body, max(5.0, until - time.monotonic()))
         except urllib.error.HTTPError as exc:
             said = exc.read().decode("utf-8", "replace")[:500]
             _log.warning("Gemini answered %s: %s", exc.code, said)
@@ -157,12 +231,17 @@ def _ask(body: dict, until: float, instead: str) -> dict:
     raise AssertionError("unreachable")
 
 
-def _post(body: dict, timeout: float) -> dict:
-    """POST -> JSON. Kept tiny so tests can replace it."""
+def _open(body: dict, timeout: float):
+    """POST -> the answer, to be read as it arrives. Tests replace this and _post."""
     request = urllib.request.Request(URL, data=json.dumps(body).encode(), method="POST", headers={
         "Content-Type": "application/json", "Api-Revision": API_REVISION, "User-Agent": "erp-backend",
         "x-goog-api-key": (os.getenv("GEMINI_API_KEY") or "").strip()})
-    with urllib.request.urlopen(request, timeout=timeout) as answer:
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+def _post(body: dict, timeout: float) -> dict:
+    """POST -> JSON."""
+    with _open(body, timeout) as answer:
         return json.loads(answer.read().decode("utf-8"))
 
 

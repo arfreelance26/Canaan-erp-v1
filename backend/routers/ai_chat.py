@@ -1,19 +1,24 @@
 """The assistant's chat (ai_chat/): one request per turn. Look-ups are run by the
 browser between turns, through the ERP's own endpoints and that person's login."""
 import json
+import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 import models
 from ai_chat import tools
 from ai_fill import gemini
-from database import get_db
+from database import SessionLocal, get_db
 from security import TokenUser, get_current_user
+
+_log = logging.getLogger("canaan.ai")
 
 router = APIRouter(prefix="/ai-chat", tags=["AI assistant"])
 
@@ -49,7 +54,7 @@ def status():
 
 @router.post("/turn")
 def turn(body: TurnIn, db: Session = Depends(get_db), user: TokenUser = Depends(get_current_user)):
-    """The assistant's next steps: its answer, or look-ups to run and send back."""
+    """The assistant's next steps: its answer as it's written, or look-ups to run and send back."""
     _within_limits(db, user)
     if any(s.get("type") not in STEP_TYPES for s in body.steps) or body.steps[-1]["type"] not in ("user_input", "function_result"):
         raise HTTPException(422, "This conversation can't be continued. Start a new one.")
@@ -64,15 +69,32 @@ def turn(body: TurnIn, db: Session = Depends(get_db), user: TokenUser = Depends(
     db.commit()
     row_id = row.id
     db.commit()
-    kept: dict = {"status": "failed", "problem": "unexpected error"}
+    return StreamingResponse(_lines(row_id, gemini.converse(tools.system(user.role), body.steps, tools.tools_for(body.tools, pages))),
+                             media_type="application/x-ndjson", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+def _lines(row_id: int, turn: Iterator[str | gemini.Turn]) -> Iterator[str]:
+    """One JSON object a line: {"text"} for each piece of the answer as it's written,
+    then {"steps"} (everything, to be sent back next time) or {"error"}."""
+    line = lambda **said: json.dumps(said, ensure_ascii=False) + "\n"
+    kept: dict = {"status": "failed", "problem": "stopped"}
     try:
-        answer = gemini.converse(tools.system(user.role), body.steps, tools.tools_for(body.tools, pages))
-        kept = {"status": "done", "model": answer.model, "input_tokens": answer.input_tokens,
-                "output_tokens": answer.output_tokens, "millis": answer.millis}
-        return {"steps": answer.steps}
+        for part in turn:
+            if isinstance(part, str):
+                yield line(text=part)
+                continue
+            kept = {"status": "done", "model": part.model, "input_tokens": part.input_tokens,
+                    "output_tokens": part.output_tokens, "millis": part.millis}
+            yield line(steps=part.steps)
     except gemini.AiError as exc:
         kept["problem"] = str(exc)[:300]
-        raise HTTPException(502, str(exc))
+        yield line(error=str(exc))
+    except Exception:
+        _log.exception("the assistant's answer failed")
+        kept["problem"] = "unexpected error"
+        yield line(error="Something went wrong on our side. Please try again.")
     finally:
-        db.query(models.AiRead).filter(models.AiRead.id == row_id).update(kept)
-        db.commit()
+        turn.close()
+        with SessionLocal() as db:       # its own session: the request's may be closed by now
+            db.query(models.AiRead).filter(models.AiRead.id == row_id).update(kept)
+            db.commit()

@@ -14,8 +14,11 @@ import { canOpenPage, visibleSections } from "@/lib/nav-config";
 export interface ChatStep {
   id: string;
   title: string;
-  /** What it searched for, e.g. "TRP-3152". */
+  /** The tool the AI used and what it asked for, e.g. "get_trips" and "status: Started, limit: 10". */
+  tool?: string;
   detail?: string;
+  /** What came back, e.g. "10 rows", or why it failed. */
+  outcome?: string;
   status: "running" | "done" | "error";
 }
 
@@ -24,6 +27,8 @@ export interface ChatMessage {
   content: string;
   id?: string;
   steps?: ChatStep[];
+  /** How long the answer took. */
+  seconds?: number;
 }
 
 type Args = Record<string, unknown>;
@@ -193,6 +198,13 @@ const said = (type: "user_input" | "model_output", words: string): ModelStep => 
 const words = (steps: ModelStep[]) =>
   steps.filter((s) => s.type === "model_output").flatMap((s) => s.content ?? []).map((c) => (c.type === "text" ? c.text ?? "" : "")).join("").trim();
 
+/** "10 rows", when a look-up gives a list. */
+function rowsIn(result: unknown): string | undefined {
+  const r = result as Row | null;
+  const list = Array.isArray(r) ? r : r?.rows ?? r?.alerts;
+  return Array.isArray(list) ? `${list.length} ${list.length === 1 ? "row" : "rows"}` : undefined;
+}
+
 const MAX_TURNS = 8;            // requests to the AI for one question
 const REMEMBERED = 10;          // earlier messages sent along
 const MAX_RESULT = 40_000;      // characters of one look-up's result
@@ -204,11 +216,14 @@ export interface AskOptions {
   onOpenPage: (href: string) => void;
   /** Called with every step so far, each time one starts or ends. */
   onSteps: (steps: ChatStep[]) => void;
+  /** Called with the answer so far, as it's written. */
+  onAnswer: (answer: string) => void;
   signal: AbortSignal;
 }
 
-/** Ask a question; look-ups run as the AI asks for them. Resolves to the answer. */
-export async function ask({ question, history, role, onOpenPage, onSteps, signal }: AskOptions): Promise<string> {
+/** Ask a question; look-ups run as the AI asks for them. Resolves to the answer and how long it took. */
+export async function ask({ question, history, role, onOpenPage, onSteps, onAnswer, signal }: AskOptions): Promise<{ answer: string; seconds: number }> {
+  const began = performance.now();
   const pages = pagesFor(role);
   const tools = lookUpsFor(role);
   const conversation: ModelStep[] = [
@@ -225,12 +240,14 @@ export async function ask({ question, history, role, onOpenPage, onSteps, signal
     const step: ChatStep = {
       id: crypto.randomUUID(),
       title: name === "open_page" ? "Opened a page" : lookUp?.title ?? "Looked something up",
-      detail: name === "open_page" ? pages[href] : text(args.search) || text(args.truck) || text(args.status) || undefined,
+      tool: name,
+      detail: Object.entries(args).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${k}: ${String(v)}`).join(", ") || undefined,
       status: "running",
     };
-    const show = (status: ChatStep["status"]) => {
+    const show = (status: ChatStep["status"], outcome?: string) => {
       if (signal.aborted) return;
-      shown = [...shown.filter((s) => s.id !== step.id), { ...step, status }];
+      const now = { ...step, status, outcome };
+      shown = shown.some((s) => s.id === step.id) ? shown.map((s) => (s.id === step.id ? now : s)) : [...shown, now];
       onSteps(shown);
     };
     let result: unknown;
@@ -245,10 +262,11 @@ export async function ask({ question, history, role, onOpenPage, onSteps, signal
       } else {
         throw new Error("That look-up isn't available to this person.");
       }
-      show("done");
+      show("done", rowsIn(result));
     } catch (e) {
-      result = { error: e instanceof Error ? e.message : "It couldn't be looked up." };
-      show("error");
+      const error = e instanceof Error ? e.message : "It couldn't be looked up.";
+      result = { error };
+      show("error", error);
     }
     let sent = JSON.stringify(result);
     if (sent.length > MAX_RESULT) sent = `${sent.slice(0, MAX_RESULT)}… (cut short: ask for fewer rows)`;
@@ -256,10 +274,15 @@ export async function ask({ question, history, role, onOpenPage, onSteps, signal
   };
 
   for (let turn = 0; turn < MAX_TURNS; turn++) {
-    const { steps } = await aiChatApi.turn<ModelStep>({ steps: conversation, tools, pages }, signal);
+    let answer = "";
+    const steps = await aiChatApi.turn<ModelStep>({ steps: conversation, tools, pages }, signal, (piece) => {
+      answer += piece;
+      if (!signal.aborted) onAnswer(answer);
+    });
     signal.throwIfAborted();
     const calls = steps.filter((s) => s.type === "function_call");
-    if (!calls.length) return words(steps);
+    if (!calls.length) return { answer: words(steps), seconds: Math.max(1, Math.round((performance.now() - began) / 1000)) };
+    onAnswer("");          // words said before a look-up aren't the answer
     conversation.push(...steps, ...(await Promise.all(calls.map(run))));
     signal.throwIfAborted();
   }

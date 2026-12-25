@@ -2531,10 +2531,11 @@ class _CompressJson:
     The trip list alone is ~2.6 MB of JSON and pages fetch it on every refresh:
     compressed it's a tenth of that, which is seconds saved on a slow office or
     mobile link. Level 5: nearly the size of level 9 for far less CPU. Stored
-    files (photos, documents: already compressed, and may be fetched in ranges)
-    and the live socket are passed through untouched."""
+    files (photos, documents: already compressed, and may be fetched in ranges),
+    the live socket and the assistant's answer (compressing would hold its words
+    back until the end) are passed through untouched."""
 
-    _SKIP = ("/files", "/ws")
+    _SKIP = ("/files", "/ws", "/ai-chat/turn")
 
     def __init__(self, app):
         from starlette.middleware.gzip import GZipMiddleware

@@ -8848,9 +8848,46 @@ async function readWithAi(path: string, files: File[], fields: Record<string, st
 /** The assistant's chat (lib/ai/erpAgent.ts). */
 export const aiChatApi = {
   status: () => req<{ enabled: boolean }>("/ai-chat/status"),
-  /** One request to the AI: its answer, or look-ups to run first. Never repeated by itself: each is paid for. */
-  turn: <S>(body: { steps: S[]; tools: string[]; pages: Record<string, string> }, signal: AbortSignal) =>
-    rawReq<{ steps: S[] }>("/ai-chat/turn", { method: "POST", body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(110_000)]) }),
+  /**
+   * One request to the AI: its answer, or look-ups to run first. `onText` gets each piece
+   * of the answer as it's written. Never repeated by itself: each request is paid for.
+   */
+  async turn<S>(body: { steps: S[]; tools: string[]; pages: Record<string, string> }, signal: AbortSignal, onText: (piece: string) => void): Promise<S[]> {
+    let steps: S[] | null = null;
+    // A line each: {"text"} …, then {"steps"} or {"error"} (backend/routers/ai_chat.py).
+    const take = (line: string) => {
+      if (!line.trim()) return;
+      const said = JSON.parse(line) as { text?: string; steps?: S[]; error?: string };
+      if (said.error) throw new Error(said.error);
+      if (said.text) onText(said.text);
+      if (said.steps) steps = said.steps;
+    };
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}/ai-chat/turn`, {
+        method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify(body),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(110_000)]),
+      });
+    } catch {
+      throw new NetworkError("unreachable", UNREACHABLE_MESSAGE);
+    }
+    if (res.status === 401) {
+      handleUnauthorized();
+      throw new Error("Session expired. Please log in again.");
+    }
+    if (!res.ok || !res.body) throw new Error(await extractDetail(res, "The assistant couldn't answer. Try again."));
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let waiting = "";
+    for (;;) {
+      const { done, value } = await reader.read().catch(() => { throw new NetworkError("unreachable", "The answer broke off. Try asking again."); });
+      const parts = (waiting + (value ?? "")).split("\n");
+      waiting = done ? "" : parts.pop() ?? "";
+      parts.forEach(take);
+      if (done) break;
+    }
+    if (!steps) throw new Error("The answer broke off. Try asking again.");
+    return steps;
+  },
   /** Reads an ERP list as the signed-in person. */
   lookUp: <T>(path: string) => req<T>(path),
 };
