@@ -32,6 +32,7 @@ MAX_OUTPUT_TOKENS = 16_000     # thinking counts too
 MAX_CHAT_TOKENS = 4_000
 MAX_WORK_TOKENS = 10_000       # an Admin's chat: a whole trip sheet can be in one call
 HOURLY_READS = 40              # one person; normal use never comes close
+HOURLY_INVOICES = 150          # one person; Accounts can do a day's invoices in one go
 HOURLY_CHATS = 60              # one person; a question takes 1 to 5 requests
 HOURLY_ADMIN_CHATS = 200       # a booking takes 5 to 10
 _slots = threading.BoundedSemaphore(3)      # slow calls mustn't take every worker

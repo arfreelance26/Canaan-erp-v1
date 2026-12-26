@@ -3529,7 +3529,7 @@ class AiRead(Base):
     __tablename__ = "ai_reads"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    kind = Column(String(10), nullable=False, index=True)        # booking / sheet / chat
+    kind = Column(String(10), nullable=False, index=True)        # booking / sheet / invoice / chat
     status = Column(String(10), nullable=False, index=True)      # reading / open / done / dropped / failed
     staff_id = Column(Integer, nullable=True, index=True)
     staff_name = Column(String(150), nullable=True)
@@ -3537,7 +3537,7 @@ class AiRead(Base):
     source_text = Column(Text, nullable=True)                    # the message as pasted
     said = Column(JSON, nullable=True)                           # what the AI read
     picked = Column(JSON, nullable=True)                         # what the person chose (customer, route...)
-    trip_id = Column(Integer, nullable=True, index=True)         # sheet: the trip it was read for
+    trip_id = Column(Integer, nullable=True, index=True)         # sheet, invoice: the trip it was for
     total = Column(Integer, nullable=False, default=1, server_default="1")   # booking: how many trips it asks for
     booked = Column(JSON, nullable=True)                         # booking: [{id, code, n}], n = which truck of the message
     model = Column(String(60), nullable=True)

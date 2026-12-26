@@ -10,7 +10,8 @@
  * press saves; everyone but an Admin can change only what their own pages allow. A new trip is the exception: its form is filled in
  * on Assign Trips, as for the Commercial Manager.
  */
-import { aiChatApi, aiFillApi } from "@/lib/api";
+import { aiChatApi, aiFillApi, customersApi, sacCodesApi, tripsApi } from "@/lib/api";
+import { OWN_GSTIN, billedToSelf, invoiceChecks, invoiceTypeFor, linesFor, totalOf, whyPicked, withLiveHire, withPicks } from "@/lib/invoice-rules";
 import { canOpenPage, visibleSections } from "@/lib/nav-config";
 import type { AiBooking, AiPapers, AiSheet } from "@/types/ai-fill";
 import { typedSheet } from "./typedSheet";
@@ -156,6 +157,52 @@ async function fillSheet(args: Args, papers: number | undefined, { onSheet, onOp
   ].join("\n");
 }
 
+const INVOICE_PAGE = "/trips/verification";
+const FILL_INVOICE = "fill_invoice";
+const money = (v: number) => `₹${v.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+
+/** Opens a trip's invoice, filled in by the ERP's own rules (lib/invoice-rules.ts), or its verification when that comes first.
+ *  The person verifies and generates it: the AI decides no type and no amount. Resolves to what to tell them. */
+async function fillInvoice(args: Args, { onInvoice, onOpenPage, signal }: Pick<AskOptions, "onInvoice" | "onOpenPage" | "signal">): Promise<string> {
+  const code = text(args.trip).toUpperCase();
+  if (!code) throw new Error("Which trip? The trip ID is needed.");
+  const found = await aiChatApi.lookUp<Row[]>(`/trips?search=${encodeURIComponent(code)}&limit=10`);
+  signal.throwIfAborted();
+  const row = found.find((t) => String(t.trip_id).toUpperCase() === code);
+  if (!row) throw new Error(`There is no trip ${code}.`);
+  if (row.is_invoiced) throw new Error(`${code} is already invoiced${row.invoice_no ? ` (${row.invoice_no})` : ""}. Changing it is done with Edit Invoice on Verification & Invoicing.`);
+  if (row.invoice_waived) throw new Error(`${code}'s invoice was waived. If it has to be billed after all, use Generate Invoice on Verification & Invoicing.`);
+  if (!row.has_sheet) throw new Error(`${code}'s trip sheet isn't entered yet, so it can't be verified or invoiced.`);
+  if (!row.has_closure) throw new Error(`${code} has to be completed again on Complete Trip first.`);
+  if (row.verification_status === "rejected") throw new Error(`${code} was rejected and waits for its trip sheet to be corrected${row.verification_rejection_reason ? `: ${row.verification_rejection_reason}` : ""}.`);
+  const id = String(row.id);
+  if (row.verification_status !== "verified") {
+    onInvoice(id);
+    onOpenPage(INVOICE_PAGE);
+    return `**${code}** isn't verified yet, so its verification is open. Check the hire amount and each expense, then press "Confirm Verification". Its invoice then opens filled in.`;
+  }
+  const [trip, sheet, closure, customers, sacCodes] = await Promise.all([
+    tripsApi.get(id), tripsApi.getSheet(id), tripsApi.getClosure(id), customersApi.list(), sacCodesApi.list()]);
+  const customer = customers.find((c) => c.id === trip.customerId);
+  const { type, why } = invoiceTypeFor(trip, customer);
+  // Before the form opens: it asks the same, and is then given this answer.
+  const picks = await aiFillApi.pickServices(id, type).catch(() => null);
+  signal.throwIfAborted();
+  onInvoice(id);
+  onOpenPage(INVOICE_PAGE);
+  const preset = linesFor(type, sacCodes, withLiveHire(trip, sheet ?? undefined));
+  const lines = picks ? withPicks(preset, picks, sacCodes, type) : preset;
+  const total = totalOf(lines);
+  const checks = invoiceChecks({ trip, customer, closure: closure ?? undefined, type, igst: false, gstNumber: billedToSelf(trip) ? OWN_GSTIN : customer?.gstin ?? "", lines, sacCodes });
+  return [
+    `The invoice of **${code}** is filled in as a **${type}**: ${why}. It is **not generated yet**: check it, then press "Generate Invoice".`,
+    ...lines.map((l) => `- ${l.descriptionOfService}: ${l.rate ? money(Number(l.rate)) : "no amount yet"}${whyPicked(l, picks) ? ` (${whyPicked(l, picks)})` : ""}`),
+    ...(total.gst ? [`- GST: ${money(total.gst)}`] : []),
+    `- Total: **${money(total.grand)}**`,
+    ...list("Check these", checks),
+  ].join("\n");
+}
+
 /** A step of the conversation in Gemini's own shape. Its own steps go back exactly as they came. */
 type ModelStep = { type: string; id?: string; name?: string; arguments?: Args; content?: { type: string; text?: string }[] } & Row;
 
@@ -229,6 +276,8 @@ export interface AskOptions {
   onBooking: (read: { seenBefore: string | null; bookings: AiBooking[] }) => void;
   /** A trip sheet to be opened on Trip Reconciliation; `sheet` is null when no figures were given. */
   onSheet: (given: { tripId: string; sheet: AiSheet | null }) => void;
+  /** A trip (its database id) to be verified or invoiced on Verification & Invoicing. */
+  onInvoice: (tripId: string) => void;
   /** Called with every step so far, each time one starts or ends. */
   onSteps: (steps: ChatStep[]) => void;
   /** Called with the answer so far, as it's written. */
@@ -246,7 +295,7 @@ const sameRecord = (a: PreparedChange, b: PreparedChange) =>
 export interface Answered { answer: string; seconds: number; changes: PreparedChange[]; papers?: number }
 
 /** Ask a question; look-ups run as the AI asks for them. Resolves to the answer, how long it took and any changes to be saved. */
-export async function ask({ question, history, role, connector, photos, papers, photosOf, onOpenPage, onBooking, onSheet, onSteps, onAnswer, signal }: AskOptions): Promise<Answered> {
+export async function ask({ question, history, role, connector, photos, papers, photosOf, onOpenPage, onBooking, onSheet, onInvoice, onSteps, onAnswer, signal }: AskOptions): Promise<Answered> {
   const began = performance.now();
   const taken = () => Math.max(1, Math.round((performance.now() - began) / 1000));
   if (papers.length) {
@@ -270,10 +319,10 @@ export async function ask({ question, history, role, connector, photos, papers, 
     const args = call.arguments ?? {};
     const name = call.name ?? "";
     const href = text(args.page);
-    const inBrowser = name === "open_page" || name === FILL_BOOKING || name === FILL_SHEET;
+    const inBrowser = name === "open_page" || name === FILL_BOOKING || name === FILL_SHEET || name === FILL_INVOICE;
     const step: ChatStep = {
       id: crypto.randomUUID(),
-      title: name === "open_page" ? "Opened a page" : name === FILL_BOOKING ? "Filled in the booking" : name === FILL_SHEET ? "Opened the trip sheet" : titleOf(name),
+      title: name === "open_page" ? "Opened a page" : name === FILL_BOOKING ? "Filled in the booking" : name === FILL_SHEET ? "Opened the trip sheet" : name === FILL_INVOICE ? "Filled in the invoice" : titleOf(name),
       tool: name,
       detail: Object.entries(args).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`).join(", ") || undefined,
       status: "running",
@@ -310,6 +359,8 @@ export async function ask({ question, history, role, connector, photos, papers, 
         result = answered(await fillBooking(text(args.details), onBooking, signal));
       } else if (name === FILL_SHEET && canOpenPage(role, SHEET_PAGE)) {
         result = answered(await fillSheet(args, waiting, { onSheet, onOpenPage, signal }));
+      } else if (name === FILL_INVOICE && canOpenPage(role, INVOICE_PAGE)) {
+        result = answered(await fillInvoice(args, { onInvoice, onOpenPage, signal }));
       } else {
         throw new Error("That look-up isn't available to this person.");
       }

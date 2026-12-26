@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
+import { RiFlipHorizontalLine as FlipIcon,
   RiCloseLine as X, RiCameraSwitchLine as SwitchIcon, RiImageAddLine as ChooseIcon, RiSmartphoneLine as PhoneIcon,
   RiLoader4Line as Loader, RiRefreshLine as RetakeIcon, RiCheckLine as UseIcon, RiErrorWarningLine as WarnIcon,
   RiFlashlightLine as TorchIcon, RiFlashlightFill as TorchOnIcon, RiCheckboxCircleFill as DoneIcon,
@@ -91,14 +91,36 @@ type Saved = { id: number; url: string; kind: TripPaperKind; photo: Blob; full: 
 /** Side of the full picture kept with a cut photo, so it can be cut again. */
 const ORIGINAL_SIDE = 1920;
 
+/** Some webcams send a mirrored picture (writing reads backwards) and the browser
+ *  can't tell. Flip turns it back, on screen and in the photo; kept per camera. */
+const FLIP_KEY = "canaan_snap_flip:";
+const flipKey = (stream: MediaStream | null) => FLIP_KEY + (stream?.getVideoTracks()[0]?.getSettings().deviceId ?? "");
+
+/** The frame turned back, with its corners (still clockwise from the top left). Uses the frame up. */
+async function unmirror(frame: ImageBitmap, corners: Corners | null): Promise<{ frame: ImageBitmap; corners: Corners | null }> {
+  const canvas = document.createElement("canvas");
+  canvas.width = frame.width;
+  canvas.height = frame.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("This browser couldn't make the photo.");
+  ctx.setTransform(-1, 0, 0, 1, canvas.width, 0);
+  ctx.drawImage(frame, 0, 0);
+  frame.close();
+  return {
+    frame: await createImageBitmap(canvas),
+    corners: corners && [corners[1], corners[0], corners[3], corners[2]].map(([x, y]) => [1 - x, y]),
+  };
+}
+
 /** Draws a picture onto a canvas no bigger than maxSide and returns it as JPEG. */
-function toJpeg(source: CanvasImageSource, width: number, height: number, maxSide: number): Promise<Blob> {
+function toJpeg(source: CanvasImageSource, width: number, height: number, maxSide: number, flip = false): Promise<Blob> {
   const scale = Math.min(1, maxSide / Math.max(width, height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
   const ctx = canvas.getContext("2d");
   if (!ctx) return Promise.reject(new Error("This browser couldn't make the photo."));
+  if (flip) ctx.setTransform(-1, 0, 0, 1, canvas.width, 0);
   ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
   return new Promise((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("This browser couldn't make the photo."))), "image/jpeg", JPEG_QUALITY));
@@ -177,6 +199,9 @@ export function SheetCamera({ open, onClose, onPhoto, onRemove, onEdit, counts, 
   const [hasTorch, setHasTorch] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [flash, setFlash] = useState(false);
+  const [flip, setFlip] = useState(false);               // this camera's picture is mirrored: turn it back
+  const flipRef = useRef(flip);
+  useEffect(() => { flipRef.current = flip; });
   // Auto capture
   // Auto lock finds the paper and follows it; Auto capture also takes the photo
   // by itself (it needs the lock). Lock alone: the button takes what's locked.
@@ -280,6 +305,7 @@ export function SheetCamera({ open, onClose, onPhoto, onRemove, onEdit, counts, 
         if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
         stopCamera();
         streamRef.current = stream;
+        setFlip(localStorage.getItem(flipKey(stream)) === "1");
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
@@ -402,17 +428,24 @@ export function SheetCamera({ open, onClose, onPhoto, onRemove, onEdit, counts, 
 
     async function takeAuto(state: TrackState, frame: ImageBitmap) {
       const { kind: k, save: saveNow, firstSheet } = latest.current;
-      const { corners, cut } = state.capture!;
+      const { cut } = state.capture!;
+      let corners = state.capture!.corners;
+      const mirrored = flipRef.current;
       let blob: Blob | null = null;
       let source: PaperSource | undefined;
       try {
         // Cut only when its outline was clear; else keep the whole picture, so a
         // wrong outline never cuts part of the paper off.
+        if (mirrored) {
+          const turned = await unmirror(frame, corners);
+          frame = turned.frame;
+          corners = turned.corners ?? corners;
+        }
         const r = await d!.cut(frame, cut ? corners : null, { maxSide: MAX_SIDE[k], originalSide: cut ? ORIGINAL_SIDE : 0, quality: JPEG_QUALITY, settle: k });
         blob = r.photo;
         if (cut && r.original) source = { original: r.original, corners: r.corners ?? corners };
       } catch {
-        try { blob = await toJpeg(v!, v!.videoWidth, v!.videoHeight, MAX_SIDE[k]); } catch { blob = null; }
+        try { blob = await toJpeg(v!, v!.videoWidth, v!.videoHeight, MAX_SIDE[k], mirrored); } catch { blob = null; }
       }
       if (stopped) return;
       setFlash(true);
@@ -512,13 +545,14 @@ export function SheetCamera({ open, onClose, onPhoto, onRemove, onEdit, counts, 
     const d = finder === "ready" ? detectorRef.current : null;
     const locked = lastState.current?.ok ? lastState.current.corners : null;
     try {
-      const frame = await createImageBitmap(v);
+      let frame = await createImageBitmap(v);
       setFlash(true);
       window.setTimeout(() => setFlash(false), 150);
       // Cut to the locked outline, checked once more in this very picture (the
       // outline on screen trails a moving hand a little).
       let corners = locked;
       let blob: Blob, full: Blob;
+      if (flip) ({ frame, corners } = await unmirror(frame, corners));
       try {
         if (!d) throw new Error("on the page instead");
         const r = await d.cut(frame, corners, { maxSide: MAX_SIDE[kind], originalSide: ORIGINAL_SIDE, quality: JPEG_QUALITY, settle: kind });
@@ -527,8 +561,8 @@ export function SheetCamera({ open, onClose, onPhoto, onRemove, onEdit, counts, 
         full = r.original ?? r.photo;
       } catch {
         corners = null;
-        full = blob = await toJpeg(v, v.videoWidth, v.videoHeight, ORIGINAL_SIDE);
-        if (MAX_SIDE[kind] < ORIGINAL_SIDE) blob = await toJpeg(v, v.videoWidth, v.videoHeight, MAX_SIDE[kind]);
+        full = blob = await toJpeg(v, v.videoWidth, v.videoHeight, ORIGINAL_SIDE, flip);
+        if (MAX_SIDE[kind] < ORIGINAL_SIDE) blob = await toJpeg(v, v.videoWidth, v.videoHeight, MAX_SIDE[kind], flip);
       }
       setSaveError("");
       if (quick) {
@@ -617,6 +651,11 @@ export function SheetCamera({ open, onClose, onPhoto, onRemove, onEdit, counts, 
     const now = streamRef.current?.getVideoTracks()[0]?.getSettings().deviceId ?? cameraId;
     const i = cameras.findIndex((c) => c.deviceId === now);
     setCameraId(cameras[(i + 1) % cameras.length].deviceId);
+  }
+
+  function toggleFlip() {
+    localStorage.setItem(flipKey(streamRef.current), flip ? "0" : "1");
+    setFlip(!flip);
   }
 
   async function toggleTorch() {
@@ -777,9 +816,9 @@ export function SheetCamera({ open, onClose, onPhoto, onRemove, onEdit, counts, 
       <div className="relative mx-3 mb-3 mt-3 min-h-0 flex-1 overflow-hidden rounded-2xl bg-on-solid/[0.04] sm:mx-5">
         {phoneView && phone && <PhoneLinkPanel phone={phone} noCamera={noCamera} onClose={close} />}
         <video ref={videoRef} playsInline muted disablePictureInPicture disableRemotePlayback
-          className={cn("absolute inset-0 h-full w-full object-contain", (stage !== "live" || phoneView) && "invisible")} />
+          className={cn("absolute inset-0 h-full w-full object-contain", flip && "-scale-x-100", (stage !== "live" || phoneView) && "invisible")} />
 
-        {lockOn && !phoneView && <LockOverlay ref={overlay} video={videoRef} />}
+        {lockOn && !phoneView && <LockOverlay ref={overlay} video={videoRef} flipped={flip} />}
 
         {stage === "live" && !(lockOn && seen.shown) && !phoneView && (
           // Where the paper should sit, shaped like it; the rest dimmed.
@@ -938,6 +977,13 @@ export function SheetCamera({ open, onClose, onPhoto, onRemove, onEdit, counts, 
               title="Admin: save what the camera sees now, to send in when a paper isn't found"
               className="flex size-10 items-center justify-center rounded-full bg-on-solid/10 transition hover:bg-on-solid/20">
               <SaveFrameIcon className="size-5" />
+            </button>
+          )}
+          {stage === "live" && !phoneView && (
+            <button type="button" onClick={toggleFlip} aria-pressed={flip} aria-label="Flip the picture"
+              title="Flip the picture, if the writing reads backwards"
+              className={cn("flex h-10 items-center gap-1.5 rounded-full px-3 text-body-medium transition", flip ? "bg-on-solid/25" : "bg-on-solid/10 hover:bg-on-solid/20")}>
+              <FlipIcon className="size-5" /> Flip
             </button>
           )}
           {cameras.length > 1 && stage === "live" && (

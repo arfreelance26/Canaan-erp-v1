@@ -36,6 +36,9 @@ interface ChatContextType {
   /** A trip sheet the assistant was asked to enter, to be opened on Trip Reconciliation. */
   sheet: GivenSheet | null;
   setSheet: (sheet: GivenSheet | null) => void;
+  /** The trip (its database id) the assistant was asked to invoice, to be opened on Verification & Invoicing. */
+  invoiceTrip: string | null;
+  setInvoiceTrip: (tripId: string | null) => void;
 }
 
 export type GivenSheet = { tripId: string; sheet: AiSheet | null };
@@ -59,6 +62,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [connector, setConnector] = useState(false);
   const [booking, setBooking] = useState<ReadBooking | null>(null);
   const [sheet, setSheet] = useState<GivenSheet | null>(null);
+  const [invoiceTrip, setInvoiceTrip] = useState<string | null>(null);
 
   /** The day of the conversation on screen, and when it last changed. */
   const latest = useRef({ day: "", at: 0 });
@@ -74,6 +78,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setConnector(false);
       setBooking(null);
       setSheet(null);
+      setInvoiceTrip(null);
       setHydrated(true);
       return;
     }
@@ -127,7 +132,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   return (
     <ChatContext.Provider
-      value={{ enabled, connector, isOpen, toggle, close, messages, setMessages, clearMessages, booking, setBooking, sheet, setSheet }}
+      value={{ enabled, connector, isOpen, toggle, close, messages, setMessages, clearMessages, booking, setBooking, sheet, setSheet, invoiceTrip, setInvoiceTrip }}
     >
       {children}
     </ChatContext.Provider>

@@ -96,8 +96,10 @@ def test_filling_forms_is_offered_to_the_roles_that_have_the_form(api_as, google
     booker, other, sheet = ({t["name"]: t for t in asked["tools"]} for asked in google.asked)
     assert booker["fill_booking"]["parameters"]["required"] == ["details"] and "fill_trip_sheet" not in booker
     assert not {"fill_booking", "fill_trip_sheet"} & set(other)
+    assert other["fill_invoice"]["parameters"]["required"] == ["trip"] and "fill_invoice" not in {**booker, **sheet}
     told = [t["system_instruction"] for t in google.asked]
     assert ["Booking a trip:" in t for t in told] == [True, False, False] and ["Entering a trip sheet:" in t for t in told] == [False, False, True]
+    assert ["Verifying or invoicing a trip:" in t for t in told] == [False, True, False]
     assert all(OFF_TOPIC in t for t in told)
     form = sheet["fill_trip_sheet"]["parameters"]
     assert form["required"] == ["trip"] and {"start_km", "toll_charges", "diesel"} <= set(form["properties"])
@@ -156,7 +158,7 @@ def test_an_admin_has_the_connectors_tools_and_its_rules(api, google):
     assert api.get("/ai-chat/status") == {"enabled": True, "connector": True}
     ask(api, tools=["get_trips"], pages={"/trips/assign": "Assign Trips"})
     sent = google.asked[0]
-    assert {t["name"] for t in sent["tools"]} == {*TOOLS, *WRITE_TOOLS, "fill_booking"} - {"apply_change"}
+    assert {t["name"] for t in sent["tools"]} == {*TOOLS, *WRITE_TOOLS, "fill_booking", "fill_invoice"} - {"apply_change"}
     assert OFF_TOPIC in sent["system_instruction"] and "virtual admin" in sent["system_instruction"]
     assert "apply_change" not in json.dumps(sent) and "open_page" not in json.dumps(sent)
     assert len(json.dumps(sent["tools"], ensure_ascii=False)) < 23_000          # every request pays for these
@@ -212,6 +214,7 @@ def test_a_new_trip_is_booked_on_its_form(api, google):
         reply = use(api, "prepare_change", failed=True, action=action, body="{}")
         assert "fill_booking" in reply["text"] and "change" not in reply
     assert "Reload" in use(api, "fill_booking", failed=True, details="x")["text"]
+    assert "Reload" in use(api, "fill_invoice", failed=True, trip="TRP-1")["text"]
     ask(api)
     assert "Booking a trip:" in google.asked[0]["system_instruction"]
 

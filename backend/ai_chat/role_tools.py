@@ -25,7 +25,7 @@ import models
 from ai_chat import role_edits
 from ai_chat.connector import MAX_RESULT, briefly, described, given
 from ai_chat.pages import opens
-from ai_chat.tools import FILL_BOOKING, FILL_SHEET, IST, form_tools
+from ai_chat.tools import FILL_BOOKING, FILL_INVOICE, FILL_SHEET, IST, form_tools
 from database import SessionLocal
 from mcp_server import protocol
 from mcp_server import tools as shared
@@ -327,9 +327,10 @@ def _run_here(role: str) -> dict[str, Tool]:
 
 
 def names_for(role: str) -> list[str]:
-    """Every tool this role has, the two that fill in a form included."""
+    """Every tool this role has, the ones that fill in a form included."""
     return [*_run_here(role), *([FILL_BOOKING["name"]] if opens(role, "/trips/assign") else []),
-            *([FILL_SHEET["name"]] if opens(role, "/trips/reconciliation") else [])]
+            *([FILL_SHEET["name"]] if opens(role, "/trips/reconciliation") else []),
+            *([FILL_INVOICE["name"]] if opens(role, "/trips/verification") else [])]
 
 
 def tools_for(role: str, pages: dict[str, str]) -> list[dict]:

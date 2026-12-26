@@ -5,6 +5,7 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { tripsApi, driversApi, trucksApi, customersApi, editApprovalsApi, deletionApprovalsApi, type TripEditEventRow } from "@/lib/api";
 import { tripMatchesSearch, useGlobalSearchQuery, containerRef } from "@/lib/trip-search";
 import { useAuth } from "@/context/AuthContext";
+import { useChat } from "@/context/ChatContext";
 import type { EditApprovalRequest } from "@/types/edit-approval";
 import { GenerateInvoiceDialog, type InvoiceType, type InvoiceFormData } from "@/components/trips/GenerateInvoiceDialog";
 import type { Trip } from "@/types/trip";
@@ -335,11 +336,14 @@ export default function TripVerificationPage() {
         setWaivedIds((prev) => new Set([...prev, verifyTrip.id]));
       }
       setVerifyTrip(null);
+      const toInvoice = !updated.invoiceWaived && !updated.isInvoiced;
       showSuccess(
         updated.invoiceWaived
           ? "Trip verified — this trip isn't invoiced, so it was automatically marked Waived Invoice."
+          : toInvoice ? "Trip verified. Its invoice is filled in: check it, then generate it."
           : "Trip verified successfully."
       );
+      if (toInvoice) await openInvoice(updated.id);
     } catch (err: unknown) { showError(err instanceof Error ? err.message : "Failed to verify trip."); }
   }
 
@@ -385,6 +389,37 @@ export default function TripVerificationPage() {
   }
 
   // ── Invoice handlers ───────────────────────────────────────────────────────
+  /** The trip, its sheet and closing as they are now, put on the page: the hire can change up to and while verifying. */
+  async function freshTrip(tripId: string): Promise<Trip> {
+    const [trip, sheet, closure] = await Promise.all([tripsApi.get(tripId), tripsApi.getSheet(tripId), tripsApi.getClosure(tripId)]);
+    if (sheet) setSheets((prev) => new Map(prev).set(tripId, sheet));
+    if (closure) setClosures((prev) => new Map(prev).set(tripId, closure));
+    setTrips((prev) => prev.map((t) => (t.id === tripId ? { ...t, ...trip } : t)));
+    return trip;
+  }
+
+  /** A new invoice, filled in by the ERP's rules (lib/invoice-rules.ts). */
+  async function openInvoice(tripId: string) {
+    try {
+      const trip = await freshTrip(tripId);
+      setInvoiceDialog({ trip, savedInvoice: null });
+    } catch (err: unknown) { showError(err instanceof Error ? err.message : "Couldn't open this trip's invoice."); }
+  }
+
+  // The assistant was asked for a trip's invoice: verified, the invoice opens; else its verification, and the invoice after it.
+  // It waits for the page's data, as the customer decides the invoice type.
+  const { invoiceTrip, setInvoiceTrip } = useChat();
+  useEffect(() => {
+    if (!invoiceTrip || loading) return;
+    setInvoiceTrip(null);
+    freshTrip(invoiceTrip)
+      .then((trip) => {
+        if (trip.verificationStatus === "verified") { setVerifyTrip(null); setInvoiceDialog({ trip, savedInvoice: null }); }
+        else { setInvoiceDialog(null); setVerifyTripReadOnly(false); setVerifyTrip(trip); }
+      })
+      .catch((err: unknown) => showError(err instanceof Error ? err.message : "Couldn't open this trip."));
+  }, [invoiceTrip, loading]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function handleInvoiceSubmit(data: InvoiceFormData, invoiceType: InvoiceType) {
     if (!invoiceDialog) return;
     const { trip } = invoiceDialog;
@@ -956,7 +991,7 @@ export default function TripVerificationPage() {
                             <span className="text-caption-1-semibold text-purple-text">Invoice Waived</span>
                             <button
                               type="button"
-                              onClick={() => setInvoiceDialog({ trip, savedInvoice: null })}
+                              onClick={() => void openInvoice(trip.id)}
                               className="rounded-lg bg-purple-solid px-3 py-1.5 text-caption-1-semibold text-on-solid hover:bg-purple-solid-hover"
                             >
                               GENERATE INVOICE
@@ -970,7 +1005,7 @@ export default function TripVerificationPage() {
                           <div className="flex flex-col gap-1">
                             <button
                               type="button"
-                              onClick={() => setInvoiceDialog({ trip, savedInvoice: null })}
+                              onClick={() => void openInvoice(trip.id)}
                               className="rounded-lg bg-purple-solid px-3 py-1.5 text-caption-1-semibold text-on-solid hover:bg-purple-solid-hover"
                             >
                               GENERATE INVOICE

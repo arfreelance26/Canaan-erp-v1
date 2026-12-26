@@ -1,5 +1,5 @@
-"""Paste booking details (Assign Trip) and Upload trip sheet (Trip Sheet Register):
-see ai_fill/. These read, match and offer; the forms' own endpoints save. Only
+"""Paste booking details (Assign Trip), Upload trip sheet (Trip Sheet Register) and an
+invoice's services (Verification & Invoicing): see ai_fill/. These read, match and offer; the forms' own endpoints save. Only
 "book the others the same" saves here, through routers.trips.create_trip."""
 import re
 from datetime import datetime, timedelta, timezone
@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 import models
-from ai_fill import booking, gemini, same, sheet
+from ai_fill import booking, gemini, invoice, same, sheet
 from ai_fill.gemini import AiError, Picture
 from database import get_db
 from routers.files import _sniff_mime
@@ -20,6 +20,7 @@ router = APIRouter(prefix="/ai-fill", tags=["AI fill"])
 
 BOOKERS = ("Commercial Manager", "Assistant Commercial Manager")
 REGISTER = ("Trip Sheet Register",)
+BILLING = ("Accounts",)
 MAX_PICTURES = 8
 MAX_BYTES = 13 * 1024 * 1024        # all together: Google takes 20 MB as base64
 MAX_PAPERS = 16                     # a trip's own saved papers are small, so more of them fit
@@ -68,13 +69,13 @@ def _pages(data: bytes, name: str) -> list[Picture]:
         raise HTTPException(415, "This PDF can't be opened.") from exc
 
 
-def _within_limits(db: Session, user: TokenUser) -> None:
+def _within_limits(db: Session, user: TokenUser, kinds: tuple[str, ...] = ("booking", "sheet"), hourly: int | None = None) -> None:
     if not gemini.enabled():
         raise HTTPException(503, "Reading with AI isn't switched on. Fill in the form by hand.")
     R = models.AiRead                    # the assistant's chat has its own limits (routers/ai_chat.py)
-    if db.query(R.id).filter(R.kind != "chat", R.staff_id == user.id, R.staff_name == user.name, R.created_at > _now() - timedelta(hours=1)).count() >= gemini.HOURLY_READS:
+    if db.query(R.id).filter(R.kind.in_(kinds), R.staff_id == user.id, R.staff_name == user.name, R.created_at > _now() - timedelta(hours=1)).count() >= (hourly or gemini.HOURLY_READS):
         raise HTTPException(429, "You've used this many times in the last hour. Wait a little, or fill in the form by hand.")
-    if db.query(R.id).filter(R.kind != "chat", R.created_at > _now() - timedelta(days=1)).count() >= gemini.daily_reads():
+    if db.query(R.id).filter(R.kind.in_(kinds), R.created_at > _now() - timedelta(days=1)).count() >= gemini.daily_reads():
         raise HTTPException(429, "Today's limit for reading with AI is used up. Fill in the form by hand.")
 
 
@@ -464,3 +465,43 @@ def picture(file_id: int, db: Session = Depends(get_db), user: TokenUser = Depen
     if row is None or not has_role(user, ("Admin", *(BOOKERS if row.kind == "booking" else REGISTER))):
         raise HTTPException(404, "Picture not found")
     return Response(row[0].data, media_type=row[0].mime, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"})
+
+
+# ── Invoice ─────────────────────────────────────────────────────────────────
+
+class InvoiceFor(BaseModel):
+    invoice_type: Literal[invoice.TYPES]
+
+
+@router.post("/invoices/{trip_id}", dependencies=[Depends(require_roles(*BILLING))])
+def pick_services(trip_id: int, body: InvoiceFor, db: Session = Depends(get_db), user: TokenUser = Depends(get_current_user)):
+    """The services to add to this trip's new invoice, beside those preset for its type. Saves no invoice.
+    The same trip with nothing changed gets the same answer, without asking again."""
+    trip = db.query(models.Trip).filter(models.Trip.id == trip_id, models.Trip.deleted_at.is_(None)).first()
+    if trip is None:
+        raise HTTPException(404, "Trip not found")
+    if trip.sheet is None:
+        raise HTTPException(409, "This trip's sheet isn't entered yet.")
+    if trip.is_invoiced:
+        raise HTTPException(409, "This trip is already invoiced.")
+    seen = invoice.look(db, trip, body.invoice_type)
+    question, said = seen["question"], {}
+    if question and gemini.enabled():
+        R = models.AiRead
+        before = db.query(R).filter(R.kind == "invoice", R.trip_id == trip_id, R.status == "done", R.source_text == question).order_by(R.id.desc()).first()
+        if before is not None:
+            said = before.said
+        else:
+            _within_limits(db, user, ("invoice",), gemini.HOURLY_INVOICES)
+            row_id = _begin(db, user, "invoice", [], source_text=question, trip_id=trip_id).id
+            db.commit()
+            reading = _asked(db, row_id, lambda: invoice.choose(question))
+            row = db.get(R, row_id)
+            _keep(row, reading)
+            row.said, row.status, row.closed_at = reading.data, "done", _now()
+            said = reading.data
+            db.commit()
+            db.expire_all()
+            seen = invoice.look(db, db.get(models.Trip, trip_id), body.invoice_type)     # as it is now: it may have changed while waiting
+    picks = invoice.check(said, seen)
+    return {"services": picks, "not_billed": invoice.not_billed(seen, picks)}

@@ -1,3 +1,4 @@
+import { roundGrandTotal } from "@/lib/invoice-rules";
 import type { Trip } from "@/types/trip";
 import type { TripClosureData } from "@/types/trip-closure";
 import type { TripSheetData } from "@/types/trip-sheet";
@@ -56,13 +57,6 @@ function n(v: string): number { return parseFloat(v) || 0; }
 
 function fmt(v: number): string {
   return v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-// Grand Total rounded half-DOWN to the nearest rupee (fraction > 0.5 rounds up,
-// fraction <= 0.5 rounds down). e.g. 46,020.60 → 46,021 ; 46,020.50 → 46,020.
-function roundGrandTotal(x: number): number {
-  const cents = Math.round(x * 100) / 100;
-  return Math.ceil(cents - 0.5);
 }
 
 function fmtInt(v: number): string {

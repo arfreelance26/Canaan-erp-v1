@@ -7,12 +7,13 @@ who is signed in here. Three differences:
   button, and only the Admin's own press (or "yes") saves it: routers/ai_chat.py save.
   So nothing the AI says or reads in a record can change the ERP by itself.
 - A new trip isn't saved from a card: fill_booking opens the Assign Trips form filled
-  in, as for the Commercial Manager, and it is checked and saved there.
+  in, as for the Commercial Manager, and it is checked and saved there. The same for a
+  new invoice: fill_invoice opens it filled in by the ERP's rules, as for Accounts.
 - Tools and answers are written more briefly, as every request pays for them again."""
 import json
 from functools import lru_cache
 
-from ai_chat.tools import ANSWERS, BOOKING, FILL_BOOKING, ONLY_WORK, WHO, ending
+from ai_chat.tools import ANSWERS, BOOKING, FILL_BOOKING, FILL_INVOICE, ONLY_WORK, WHO, ending
 from mcp_server import protocol
 from mcp_server.changes import WRITE_TOOLS, ApplyArgs, apply_change
 from mcp_server.erp import Erp
@@ -53,7 +54,9 @@ Common actions: PUT /trips/{trip_id} (edit), DELETE /trips/{trip_id}, POST /trip
 Trip sheet: start_trip_sheet with the trip ID (ask if missing) and follow its steps. Read photos given here; driver_photo=true gets the one the driver sent.
 
 Never mention tool names, action names, ids or JSON.""" + BOOKING + """
-- This is the only way to book a new trip: it opens the booking form filled in, for them to check and save there. No card, no look-ups first unless they refer to an earlier trip."""
+- This is the only way to book a new trip: it opens the booking form filled in, for them to check and save there. No card, no look-ups first unless they refer to an earlier trip.
+
+A trip's new invoice: call fill_invoice with the trip ID (ask if missing), no look-ups first. The ERP's rules choose the type, charges and tax; never choose or work them out yourself. Not verified yet: it opens the verification first. Never prepare a new invoice as a card."""
 
 # Explained once above instead of in every tool.
 _EXPLAINED = {"limit", "offset", "date_from", "date_to"}
@@ -86,7 +89,7 @@ def _field(name: str, schema: dict) -> dict:
 @lru_cache(maxsize=1)
 def tools() -> list[dict]:
     """In Gemini's shape. The same on every request, so Google can reuse them at a lower price."""
-    return described(t for name, t in {**TOOLS, **WRITE_TOOLS}.items() if name != SAVE) + [FILL_BOOKING]
+    return described(t for name, t in {**TOOLS, **WRITE_TOOLS}.items() if name != SAVE) + [FILL_BOOKING, FILL_INVOICE]
 
 
 def described(some) -> list[dict]:
@@ -133,7 +136,7 @@ def briefly(node):
 
 async def run(erp: Erp, name: str, arguments: dict) -> dict:
     """{text: for the AI, failed, rows?, change?: the card to show, image?}."""
-    if name == FILL_BOOKING["name"]:                    # run by the browser: only a page open since before this gets here
+    if name in (FILL_BOOKING["name"], FILL_INVOICE["name"]):                    # run by the browser: only a page open since before this gets here
         return {"text": "Reload the ERP's page, then ask again.", "failed": True}
     if name == PREPARE and " ".join(str(arguments.get("action")).split()) == BOOK:
         return {"text": "A new trip is booked with fill_booking.", "failed": True}

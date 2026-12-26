@@ -1,5 +1,11 @@
 <IfModule mod_headers.c>
     Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://erpbackend.canaanglobalinternational.com https://awsbackend.canaanglobalinternational.com https://images.unsplash.com https://*.amazonaws.com https://*.cloudfront.net https://tile.openstreetmap.org; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' blob: https://erpbackend.canaanglobalinternational.com https://awsbackend.canaanglobalinternational.com wss://erpbackend.canaanglobalinternational.com wss://awsbackend.canaanglobalinternational.com https://fonts.googleapis.com https://fonts.gstatic.com; media-src 'self' https://erpbackend.canaanglobalinternational.com https://awsbackend.canaanglobalinternational.com; worker-src 'self' blob:; frame-src 'self' blob: https://erpbackend.canaanglobalinternational.com https://awsbackend.canaanglobalinternational.com; object-src 'self' blob: https://erpbackend.canaanglobalinternational.com https://awsbackend.canaanglobalinternational.com; base-uri 'self'; form-action 'self';"
+
+    # Snap To Fill needs the camera. The hosting switches it off for every site
+    # (camera=()), so its header is replaced: camera for this site only, the rest
+    # stays off. Both lines are needed: Apache keeps two lists of headers.
+    Header onsuccess unset Permissions-Policy
+    Header always set Permissions-Policy "camera=(self), microphone=(), geolocation=(), interest-cohort=()"
 </IfModule>
 
 # Handle Next.js static export trailing slash routing

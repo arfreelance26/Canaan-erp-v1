@@ -66,6 +66,10 @@ Entering a trip sheet: call fill_trip_sheet with the trip ID (ask if missing) an
 - Photos were read but the trip wasn't known, and they now name it: call it with just the trip ID."""
 
 
+INVOICE = """
+
+Verifying or invoicing a trip: call fill_invoice with the trip ID (ask if missing). The ERP's rules choose the invoice type, charges and tax; never choose, work out or advise a type or amount yourself. If the trip isn't verified it opens the verification first. They verify and generate it themselves; you can't."""
+
 EDITS = """
 
 Changing something: call prepare_edit. It shows them a card with a Save button; only their press saves.
@@ -98,6 +102,10 @@ FILL_SHEET = _tool("fill_trip_sheet", "Opens a trip's sheet on Trip Reconciliati
                    remarks=_TEXT)
 FILL_SHEET["parameters"]["required"] = ["trip"]
 
+FILL_INVOICE = _tool("fill_invoice", "Opens a trip's invoice on Verification & Invoicing, filled in, for the person to check and generate; if the trip isn't verified yet, its verification. It saves nothing itself.",
+                     trip={**_TEXT, "description": "Trip ID, e.g. TRP-3152."})
+FILL_INVOICE["parameters"]["required"] = ["trip"]
+
 
 def ending(role: str) -> str:
     """What changes from person to person and day to day: always last."""
@@ -105,13 +113,13 @@ def ending(role: str) -> str:
 
 
 def system(role: str, names: list[str]) -> str:
-    return (WHO + ONLY_WORK + FACTS + ANSWERS + (EDITS if "prepare_edit" in names else NO_EDITS) + (BOOKING + FREE if FILL_BOOKING["name"] in names else "") + (SHEET if FILL_SHEET["name"] in names else "")
+    return (WHO + ONLY_WORK + FACTS + ANSWERS + (EDITS if "prepare_edit" in names else NO_EDITS) + (BOOKING + FREE if FILL_BOOKING["name"] in names else "") + (SHEET if FILL_SHEET["name"] in names else "") + (INVOICE if FILL_INVOICE["name"] in names else "")
             + ending(role))
 
 
 def form_tools(names: list[str], pages: dict[str, str]) -> list[dict]:
     """The form-filling this person's role has, and `open_page` for the pages they can open."""
-    out = [t for t in (FILL_BOOKING, FILL_SHEET) if t["name"] in names]
+    out = [t for t in (FILL_BOOKING, FILL_SHEET, FILL_INVOICE) if t["name"] in names]
     if pages:
         opener = _tool("open_page", "Opens a page of the ERP, when they ask for it or agree to it.",
                        page={"type": "string", "enum": list(pages)})

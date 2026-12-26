@@ -244,6 +244,7 @@ NOT_WORK = frozenset({
     "POST /ai-fill/sheets/{trip_id}",
     "POST /ai-fill/sheets",
     "POST /ai-fill/sheets/reads/{read_id}/match",
+    "POST /ai-fill/invoices/{trip_id}",
     # Asking the assistant only looks things up. What it saves goes through the ERP's own
     # endpoint, which is counted as the Admin's work there.
     "POST /ai-chat/turn",
@@ -546,6 +547,7 @@ NOT_WORK_NAMES = {
     "POST /ai-fill/sheets/{trip_id}": "Trip sheet photos read with AI",
     "POST /ai-fill/sheets": "Trip sheet and bills read with AI",
     "POST /ai-fill/sheets/reads/{read_id}/match": "Trip sheet reading matched to its trip",
+    "POST /ai-fill/invoices/{trip_id}": "Invoice services chosen by AI",
     "POST /ai-chat/turn": "Assistant asked",
     "POST /ai-chat/tool": "Assistant looked something up",
     "POST /ai-chat/changes/{change_id}/save": "Saved a change from the assistant",

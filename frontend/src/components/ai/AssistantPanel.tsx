@@ -35,6 +35,7 @@ const SUGGESTIONS = [
   { text: "How much work is waiting for me?", page: "/trips/reconciliation" },
   { text: "Enter a trip sheet", page: "/trips/reconciliation" },
   { text: "How much work is waiting for me?", page: "/trips/verification" },
+  { text: "Make a trip's invoice", page: "/trips/verification" },
   { text: "Which detention charges are unpaid?", page: "/finance/customer-detention" },
   { text: "Which truck documents expire this month?", page: "/maintenance/compliance" },
   { text: "Which maintenance jobs are active?", page: "/maintenance/active" },
@@ -153,7 +154,7 @@ function ChatEntry({ message, ...actions }: { message: ChatMessage } & ChangeAct
 /** The assistant's chat (shadcn/ui's AI chat: ui.shadcn.com/docs/ai-elements). */
 export function AssistantPanel() {
   const { user } = useAuth();
-  const { enabled, connector, isOpen, close, messages, setMessages, clearMessages, setBooking, setSheet } = useChat();
+  const { enabled, connector, isOpen, close, messages, setMessages, clearMessages, setBooking, setSheet, setInvoiceTrip } = useChat();
   const { settings } = useJoshine(user?.id);
   const router = useRouter();
   const fade = useScrollFade();
@@ -252,6 +253,7 @@ export function AssistantPanel() {
         photosOf: (messageId) => sentPhotos.current.get(messageId) ?? [],
         onBooking: setBooking,
         onSheet: setSheet,
+        onInvoice: setInvoiceTrip,
         onSteps: (s) => { steps = s; update(); },
         onAnswer: (a) => { answer = a; update(); },
         onOpenPage: (href) => {

@@ -2,6 +2,7 @@
  * Centralized API client — all calls to the FastAPI backend go through here.
  * Transforms snake_case backend responses to the camelCase frontend types.
  */
+import type { ServicePicks } from "@/lib/invoice-rules";
 import type { PreparedChange } from "@/lib/ai/erpAgent";
 import { previewQuery } from "@/lib/celebration-preview";import type { AdBlueLog } from "@/types/adblue-log";
 import type { Truck } from "@/types/truck";
@@ -9054,6 +9055,18 @@ export const aiFillApi = {
   /** The same papers, now that the trip is known. */
   matchPapers: (readId: number, trip: string) =>
     rawReq<any>(`/ai-fill/sheets/reads/${readId}/match`, { method: "POST", body: JSON.stringify({ trip }) }).then(toAiPapers),
+  /** The services of SAC Code Management to add to a trip's new invoice, beside those preset for its type. Free when asked again with nothing changed. */
+  pickServices: async (tripId: string, invoiceType: string): Promise<ServicePicks> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooSlow = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Choosing the services took too long.")), 30_000); });
+    try {
+      const r = await Promise.race([rawReq<any>(`/ai-fill/invoices/${tripId}`, { method: "POST", body: JSON.stringify({ invoice_type: invoiceType }) }), tooSlow]);
+      return {
+        services: r.services.map((s: any) => ({ sacId: String(s.sac_id), description: s.description, amount: String(Number(s.amount)), why: s.why })),
+        notBilled: r.not_billed.map((c: any) => ({ name: c.name, amount: Number(c.amount) })),
+      };
+    } finally { clearTimeout(timer); }
+  },
   /** A picture that was given with a message. */
   file: async (id: number): Promise<Blob> => {
     const res = await fetch(`${BASE}/ai-fill/files/${id}`, { headers: authHeaders() });

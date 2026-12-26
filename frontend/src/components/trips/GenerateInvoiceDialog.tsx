@@ -11,10 +11,11 @@ import type { Truck } from "@/types/truck";
 import type { Customer } from "@/types/customer";
 import type { TripClosureData } from "@/types/trip-closure";
 import type { SacCode } from "@/types/sac-code";
-import { sacCodesApi, tripsApi } from "@/lib/api";
+import { aiFillApi, sacCodesApi, tripsApi } from "@/lib/api";
 import { todayIst } from "@/lib/format-date";
 import { useFormDraft, clearFormDraft } from "@/hooks/useFormDraft";
-import { HALT_EXPENSE, haltBilledOn, haltPayFromClosure } from "@/lib/halt-pay";
+import { haltBilledOn, haltPayFromClosure } from "@/lib/halt-pay";
+import { OWN_BILL_TO, OWN_GSTIN, billedToSelf, chargesKey, getLinkedExpenseValue, haltSacFor, invoiceChecks, invoiceTypeFor, isBlankService, lineFor, linesFor, roundGrandTotal, whyPicked, withLiveHire, withPicks, withoutPicks, type ServicePicks } from "@/lib/invoice-rules";
 
 export const INVOICE_TYPES = ["Bill of Supply", "Transport Memo", "Tax Invoice"] as const;
 export type InvoiceType = (typeof INVOICE_TYPES)[number];
@@ -85,25 +86,9 @@ function numberToWords(amount: number): string {
   return result + " Only";
 }
 
-// Round the Grand Total half-DOWN to the nearest rupee:
-//   46,020.60 → 46,021   (fraction > 0.5 rounds up)
-//   46,020.50 → 46,020   (fraction = 0.5 rounds down)
-//   46,020.40 → 46,020   (fraction < 0.5 rounds down)
-// Normalise float noise to 2 dp first, then Math.ceil(x - 0.5).
-export function roundGrandTotal(x: number): number {
-  const cents = Math.round(x * 100) / 100;
-  return Math.ceil(cents - 0.5);
-}
-
 const emptyService = (): ServiceLine => ({
   descriptionOfService: "", sacCode: "", sacId: "", gstRate: "", quantity: "", rate: "",
 });
-
-// A service line the user hasn't touched yet — used so newly added SAC/hint lines
-// fill the empty default line (Service 1) instead of appending an empty Service 1.
-const isBlankService = (s: ServiceLine): boolean =>
-  !s.descriptionOfService.trim() && !s.sacCode.trim() &&
-  !s.gstRate.trim() && !s.quantity.trim() && !s.rate.trim();
 
 function emptyForm(): InvoiceFormData {
   return {
@@ -139,31 +124,6 @@ import type { TripSheetData } from "@/types/trip-sheet";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { INVOICE_HINTS_KEY, type InvoiceHint } from "@/components/trips/VerifyTripDialog";
 
-// Maps each admin-configured expense heading → the TripSheet field that holds its value
-const EXPENSE_TO_SHEET_FIELD: Partial<Record<string, keyof TripSheetData>> = {
-  "Hire Amount":                   "hireAmount",
-  "Lift On / Off":                 "liftOnOffExpense",
-  "Weight Sheet Expense":          "weightSheetExpense",
-  // Party (customer-caused) halt only — the company's own halt is our expense,
-  // not something to bill the customer for.
-  "Halt Pay":                      "partyHaltPay",
-  "Port Pass Expense":             "portPassExpense",
-  "Mamol Expense":                 "mamolExpense",
-  "Claimable Mamol Expense":       "claimableMamolExpense",
-  "Crane Operator":                "craneOperatorExpense",
-  "Parking":                       "parkingExpense",
-  "Toll Charges":                  "tollCharges",
-  "Other Expenses (Additional)":   "otherExpenses",
-};
-
-function getLinkedExpenseValue(linkedExpense: string | undefined, sheet: TripSheetData | undefined): string {
-  if (!linkedExpense || !sheet) return "";
-  const field = EXPENSE_TO_SHEET_FIELD[linkedExpense];
-  if (!field) return "";
-  const val = sheet[field];
-  return typeof val === "string" ? val : "";
-}
-
 type Props = {
   open: boolean;
   trip: Trip | null;
@@ -177,7 +137,8 @@ type Props = {
   savedInvoice?: Partial<InvoiceFormData>;
 };
 
-export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, truck, onClose, onSubmit, savedInvoice }: Props) {
+export function GenerateInvoiceDialog({ open, trip, closure, sheet: savedSheet, customer, truck, onClose, onSubmit, savedInvoice }: Props) {
+  const sheet = useMemo(() => withLiveHire(trip, savedSheet), [trip, savedSheet]);
   const [sacCodes, setSacCodes] = useState<SacCode[]>([]);
   const [invoiceHints, setInvoiceHints] = useState<InvoiceHint[]>([]);
   const [showSacTable, setShowSacTable] = useState(false);
@@ -192,17 +153,16 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
         : trip.containerNumber ?? "";
 
     const billToVal = customer?.name ?? trip.customCustomerName ?? trip.billTo ?? "";
-    const isSelf = trip.billTo === "SELF/CGI";
-    const isGta = customer?.isGta === "Yes";
-    const invoiceType = isSelf ? "Transport Memo" : isGta ? "Bill of Supply" : "Tax Invoice";
+    const isSelf = billedToSelf(trip);
+    const invoiceType = invoiceTypeFor(trip, customer).type;
 
     const base: InvoiceFormData = {
       ...emptyForm(),
       invoiceDate: todayIst(),
       bookingReferenceNo: trip.bookingReferenceNo ?? "",
       tripSheetNo: sheet?.tripSheetNo ?? "",
-      billTo: isSelf ? "Canaan Global International, Puthukottai, Tuticorin, Tamil Nadu, India." : billToVal,
-      gstNumber: isSelf ? "33AAJFC9781F1Z8" : (customer?.gstin ?? ""),
+      billTo: isSelf ? OWN_BILL_TO : billToVal,
+      gstNumber: isSelf ? OWN_GSTIN : (customer?.gstin ?? ""),
       containerType: trip.containerSpecification ?? "",
       shippingLine: trip.shippingLine ?? "",
       vesselName: trip.vesselName ?? "",
@@ -248,7 +208,8 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
   ];
   const [extraCharges, setExtraCharges] = useState<ExtraChargeLine[]>(buildExtraCharges);
 
-  const draftKey = `erp_invoice_draft_${trip?.id ?? "none"}`;
+  // A draft from before the hire, a charge or the type changed isn't brought back.
+  const draftKey = `erp_invoice_draft_${trip?.id ?? "none"}_${invoiceTypeFor(trip, customer).type}_${chargesKey(sheet)}`;
   useFormDraft(draftKey, open && !savedInvoice, form, setForm);
 
   useEffect(() => {
@@ -300,19 +261,8 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
       if (services.length === 0) services = [emptyService()];
 
       // Add lines for the new invoice type.
-      const toAdd = sacCodes.filter((sc) => sc.autoPopulateInvoiceType === currentType);
-      for (const sc of toAdd) {
-        const sacId = String(sc.id);
-        if (services.some((s) => s.sacId === sacId)) continue;
-        const linkedVal = getLinkedExpenseValue(sc.linkedExpense, sheet);
-        const line: ServiceLine = {
-          descriptionOfService: sc.description,
-          sacCode: sc.code,
-          sacId,
-          gstRate: parseFloat(sc.gstRate) > 0 ? sc.gstRate : "",
-          quantity: "1",
-          rate: linkedVal && parseFloat(linkedVal) > 0 ? linkedVal : "",
-        };
+      for (const line of linesFor(currentType, sacCodes, sheet)) {
+        if (services.some((s) => s.sacId === line.sacId)) continue;
         const blankIdx = services.findIndex(isBlankService);
         if (blankIdx >= 0) {
           services = services.map((s, i) => (i === blankIdx ? line : s));
@@ -324,6 +274,40 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
     });
 
     lastAutoPopType.current = currentType;
+  }, [open, sacCodes, form.invoiceType]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Beside the preset lines above, the other services this trip has to be billed for, chosen from the SAC codes.
+  const [picks, setPicks] = useState<ServicePicks | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [pickFailed, setPickFailed] = useState("");
+  const pickedType = useRef<InvoiceType | null>(null);
+  useEffect(() => {
+    if (!open) { pickedType.current = null; return; }
+    if (!trip || savedInvoice || !sacCodes.length || pickedType.current === form.invoiceType) return;
+    const type = form.invoiceType;
+    // With the draft: these were added before, so one the person took off isn't put back.
+    const addedKey = (t: InvoiceType) => `${draftKey}_picked_${t}`;
+    if (picks && pickedType.current) {
+      sessionStorage.removeItem(addedKey(pickedType.current));
+      setForm((prev) => {
+        const services = withoutPicks(prev.services, picks);
+        return { ...prev, services: services.length ? services : [emptyService()] };
+      });
+    }
+    pickedType.current = type;
+    setPicks(null);
+    setPickFailed("");
+    setPicking(true);
+    aiFillApi.pickServices(trip.id, type)
+      .then((found) => {
+        if (pickedType.current !== type) return;      // the type was changed, or the form closed, meanwhile
+        setPicks(found);
+        if (sessionStorage.getItem(addedKey(type))) return;
+        sessionStorage.setItem(addedKey(type), "1");
+        setForm((prev) => ({ ...prev, services: withPicks(prev.services, found, sacCodes, type) }));
+      })
+      .catch((err: unknown) => { if (pickedType.current === type) setPickFailed(err instanceof Error ? err.message : "The services couldn't be chosen."); })
+      .finally(() => { if (pickedType.current === type) setPicking(false); });
   }, [open, sacCodes, form.invoiceType]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -379,7 +363,7 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
   const autoInvoiceNo = savedInvoice?.invoiceNo || fetchedInvoiceNo;
 
   const taxSelected = form.gstApplicable === "Yes" || form.igstApplicable === "Yes";
-  const isSelf = trip?.billTo === "SELF/CGI";
+  const isSelf = billedToSelf(trip);
   const isBillOfSupplyLocked = !isSelf && (customer?.isGta === "Yes" || customer?.customerType === "Transports");
   const isRateEditable = trip?.cargoClassification === "OPEN LOAD" || trip?.tripCategory === "RETURN TRIP";
 
@@ -397,8 +381,8 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
       setForm((prev) => ({
         ...prev,
         invoiceType: type,
-        billTo: "Canaan Global International, Puthukottai, Tuticorin, Tamil Nadu, India.",
-        gstNumber: "33AAJFC9781F1Z8",
+        billTo: OWN_BILL_TO,
+        gstNumber: OWN_GSTIN,
         gstApplicable: "No",
         igstApplicable: "No",
       }));
@@ -505,20 +489,11 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
   const haltParts = haltPayFromClosure(closure);
   const partyHaltOwed = Math.round(haltParts.partyPay * 100) / 100;
   const haltOnInvoice = haltBilledOn(form.services, sacCodes);
-  const haltSacs = sacCodes.filter((sc) => sc.linkedExpense === HALT_EXPENSE);
-  const haltSac = haltSacs.find((sc) => sc.autoPopulateInvoiceType === form.invoiceType)
-    ?? haltSacs.find((sc) => !sc.autoPopulateInvoiceType) ?? haltSacs[0];
+  const haltSac = haltSacFor(form.invoiceType, sacCodes);
 
   function addHaltLine() {
     if (!haltSac) return;
-    const line: ServiceLine = {
-      descriptionOfService: haltSac.description,
-      sacCode: haltSac.code,
-      sacId: String(haltSac.id),
-      gstRate: parseFloat(haltSac.gstRate) > 0 ? haltSac.gstRate : "",
-      quantity: "1",
-      rate: String(partyHaltOwed),
-    };
+    const line = lineFor(haltSac, String(partyHaltOwed));
     setForm((prev) => {
       const blank = prev.services.findIndex(isBlankService);
       const services = blank >= 0 ? prev.services.map((s, i) => (i === blank ? line : s)) : [...prev.services, line];
@@ -547,7 +522,10 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
         })),
       ];
       await onSubmit({ ...form, invoiceNo: autoInvoiceNo, services: mergedServices }, form.invoiceType);
-      if (!savedInvoice) clearFormDraft(draftKey);
+      if (!savedInvoice) {
+        clearFormDraft(draftKey);
+        INVOICE_TYPES.forEach((t) => clearFormDraft(`${draftKey}_picked_${t}`));
+      }
     } finally {
       setSaving(false);
     }
@@ -555,10 +533,31 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
 
   if (!trip) return null;
 
+  const suggested = invoiceTypeFor(trip, customer);
+  // Until the SAC codes are in there are no charges to judge yet.
+  const checks = sacCodes.length ? invoiceChecks({ trip, customer, closure, type: form.invoiceType, igst: isIgst, gstNumber: form.gstNumber, lines: form.services, sacCodes }) : [];
+
   return (
     <>
     <Dialog open={open} onClose={onClose} title={`${savedInvoice ? "Edit" : "Generate"} Invoice — ${trip.tripId}`} className="max-w-6xl" tour="generate-invoice">
       <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+
+        {/* What the ERP's rules filled in, and what they can't decide */}
+        {!savedInvoice && (
+          <div role="status" className={`rounded-2xl border px-4 py-3 ${checks.length ? "border-warning-border bg-warning-surface" : "border-success-border bg-success-surface"}`}>
+            <p className="text-body-medium text-text-primary">
+              {form.invoiceType === suggested.type
+                ? <>Filled in as a <span className="text-body-semibold">{suggested.type}</span>: {suggested.why}.</>
+                : <>You changed the type to <span className="text-body-semibold">{form.invoiceType}</span>. The usual one is {suggested.type}: {suggested.why}.</>}
+              {!checks.length && " Look it over, then generate it."}
+            </p>
+            {checks.length > 0 && (
+              <ul className="mt-1.5 list-disc ps-5 text-body-2-regular text-warning-text">
+                {checks.map((c) => <li key={c}>{c}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
 
         {/* Invoice Type + Tax Details */}
         <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
@@ -737,6 +736,18 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
             </div>
           </div>
           <div className="flex flex-col gap-5">
+            {!savedInvoice && (picking || pickFailed || (picks && (picks.services.length > 0 || picks.notBilled.length > 0))) && (
+              <div role="status" className="rounded-xl border border-border-button-default bg-background-secondary-default px-4 py-3 text-body-2-regular text-text-secondary">
+                {picking ? "Choosing this trip's services from the SAC codes…"
+                  : pickFailed ? `${pickFailed} The preset services are filled in; add any others yourself.`
+                  : picks && (
+                    <>
+                      {picks.services.length > 0 && <p>Besides the preset services, {picks.services.length === 1 ? "1 was" : `${picks.services.length} were`} added for this trip. The reason is on each.</p>}
+                      {picks.notBilled.length > 0 && <p>Trip costs left off this invoice: {picks.notBilled.map((c) => `${c.name} ₹${c.amount.toLocaleString("en-IN")}`).join(", ")}.</p>}
+                    </>
+                  )}
+              </div>
+            )}
             {invoiceHints.length > 0 && (
               <div className="rounded-lg border border-warning-border bg-warning-surface p-3 flex flex-col gap-2">
                 <div className="flex items-center justify-between">
@@ -769,6 +780,7 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
 
             {form.services.map((svc, i) => {
               const calc = serviceCalcs[i];
+              const why = whyPicked(svc, picks);
               return (
                 <div key={i} className="relative flex flex-col gap-3 rounded-lg border border-separator-border bg-fill-1 p-4">
                   {form.services.length > 1 && (
@@ -776,7 +788,10 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
                       Remove
                     </button>
                   )}
-                  <span className="text-caption-1-semibold text-text-tertiary">Service {i + 1}</span>
+                  <div className="flex flex-wrap items-center gap-2 pe-16">
+                    <span className="text-caption-1-semibold text-text-tertiary">Service {i + 1}</span>
+                    {why !== undefined && <span className="rounded-full border border-accent-border bg-accent-surface px-2 py-0.5 text-caption-1-medium text-accent-text">Added for this trip{why && `: ${why}`}</span>}
+                  </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <Field label="Description of Service" className="sm:col-span-2">
                       <input
@@ -970,8 +985,8 @@ export function GenerateInvoiceDialog({ open, trip, closure, sheet, customer, tr
             <button type="button" onClick={() => { clearFormDraft(draftKey); onClose(); }} disabled={saving} className="rounded-lg border border-separator-border px-4 py-2 text-body-medium text-text-secondary hover:bg-fill-2 disabled:opacity-50">
               Cancel
             </button>
-            <button type="submit" disabled={saving || (!savedInvoice && !autoInvoiceNo) || (!savedInvoice && grandTotal === 0)} title={!savedInvoice && grandTotal === 0 ? "Grand Total is ₹0 — enter at least one service amount before generating" : undefined} className="rounded-lg bg-purple-solid px-5 py-2 text-body-semibold text-on-solid hover:bg-purple-solid-hover disabled:opacity-50 disabled:cursor-not-allowed">
-              {saving ? (savedInvoice ? "Saving…" : "Generating…") : (!savedInvoice && !autoInvoiceNo) ? "Fetching No…" : (!savedInvoice && grandTotal === 0) ? "Enter Amounts First" : (savedInvoice ? "Save Changes" : "Generate Invoice")}
+            <button type="submit" disabled={saving || picking || (!savedInvoice && !autoInvoiceNo) || (!savedInvoice && grandTotal === 0)} title={!savedInvoice && grandTotal === 0 ? "Grand Total is ₹0 — enter at least one service amount before generating" : undefined} className="rounded-lg bg-purple-solid px-5 py-2 text-body-semibold text-on-solid hover:bg-purple-solid-hover disabled:opacity-50 disabled:cursor-not-allowed">
+              {saving ? (savedInvoice ? "Saving…" : "Generating…") : picking ? "Choosing Services…" : (!savedInvoice && !autoInvoiceNo) ? "Fetching No…" : (!savedInvoice && grandTotal === 0) ? "Enter Amounts First" : (savedInvoice ? "Save Changes" : "Generate Invoice")}
             </button>
           </div>
         </div>

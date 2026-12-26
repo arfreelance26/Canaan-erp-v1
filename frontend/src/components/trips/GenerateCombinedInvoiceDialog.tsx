@@ -11,7 +11,8 @@ import type { SacCode } from "@/types/sac-code";
 import { sacCodesApi, tripsApi } from "@/lib/api";
 import { todayIst } from "@/lib/format-date";
 import { amountToWords } from "@/lib/invoice-builder";
-import { INVOICE_TYPES, roundGrandTotal, type InvoiceType, type ServiceLine } from "./GenerateInvoiceDialog";
+import { EXPENSE_TO_SHEET_FIELD, OWN_BILL_TO, OWN_GSTIN, billedToSelf, getLinkedExpenseValue, invoiceTypeFor, roundGrandTotal } from "@/lib/invoice-rules";
+import { INVOICE_TYPES, type InvoiceType, type ServiceLine } from "./GenerateInvoiceDialog";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { haltBilledOn } from "@/lib/halt-pay";
 
@@ -24,32 +25,6 @@ const emptyService = (): ServiceLine => ({
 const isBlankService = (s: ServiceLine): boolean =>
   !s.descriptionOfService.trim() && !s.sacCode.trim() &&
   !s.gstRate.trim() && !s.quantity.trim() && !s.rate.trim();
-
-// Maps each admin-configured expense heading → the TripSheet field that holds its value
-// (mirrors GenerateInvoiceDialog's EXPENSE_TO_SHEET_FIELD, duplicated here since it isn't exported).
-const EXPENSE_TO_SHEET_FIELD: Partial<Record<string, keyof TripSheetData>> = {
-  "Hire Amount":                   "hireAmount",
-  "Lift On / Off":                 "liftOnOffExpense",
-  "Weight Sheet Expense":          "weightSheetExpense",
-  // Party (customer-caused) halt only — the company's own halt is our expense,
-  // not something to bill the customer for.
-  "Halt Pay":                      "partyHaltPay",
-  "Port Pass Expense":             "portPassExpense",
-  "Mamol Expense":                 "mamolExpense",
-  "Claimable Mamol Expense":       "claimableMamolExpense",
-  "Crane Operator":                "craneOperatorExpense",
-  "Parking":                       "parkingExpense",
-  "Toll Charges":                  "tollCharges",
-  "Other Expenses (Additional)":   "otherExpenses",
-};
-
-function getLinkedExpenseValue(linkedExpense: string | undefined, sheet: TripSheetData | undefined): string {
-  if (!linkedExpense || !sheet) return "";
-  const field = EXPENSE_TO_SHEET_FIELD[linkedExpense];
-  if (!field) return "";
-  const val = sheet[field];
-  return typeof val === "string" ? val : "";
-}
 
 function shortContainerType(spec: string): string {
   if (spec === "20 FT CONTAINER") return "20 FT";
@@ -200,14 +175,13 @@ function countSavedWithServices(trips: Trip[], savedInvoices?: Map<string, Recor
 }
 
 function buildSharedFields(trips: Trip[], customer: Customer | undefined, first?: Record<string, unknown>): SharedFields {
-  const isSelf = trips[0]?.billTo === "SELF/CGI";
-  const isGta = customer?.isGta === "Yes";
-  const invoiceType: InvoiceType = isSelf ? "Transport Memo" : isGta ? "Bill of Supply" : "Tax Invoice";
+  const isSelf = billedToSelf(trips[0]);
+  const invoiceType = invoiceTypeFor(trips[0], customer).type;
   const base: SharedFields = {
     invoiceType,
     invoiceDate: todayIst(),
-    billTo: isSelf ? "Canaan Global International, Puthukottai, Tuticorin, Tamil Nadu, India." : (customer?.name ?? trips[0]?.billTo ?? ""),
-    gstNumber: isSelf ? "33AAJFC9781F1Z8" : (customer?.gstin ?? ""),
+    billTo: isSelf ? OWN_BILL_TO : (customer?.name ?? trips[0]?.billTo ?? ""),
+    gstNumber: isSelf ? OWN_GSTIN : (customer?.gstin ?? ""),
     bankName: "HDFC - 9181 - Shipping",
     branchName: "TUTICORIN",
     accountNumber: "50200037439181",
@@ -301,7 +275,7 @@ export function GenerateCombinedInvoiceDialog({
       .catch(() => setFetchedInvoiceNo(""));
   }, [open, shared.invoiceType, mode]);
 
-  const isSelf = trips[0]?.billTo === "SELF/CGI";
+  const isSelf = billedToSelf(trips[0]);
   const isBillOfSupplyLocked = !isSelf && (customer?.isGta === "Yes" || customer?.customerType === "Transports");
   const taxSelected = shared.gstApplicable === "Yes" || shared.igstApplicable === "Yes";
   const isIgst = shared.igstApplicable === "Yes";
@@ -319,8 +293,8 @@ export function GenerateCombinedInvoiceDialog({
     if (type === "Transport Memo") {
       setShared((prev) => ({
         ...prev, invoiceType: type,
-        billTo: "Canaan Global International, Puthukottai, Tuticorin, Tamil Nadu, India.",
-        gstNumber: "33AAJFC9781F1Z8", gstApplicable: "No", igstApplicable: "No",
+        billTo: OWN_BILL_TO,
+        gstNumber: OWN_GSTIN, gstApplicable: "No", igstApplicable: "No",
       }));
     } else {
       setShared((prev) => ({

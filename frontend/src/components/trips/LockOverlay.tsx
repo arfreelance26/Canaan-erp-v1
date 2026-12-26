@@ -16,7 +16,12 @@ const STEP_MS = 32;      // ... this far apart (each redraw covers the whole pic
  * white once found, green when locked, with the ring that fills up to the photo.
  * It draws itself (no React render per frame), and only while something moves.
  */
-export function LockOverlay({ video, ref }: { video: React.RefObject<HTMLVideoElement | null>; ref: Ref<LockOverlayHandle> }) {
+export function LockOverlay({ video, flipped, ref }: {
+  video: React.RefObject<HTMLVideoElement | null>;
+  /** The picture is shown flipped: so is this, but not the ring and its number. */
+  flipped: boolean;
+  ref: Ref<LockOverlayHandle>;
+}) {
   const svg = useRef<SVGSVGElement>(null);
   const shade = useRef<SVGPathElement>(null);
   const line = useRef<SVGPolygonElement>(null);
@@ -47,7 +52,7 @@ export function LockOverlay({ video, ref }: { video: React.RefObject<HTMLVideoEl
       line.current?.setAttribute("points", p.map((q) => q.join(",")).join(" "));
       shade.current?.setAttribute("d", `M0 0H${box.w}V${box.h}H0Z M${p.map((q) => q.join(" ")).join(" L")} Z`);
       p.forEach((q, i) => { const d = dots.current?.children[i]; d?.setAttribute("cx", String(q[0])); d?.setAttribute("cy", String(q[1])); });
-      ring.current?.setAttribute("transform", `translate(${(p[0][0] + p[1][0] + p[2][0] + p[3][0]) / 4} ${(p[0][1] + p[1][1] + p[2][1] + p[3][1]) / 4})`);
+      ring.current?.setAttribute("transform", `translate(${(p[0][0] + p[1][0] + p[2][0] + p[3][0]) / 4} ${(p[0][1] + p[1][1] + p[2][1] + p[3][1]) / 4})${flipped ? " scale(-1 1)" : ""}`);
     };
     const glide = () => {
       timer = 0;
@@ -100,12 +105,12 @@ export function LockOverlay({ video, ref }: { video: React.RefObject<HTMLVideoEl
       v.removeEventListener("resize", measure);
       api.current.show = () => {};
     };
-  }, [video]);
+  }, [video, flipped]);
 
   const tone = "group-data-[look=locked]:stroke-success-solid group-data-[look=found]:stroke-on-solid group-data-[look=wait]:stroke-warning-solid";
   const dot = "group-data-[look=locked]:fill-success-solid group-data-[look=found]:fill-on-solid group-data-[look=wait]:fill-warning-solid";
   return (
-    <svg ref={svg} className="group pointer-events-none absolute inset-0 h-full w-full" style={{ visibility: "hidden" }} aria-hidden="true">
+    <svg ref={svg} className={cn("group pointer-events-none absolute inset-0 h-full w-full", flipped && "-scale-x-100")} style={{ visibility: "hidden" }} aria-hidden="true">
       <path ref={shade} fillRule="evenodd" className="fill-scrim/45" />
       <polygon ref={line} strokeWidth={3} strokeLinejoin="round"
         className={cn("fill-none group-data-[look=locked]:fill-success-solid/15 group-data-[look=wait]:[stroke-dasharray:8_6]", tone)} />
