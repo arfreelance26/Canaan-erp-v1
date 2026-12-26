@@ -116,9 +116,9 @@ export function NetworkStatus() {
         className="group relative flex h-10 items-center justify-center rounded-full border border-separator-border bg-background-primary-default shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] transition duration-300 hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] focus:outline-none focus:ring-4 focus:ring-accent-solid/10 px-2.5 gap-1.5"
       >
         <Icon className={cn("h-4 w-4 transition-transform duration-300", look.tone, down && "animate-pulse")} />
-        <span className={cn("hidden whitespace-nowrap text-[12px] font-semibold lg:inline", look.tone)}>
+        <span className={cn("hidden whitespace-nowrap text-[12px] font-semibold @3xl/page:inline", look.tone)}>
           {look.label}
-          {net.latency != null && !down && <span className="hidden font-medium tabular-nums text-text-secondary xl:inline"> · {net.latency} ms</span>}
+          {net.latency != null && !down && <span className="hidden font-medium tabular-nums text-text-secondary @5xl/page:inline"> · {net.latency} ms</span>}
         </span>
         <span className={cn("h-1.5 w-1.5 rounded-full", look.dot)} />
       </button>

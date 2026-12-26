@@ -297,7 +297,7 @@ export function AssistantPanel() {
             <Empty className="md:p-6">
               <EmptyHeader>
                 <EmptyMedia><JoshineFace shape={settings.shape} color={settings.color} expression="happy" size={64} lively={settings.lively} /></EmptyMedia>
-                <EmptyTitle>{enabled ? (connector ? "What should I do?" : "What would you like to know?") : "Not switched on yet"}</EmptyTitle>
+                <EmptyTitle>{enabled ? (connector ? "What should I do?" : "What would you like to know?") : "I'm not available right now"}</EmptyTitle>
                 <EmptyDescription>
                   {enabled && connector
                     ? "I work in the ERP for you: fill in bookings, enter trip sheets, add, change or delete records, and answer from live data. Nothing is saved until you press Save."
@@ -305,7 +305,7 @@ export function AssistantPanel() {
                     ? papers
                     ? "Add the photos of a trip sheet and its bills with the paper clip, and I'll fill in the sheet for you to check. I only see and change what your login can, and nothing is saved until you press Save."
                     : "Ask about your own work, or tell me what to change. I only see and change what your login can, and nothing is saved until you press Save."
-                    : "The server needs the latest backend and GEMINI_API_KEY in its .env file, then a restart. Only Admin sees this button until then."}
+                    : "Please try again in a while. If I'm still away, let the Admin know."}
                 </EmptyDescription>
               </EmptyHeader>
               {enabled && (
@@ -357,7 +357,8 @@ export function AssistantPanel() {
             ))}
           </ul>
         )}
-        <InputGroup>
+        {/* Light theme: a thin, pale outline while typing, not the heavy navy one. */}
+        <InputGroup className="not-dark:has-[[data-slot=input-group-control]:focus-visible]:border-accent-border not-dark:has-[[data-slot=input-group-control]:focus-visible]:ring-1 not-dark:has-[[data-slot=input-group-control]:focus-visible]:ring-accent-border">
           <InputGroupTextarea
             ref={box}
             // Typed text stays as typed (the app's forms turn it into capitals).

@@ -225,7 +225,7 @@ def _ask(body: dict, until: float, instead: str, send: Callable):
             said = exc.read().decode("utf-8", "replace")[:500]
             _log.warning("Gemini answered %s: %s", exc.code, said)
             if exc.code in (401, 403):
-                raise AiError(f"Google refused the AI key. Ask the Admin to check it.{instead}") from exc
+                raise AiError(f"The assistant isn't available just now. Tell the Admin.{instead}") from exc
             if exc.code not in (408, 429, 500, 502, 503, 504):
                 raise AiError(f"The AI couldn't take this request. Tell the Admin.{instead}") from exc
             if last or until - time.monotonic() < 15:

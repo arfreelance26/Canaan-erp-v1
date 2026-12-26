@@ -573,7 +573,7 @@ def test_limits(monkeypatch, manager, google, job):
     assert google.asked == []
 
 
-@pytest.mark.parametrize("code, tries, words_", [(429, 2, "busy"), (503, 2, "busy"), (401, 1, "key"), (400, 1, "couldn't take")])
+@pytest.mark.parametrize("code, tries, words_", [(429, 2, "busy"), (503, 2, "busy"), (401, 1, "available"), (400, 1, "couldn't take")])
 def test_google_refuses(manager, google, code, tries, words_, db):
     google.fails(urllib.error.HTTPError(gemini.URL, code, "x", {}, io.BytesIO(b'{"error":{"message":"secret detail"}}')))
     said_ = manager.post("/ai-fill/bookings", data={"text": "Copag"}, expect=502)["detail"]

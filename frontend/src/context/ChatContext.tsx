@@ -5,6 +5,7 @@ import {
   useContext,
   useState,
   useEffect,
+  useRef,
   useCallback,
   type ReactNode,
   type Dispatch,
@@ -12,6 +13,8 @@ import {
 } from "react";
 import { useAuth } from "./AuthContext";
 import { aiChatApi } from "@/lib/api";
+import { todayIst } from "@/lib/format-date";
+import { setVisibleInterval } from "@/lib/visible-interval";
 import type { ChatMessage } from "@/lib/ai/erpAgent";
 import type { AiBooking, AiSheet } from "@/types/ai-fill";
 
@@ -41,6 +44,11 @@ export type ReadBooking = { seenBefore: string | null; bookings: AiBooking[] };
 const ChatContext = createContext<ChatContextType | null>(null);
 
 const MAX_STORED_MESSAGES = 100;
+/** Someone still talking at midnight isn't cut off: the new day's chat waits for a pause this long. */
+const PAUSE_MS = 10 * 60_000;
+
+/** The India day a person's stored chat is from. Each day starts with a new one. */
+const dayKey = (storageKey: string) => `${storageKey}_day`;
 
 export function ChatProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -51,6 +59,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [connector, setConnector] = useState(false);
   const [booking, setBooking] = useState<ReadBooking | null>(null);
   const [sheet, setSheet] = useState<GivenSheet | null>(null);
+
+  /** The day of the conversation on screen, and when it last changed. */
+  const latest = useRef({ day: "", at: 0 });
 
   const storageKey = user ? `canaan_chat_${user.id ?? "admin"}` : null;
 
@@ -69,7 +80,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     let current = true;
     aiChatApi.status().then((s) => { if (current) { setEnabled(s.enabled); setConnector(!!s.connector); } }).catch(() => { if (current) setEnabled(false); });
     try {
-      const stored = localStorage.getItem(storageKey);
+      // Yesterday's chat isn't carried on.
+      const stored = localStorage.getItem(dayKey(storageKey)) === todayIst() ? localStorage.getItem(storageKey) : null;
       setMessages(stored ? (JSON.parse(stored) as ChatMessage[]) : []);
     } catch {
       setMessages([]); // corrupt data — start fresh
@@ -81,7 +93,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // Persist to localStorage on every change (after initial hydration)
   useEffect(() => {
     if (!hydrated || !storageKey) return;
+    latest.current = { day: todayIst(), at: Date.now() };
     try {
+      localStorage.setItem(dayKey(storageKey), latest.current.day);
       // Keep only the most recent messages to avoid localStorage quota issues
       localStorage.setItem(
         storageKey,
@@ -100,6 +114,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       try { localStorage.removeItem(storageKey); } catch { /* ignore */ }
     }
   }, [storageKey]);
+
+  // The ERP left open overnight: a new day, a new chat.
+  useEffect(() => {
+    if (!storageKey) return;
+    const check = () => {
+      const { day, at } = latest.current;
+      if (day && day !== todayIst() && Date.now() - at > PAUSE_MS) clearMessages();
+    };
+    return setVisibleInterval(check, 60_000);
+  }, [storageKey, clearMessages]);
 
   return (
     <ChatContext.Provider

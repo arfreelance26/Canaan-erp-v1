@@ -173,7 +173,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           sidebar sits above (z-50) and visually covers this boundary while
           it animates, so the instant snap underneath is never seen. */}
       <div className={cn("hidden shrink-0 md:block", collapsed ? "md:w-16" : "md:w-64")} />
-      <div className="flex min-w-0 flex-1 flex-col [contain:layout_style]">
+      {/* @container/page: the Topbar fits itself to this column's width, not the
+          window's, which stays wide when the sidebar and the chat are both open. */}
+      <div className="@container/page flex min-w-0 flex-1 flex-col [contain:layout_style]">
         <CelebrationPreviewBar />
         <Topbar onMenuOpen={toggleMobileMenu} attendanceLocked={attendanceLocked} />
         {/* The bottom padding keeps room for Joshine (--joshine-space, set by

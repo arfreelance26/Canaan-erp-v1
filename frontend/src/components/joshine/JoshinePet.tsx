@@ -4,6 +4,7 @@ import { setVisibleInterval, whenIdle } from "@/lib/visible-interval";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { animate } from "animejs";
 import { useAuth } from "@/context/AuthContext";
+import { useChat } from "@/context/ChatContext";
 import { MOTION, prefersReducedMotion } from "@/lib/motion";
 import { BEHAVIOUR_RULES, useJoshine, type JoshineExpression } from "@/lib/joshine";
 import { cx } from "@/utils/cx";
@@ -87,6 +88,10 @@ export function JoshinePet() {
   const bodyRef = useRef<HTMLSpanElement>(null);
   const moodTimer = useRef(0);
   const tour = useTourState();
+  // Its chat is open, with Joshine at the top of it: the one in the corner steps
+  // away, with its hello and offers waiting, unless it is giving a tour.
+  const { isOpen: chatting } = useChat();
+  const away = chatting && !tour.active;
   const pathname = usePathname();
   const pageTour = useMemo(() => pageTourFor(pathname), [pathname]);
   // The app tour is built for this person's role: every page they can open.
@@ -258,7 +263,7 @@ export function JoshinePet() {
   // while Joshine is busy or the tab is hidden, up to 10 minutes late.
   const busyRef = useRef(false);
   useEffect(() => {
-    busyRef.current = Boolean(greeting) || open || tour.active;
+    busyRef.current = Boolean(greeting) || open || tour.active || away;
   });
   useEffect(() => {
     if (!user || !settings.teaTime) return;
@@ -423,7 +428,7 @@ export function JoshinePet() {
   // Ducking out of the way (see the top of this file).
   const wrapRef = useRef<HTMLDivElement>(null);
   const [ducked, setDucked] = useState(false);
-  const canDuck = Boolean(user) && !settings.tucked && !open && !tour.active;
+  const canDuck = !away && Boolean(user) && !settings.tucked && !open && !tour.active;
   useEffect(() => {
     if (!canDuck) {
       setDucked(false);
@@ -506,13 +511,13 @@ export function JoshinePet() {
   // Room at the bottom of every page for Joshine (AppShell's padding).
   useEffect(() => {
     const root = document.documentElement;
-    if (!user) return;
+    if (!user || away) return;
     const space = settings.tucked ? Math.round(settings.size * 0.42) + PET_BOTTOM + 8 : settings.size + PET_BOTTOM + 12;
     root.style.setProperty("--joshine-space", `${space}px`);
     return () => {
       root.style.removeProperty("--joshine-space");
     };
-  }, [user, settings.size, settings.tucked]);
+  }, [user, away, settings.size, settings.tucked]);
 
   // Peeking right now: in peek mode and not risen to greet, offer or give a tour.
   const peeking = settings.tucked && !tour.active && !greeting && !offer && !open;
@@ -520,10 +525,10 @@ export function JoshinePet() {
   const formOnTop = formOpen && !tour.active && !open;
 
   // The gum bubble waits while Joshine is busy with anything else.
-  const { run: gumRun, phase: gum } = useGumBubble(Boolean(user) && settings.lively && rules.gum && !settings.tucked && !ducked && !open && !greeting && !offer && !tour.active
+  const { run: gumRun, phase: gum } = useGumBubble(Boolean(user) && !away && settings.lively && rules.gum && !settings.tucked && !ducked && !open && !greeting && !offer && !tour.active
     && !formOpen && !chai && !chaiPhase && !cooling);
 
-  if (!user) return null;
+  if (!user || away) return null;
 
   return (
     <>

@@ -822,7 +822,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
 
   return (
     <>
-    <header className="relative z-50 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-separator-border bg-background-primary-default px-4 md:px-6">
+    <header className="relative z-50 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-separator-border bg-background-primary-default px-4 md:px-6 @5xl/page:gap-4">
       {/* Negative z inside the header's stacking context: painted over the
           header background but under the breadcrumb, buttons and profile. */}
       {birthday.decorated ? (
@@ -850,7 +850,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
         <Menu className="size-5" />
       </button>
 
-      <nav aria-label="Breadcrumb" className={cn("flex min-w-0 items-center gap-1", !centerMark && "flex-1")}>
+      <nav aria-label="Breadcrumb" className={cn("flex min-w-0 items-center gap-1 overflow-x-clip", !centerMark && "flex-1")}>
         {attendanceLocked ? (
           // Every other way out of this page is blocked by the gate in AppShell;
           // the Home crumb must not link straight to "/" while it's on.
@@ -892,7 +892,9 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
 
       {centerMark && <FitMark>{centerMark}</FitMark>}
 
-      <div className="flex items-center gap-4">
+      {/* As the page column narrows (@container/page, AppShell): the search box
+          becomes its icon, then the name goes, then the connection's wording. */}
+      <div className="flex items-center gap-2 md:shrink-0 md:*:shrink-0 @5xl/page:gap-4">
 
         {/* Universal search — pages and records, ⌘K / "/" */}
         <UniversalSearch locked={attendanceLocked} />
@@ -1927,6 +1929,8 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
             type="button"
             onClick={() => setIsProfileOpen(!isProfileOpen)}
             aria-expanded={isProfileOpen}
+            aria-label={`${user?.name ?? "You"}, your account`}
+            title={user?.name}
             data-tour="profile"
             className="flex items-center gap-2 rounded-lg py-1 pl-1 pr-2 outline-none transition-colors hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-border-focus-ring"
           >
@@ -1934,8 +1938,8 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
               <PersonAvatar photoUrl={user?.photoUrl} label={user?.name ?? "You"} size={32} />
               {birthday.decorated && birthday.mine && <BirthdayBadge />}
             </span>
-            <span className="hidden text-body-medium text-text-primary sm:inline">{user?.name ?? "—"}</span>
-            <ChevronDown className={cn("size-4 text-foreground-icon-tertiary transition-transform duration-150", isProfileOpen && "rotate-180")} />
+            <span className="hidden max-w-48 truncate text-body-medium text-text-primary @5xl/page:inline">{user?.name ?? "—"}</span>
+            <ChevronDown className={cn("size-4 shrink-0 text-foreground-icon-tertiary transition-transform duration-150", isProfileOpen && "rotate-180")} />
           </button>
 
           {isProfileOpen && (
