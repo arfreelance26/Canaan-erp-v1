@@ -98,7 +98,7 @@ function ChatEntry({ message }: { message: ChatMessage }) {
 /** The assistant's chat (shadcn/ui's AI chat: ui.shadcn.com/docs/ai-elements). */
 export function AssistantPanel() {
   const { user } = useAuth();
-  const { enabled, isOpen, close, messages, setMessages, clearMessages } = useChat();
+  const { enabled, isOpen, close, messages, setMessages, clearMessages, setBooking, setSheet } = useChat();
   const { settings } = useJoshine(user?.id);
   const router = useRouter();
   const fade = useScrollFade();
@@ -132,6 +132,8 @@ export function AssistantPanel() {
     try {
       const done = await ask({
         question, history, role, signal: controller.signal,
+        onBooking: setBooking,
+        onSheet: setSheet,
         onSteps: (s) => { steps = s; update(); },
         onAnswer: (a) => { answer = a; update(); },
         onOpenPage: (href) => {
@@ -179,7 +181,7 @@ export function AssistantPanel() {
                 <EmptyTitle>{enabled ? "What would you like to know?" : "Not switched on yet"}</EmptyTitle>
                 <EmptyDescription>
                   {enabled
-                    ? "Ask about trips, trucks and pending work. I look things up; I never change a record."
+                    ? "Ask about trips, trucks and pending work, or give me a booking or a trip sheet to fill in. You always check and save it yourself."
                     : "The server needs the latest backend and GEMINI_API_KEY in its .env file, then a restart. Only Admin sees this button until then."}
                 </EmptyDescription>
               </EmptyHeader>

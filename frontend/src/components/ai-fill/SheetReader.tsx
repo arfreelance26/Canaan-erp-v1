@@ -22,19 +22,22 @@ const sameFill = (a: DieselEntry, b: DieselEntry) =>
  * the form. Only sure figures for empty boxes are ticked to begin with; nothing
  * goes into the form until "Fill the form", and nothing is saved here.
  */
-export function SheetReader({ tripId, form, hasDriverPhotos, onFill }: {
+export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFill }: {
   tripId: string;
   form: TripSheetData;
   /** The driver sent a photo of the sheet, or diesel bills, from the app. */
   hasDriverPhotos: boolean;
+  /** Figures given to the assistant in its chat: shown on the same list. */
+  given?: AiSheet | null;
   onFill: (fill: SheetFill) => void;
 }) {
   const [enabled, setEnabled] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [withDriver, setWithDriver] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [read, setRead] = useState<AiSheet | null>(null);
-  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [read, setRead] = useState<AiSheet | null>(given);
+  /** null until a tick is changed: what is sure and still empty in the form. */
+  const [picked, setPicked] = useState<Set<string> | null>(null);
   const [rightTrip, setRightTrip] = useState(false);
   const [filled, setFilled] = useState(false);
 
@@ -42,6 +45,12 @@ export function SheetReader({ tripId, form, hasDriverPhotos, onFill }: {
   if (!enabled) return null;
 
   const useDriver = hasDriverPhotos && withDriver;
+  const ticked = picked ?? new Set(read ? [
+    ...read.fields.filter((f) => f.sure && f.value !== null && blank(form[f.key])).map((f) => f.key),
+    ...read.diesel.flatMap((d, i) => (d.sure && !form.dieselEntries.some((e) => sameFill(e, d)) ? [`diesel-${i}`] : [])),
+    // Remarks read off a photo are ticked by hand; those given in the chat were meant for the sheet.
+    ...(read === given && read.remarks && !form.remarks?.trim() ? ["remarks"] : []),
+  ] : []);
   const mismatch = !!read && (read.wrongTrip || read.notSureOfTrip);
 
   async function generate() {
@@ -51,10 +60,7 @@ export function SheetReader({ tripId, form, hasDriverPhotos, onFill }: {
       const r = await aiFillApi.readSheet(tripId, files, useDriver);
       setRead(r);
       setRightTrip(false);
-      setTicked(new Set([
-        ...r.fields.filter((f) => f.sure && f.value !== null && blank(form[f.key])).map((f) => f.key),
-        ...r.diesel.flatMap((d, i) => (d.sure && !form.dieselEntries.some((e) => sameFill(e, d)) ? [`diesel-${i}`] : [])),
-      ]));
+      setPicked(null);
     } catch (err) {
       showError(err instanceof Error ? err.message : "Couldn't read this trip sheet.");
     } finally {
@@ -71,14 +77,15 @@ export function SheetReader({ tripId, form, hasDriverPhotos, onFill }: {
       },
       diesel: read.diesel.filter((_, i) => ticked.has(`diesel-${i}`)).map(({ sure: _sure, note: _note, ...entry }) => entry),
     });
+    setPicked(ticked);
     setFilled(true);
   }
 
-  const toggle = (key: string) => setTicked((t) => {
-    const next = new Set(t);
+  const toggle = (key: string) => {
+    const next = new Set(ticked);
     if (!next.delete(key)) next.add(key);
-    return next;
-  });
+    setPicked(next);
+  };
 
   return (
     <section aria-label="Upload trip sheet" className="flex flex-col gap-4 rounded-2xl border border-border-button-default p-4">
@@ -94,12 +101,13 @@ export function SheetReader({ tripId, form, hasDriverPhotos, onFill }: {
         </label>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <Button leadingIcon={RiSparklingLine} disabled={busy || (files.length === 0 && !useDriver)} onClick={generate}>{busy ? "Reading…" : read ? "Generate again" : "Generate"}</Button>
+        <Button leadingIcon={RiSparklingLine} disabled={busy || (files.length === 0 && !useDriver)} onClick={generate}>{busy ? "Reading…" : read && read !== given ? "Generate again" : "Generate"}</Button>
         {busy && <p role="status" className="text-body-2-regular text-text-secondary">Reading the photos… this takes up to a minute.</p>}
       </div>
 
       {read && !busy && (
         <>
+          {read === given && <p className="text-body-medium text-text-primary">From the chat. Check these, then fill the form.</p>}
           {mismatch && (
             <div className={cx("flex flex-col gap-2 rounded-xl border px-4 py-3", read.wrongTrip ? "border-danger-border bg-danger-surface" : "border-warning-border bg-warning-surface")}>
               <p className={cx("text-body-medium", read.wrongTrip ? "text-danger-text" : "text-warning-text")}>

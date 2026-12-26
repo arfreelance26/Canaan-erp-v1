@@ -28,6 +28,7 @@ import { haltPayFromClosure } from "@/lib/halt-pay";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import { withTripOwn } from "@/lib/with-own-option";
 import type { SheetFill } from "@/components/ai-fill/SheetReader";
+import type { AiSheet } from "@/types/ai-fill";
 
 const SheetReader = dynamic(() => import("@/components/ai-fill/SheetReader").then((m) => m.SheetReader));
 const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
@@ -171,6 +172,8 @@ type Props = {
   trip: Trip | null;
   closure: TripClosureData | undefined;
   existingSheet?: TripSheetData;
+  /** Figures given to the assistant in its chat, to check and fill in. */
+  given?: AiSheet | null;
   readOnly?: boolean;
   /** Auto-fetched trip fields become editable (Admin, or approved TripData edit request) */
   autoEditable?: boolean;
@@ -229,7 +232,7 @@ function missingMessage(missing: SheetKmMissing[]): string {
     + `with no trip sheet, so this trip's km would include ${one ? "its" : "their"} distance.`;
 }
 
-export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, autoEditable, onRequestAutoEdit, drivers, trucks, onClose, onSubmit }: Props) {
+export function TripSheetDialog({ open, trip, closure, existingSheet, given, readOnly, autoEditable, onRequestAutoEdit, drivers, trucks, onClose, onSubmit }: Props) {
   const [form, setForm] = useState<TripSheetData>(emptySheet(""));
   // In-Trip Repairs: entered from Truck Maintenance; the sheet only shows the status.
   const [inTripStatus, setInTripStatus] = useState<InTripRepairStatus | null>(null);
@@ -1048,7 +1051,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
           className={cn("flex flex-col gap-5 transition-[filter]", missingFirst && !missingOverride && "pointer-events-none select-none blur-sm")}
         >
         {!ro && tripDbId && (
-          <SheetReader key={tripDbId} tripId={tripDbId} form={form} hasDriverPhotos={!!driverEnd?.has_sheet || driverFills.length > 0} onFill={fillFromPhotos} />
+          <SheetReader key={`${tripDbId}-${given ? JSON.stringify(given) : ""}`} given={given} tripId={tripDbId} form={form} hasDriverPhotos={!!driverEnd?.has_sheet || driverFills.length > 0} onFill={fillFromPhotos} />
         )}
         {/* ── 1. Trip Information ── */}
         <p className={sh}>Trip Information</p>

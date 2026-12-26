@@ -13,6 +13,7 @@ import {
 import { useAuth } from "./AuthContext";
 import { aiChatApi } from "@/lib/api";
 import type { ChatMessage } from "@/lib/ai/erpAgent";
+import type { AiBooking, AiSheet } from "@/types/ai-fill";
 
 /** The assistant's chat: open or closed, and the conversation (kept in this browser, per person). */
 interface ChatContextType {
@@ -24,7 +25,16 @@ interface ChatContextType {
   messages: ChatMessage[];
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
   clearMessages: () => void;
+  /** Booking details the assistant read, waiting to be checked on Assign Trips. */
+  booking: ReadBooking | null;
+  setBooking: (booking: ReadBooking | null) => void;
+  /** A trip sheet the assistant was asked to enter, to be opened on Trip Reconciliation. */
+  sheet: GivenSheet | null;
+  setSheet: (sheet: GivenSheet | null) => void;
 }
+
+export type GivenSheet = { tripId: string; sheet: AiSheet | null };
+export type ReadBooking = { seenBefore: string | null; bookings: AiBooking[] };
 
 const ChatContext = createContext<ChatContextType | null>(null);
 
@@ -36,6 +46,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [booking, setBooking] = useState<ReadBooking | null>(null);
+  const [sheet, setSheet] = useState<GivenSheet | null>(null);
 
   const storageKey = user ? `canaan_chat_${user.id ?? "admin"}` : null;
 
@@ -45,6 +57,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setMessages([]);
       setIsOpen(false);
       setEnabled(null);
+      setBooking(null);
+      setSheet(null);
       setHydrated(true);
       return;
     }
@@ -85,7 +99,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   return (
     <ChatContext.Provider
-      value={{ enabled, isOpen, toggle, close, messages, setMessages, clearMessages }}
+      value={{ enabled, isOpen, toggle, close, messages, setMessages, clearMessages, booking, setBooking, sheet, setSheet }}
     >
       {children}
     </ChatContext.Provider>

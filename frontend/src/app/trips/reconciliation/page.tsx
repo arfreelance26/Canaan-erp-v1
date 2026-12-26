@@ -9,6 +9,7 @@ import type { Driver } from "@/types/driver";
 import type { Truck } from "@/types/truck";
 import type { Customer } from "@/types/customer";
 import type { TripSheetData } from "@/types/trip-sheet";
+import { useChat } from "@/context/ChatContext";
 import type { TripClosureData } from "@/types/trip-closure";
 import type { EditApprovalResourceType, EditApprovalRequest } from "@/types/edit-approval";
 import { n } from "@/types/trip-sheet";
@@ -126,6 +127,28 @@ export default function TripReconciliationPage() {
   // Trip Sheet dialog
   const [selectedTrip, setSelectedTrip] = useState<Trip | null>(null);
   const [dialogMode, setDialogMode] = useState<DialogMode>("add");
+  const { sheet: fromChat, setSheet: setFromChat } = useChat();   // a sheet the assistant was asked to enter
+  const closeSheet = () => { setSelectedTrip(null); setFromChat(null); };
+
+  // Its booking details come first: the form takes the advances from them, and
+  // the table loads them only for the page being shown.
+  useEffect(() => {
+    if (!fromChat) return;
+    let live = true;
+    Promise.all([tripsApi.get(fromChat.tripId), tripsApi.getClosuresBulk([fromChat.tripId])])
+      .then(([trip, closed]) => {
+        if (!live) return;
+        setClosures((prev) => new Map([...prev, ...closed]));
+        setSelectedTrip(trip);
+        setDialogMode("add");
+      })
+      .catch((err: unknown) => {
+        if (!live) return;
+        setFromChat(null);
+        showError(err instanceof Error ? err.message : "Couldn't open this trip's sheet.");
+      });
+    return () => { live = false; };
+  }, [fromChat, setFromChat]);
 
   // Booking Sheet dialog
   const [bookingSheetTrip, setBookingSheetTrip] = useState<Trip | null>(null);
@@ -344,7 +367,7 @@ export default function TripReconciliationPage() {
       const saved = await tripsApi.upsertSheet(selectedTrip.id, data);
       setSheets((prev) => new Map([...prev, [selectedTrip.id, saved]]));
       void reloadTripAndSheet(selectedTrip.id, setTrips, setSheets);
-      setSelectedTrip(null);
+      closeSheet();
       showSuccess("Trip sheet saved successfully.");
     } catch (err: unknown) {
       showError(err instanceof Error ? err.message : "Failed to save trip sheet.");
@@ -1147,6 +1170,7 @@ export default function TripReconciliationPage() {
         trip={selectedTrip}
         closure={selectedTrip ? closures.get(selectedTrip.id) : undefined}
         existingSheet={selectedTrip ? sheets.get(selectedTrip.id) : undefined}
+        given={fromChat && fromChat.tripId === selectedTrip?.id ? fromChat.sheet : null}
         readOnly={dialogMode === "view"}
         autoEditable={isAdmin}
         onRequestAutoEdit={
@@ -1159,7 +1183,7 @@ export default function TripReconciliationPage() {
         }
         drivers={drivers}
         trucks={trucks}
-        onClose={() => setSelectedTrip(null)}
+        onClose={closeSheet}
         onSubmit={handleSubmitSheet}
       />
 

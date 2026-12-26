@@ -10,6 +10,7 @@ import { tripMatchesSearch, useGlobalSearchQuery } from "@/lib/trip-search";
 import { useAuth } from "@/context/AuthContext";
 import type { Trip } from "@/types/trip";
 import type { AiBooking, AiJob } from "@/types/ai-fill";
+import { useChat } from "@/context/ChatContext";
 import { PendingBookings } from "@/components/ai-fill/PendingBookings";
 import type { Driver } from "@/types/driver";
 import type { Truck } from "@/types/truck";
@@ -104,7 +105,9 @@ export default function AssignTripsPage() {
   // Paste booking details (components/ai-fill): shown once an AI key is set on the server.
   const [aiOn, setAiOn] = useState(false);
   const [jobs, setJobs] = useState<AiJob[]>([]);
-  const [paste, setPaste] = useState<{ start: AiBooking | null } | null>(null);
+  const [paste, setPaste] = useState<{ start: AiBooking[] | null } | null>(null);
+  const { booking: fromChat, setBooking: setFromChat } = useChat();   // read by the assistant
+  const closePaste = () => { setPaste(null); setFromChat(null); };
   const [filled, setFilled] = useState<AiBooking | null>(null);   // the form was filled from this one
   const [restOf, setRestOf] = useState<number | null>(null);
   const loadJobs = useCallback(() => { aiFillApi.openBookings().then(setJobs).catch(() => {}); }, []);
@@ -114,7 +117,7 @@ export default function AssignTripsPage() {
 
   async function continueJob(id: number) {
     try {
-      setPaste({ start: await aiFillApi.match(id, {}) });
+      setPaste({ start: [await aiFillApi.match(id, {})] });
     } catch (err: unknown) {
       showError(err instanceof Error ? err.message : "Couldn't open these booking details.");
     }
@@ -417,15 +420,18 @@ export default function AssignTripsPage() {
         unassignedTrucks={unassignedTrucks}
       />
 
-      {paste && (
+      {(fromChat || paste) && (
         <PasteBookingDialog
-          start={paste.start}
+          key={fromChat?.bookings[0]?.id ?? "paste"}
+          start={fromChat?.bookings ?? paste?.start ?? null}
+          seenBefore={fromChat?.seenBefore}
           customers={customers}
           onCustomer={(c) => setCustomers((prev) => [...prev, c])}
           onRead={loadJobs}
-          onClose={() => { setPaste(null); loadJobs(); }}
+          onClose={() => { closePaste(); loadJobs(); }}
           onOpenForm={(booking) => {
-            setPaste(null);
+            closePaste();
+            loadJobs();
             setEditingTrip(null);
             setFilled(booking);
             setDialogOpen(true);

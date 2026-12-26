@@ -85,6 +85,17 @@ def test_a_look_up_is_asked_for_then_answered(api_as, google):
     assert google.asked[-1]["input"][1:3] == reply["steps"]          # its own steps go back untouched
 
 
+def test_filling_forms_is_offered_only_when_the_page_asks_for_it(api_as, google):
+    who = api_as("Commercial Manager")
+    ask(who, tools=["fill_booking"])
+    ask(who, tools=["get_trips"])
+    ask(who, tools=["fill_trip_sheet"])
+    [offered], [other], [sheet] = (t["tools"] for t in google.asked)
+    assert offered["name"] == "fill_booking" and offered["parameters"]["required"] == ["details"]
+    assert other["name"] == "get_trips"
+    assert sheet["parameters"]["required"] == ["trip"] and {"start_km", "toll_charges", "diesel"} <= set(sheet["parameters"]["properties"])
+
+
 def test_what_is_refused(api_as, google, db, monkeypatch):
     who = api_as("Accounts")
     who.post("/ai-chat/turn", json={"steps": [{"type": "system"}]}, expect=422)

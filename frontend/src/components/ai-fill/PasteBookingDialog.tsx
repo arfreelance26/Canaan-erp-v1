@@ -42,9 +42,10 @@ const BADGE: Record<AiLine["status"], { label: string; tone: string }> = {
  * customers, routes and prices are added with the ERP's own forms. Nothing is
  * booked here: "Open the form" hands over to the normal form.
  */
-export function PasteBookingDialog({ start, customers, onCustomer, onClose, onOpenForm, onRead }: {
-  /** A message read earlier, to go on with (the next trip of a 5 x 20). */
-  start: AiBooking | null;
+export function PasteBookingDialog({ start, seenBefore = null, customers, onCustomer, onClose, onOpenForm, onRead }: {
+  /** Bookings read earlier, to go on with: the next trip of a 5 x 20, or what the assistant read. */
+  start: AiBooking[] | null;
+  seenBefore?: string | null;
   customers: Customer[];
   onCustomer: (customer: Customer) => void;
   onClose: () => void;
@@ -54,11 +55,11 @@ export function PasteBookingDialog({ start, customers, onCustomer, onClose, onOp
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
-  const [bookings, setBookings] = useState<AiBooking[]>(start ? [start] : []);
+  const [bookings, setBookings] = useState<AiBooking[]>(start ?? []);
   const [at, setAt] = useState(0);
   /** The truck picked by hand, per booking. */
   const [trucks, setTrucks] = useState<Record<number, string>>({});
-  const [seen, setSeen] = useState<string | null>(null);
+  const [seen, setSeen] = useState<string | null>(seenBefore);
   const [busy, setBusy] = useState<"reading" | "matching" | null>(null);
   const [adding, setAdding] = useState<"customer" | "route" | "price" | null>(null);
   const [routes, setRoutes] = useState<CustomerDestination[]>([]);
