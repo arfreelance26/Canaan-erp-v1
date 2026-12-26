@@ -25,6 +25,7 @@ import { emptyKmNote } from "@/lib/approx-km";
 import { cn } from "@/lib/utils";
 import { TypedSoFarPanel, TypedSoFarToggle, type TypedRow, type TypedSection } from "@/components/trips/TypedSoFarPanel";
 import type { EditSource } from "@/components/trips/PaperEditor";
+import { TripRecordButton } from "@/components/trips/TripRecordButton";
 import { PhoneLinkChip, usePhoneLink } from "@/components/trips/PhoneLink";
 import { SheetPhotosPanel, SheetPhotosToggle, useTripPapers, type SheetPage } from "@/components/trips/SheetPhotosPanel";
 import { haltPayFromClosure } from "@/lib/halt-pay";
@@ -434,6 +435,17 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, given, rea
     if (added > phoneAdded.current && window.matchMedia("(min-width: 1024px)").matches) setPhotosOpen(true);
     phoneAdded.current = added;
   });
+  // The photos are all taken (Done in the camera, or on the phone): a new sheet has them read at once (SheetReader).
+  const [readNow, setReadNow] = useState(0);
+  const phoneWas = useRef(phone.state);
+  useEffect(() => {
+    const was = phoneWas.current;
+    phoneWas.current = phone.state;
+    // Ended by the person, not by running out of time.
+    if (was !== "connected" || phone.state !== "ended" || phone.added === 0 || !phone.until || Date.now() >= Date.parse(phone.until)) return;
+    setCameraOpen(false);
+    if (!existingSheet) setReadNow((n) => n + 1);
+  }, [phone.state, phone.added, phone.until, existingSheet]);
   const PAPERS_LIMIT = 30;
   const paperCounts: Record<TripPaperKind, number> = {
     sheet: papers.filter((p) => p.kind === "sheet").length,
@@ -1111,6 +1123,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, given, rea
             </button>
           )}
           {!ro && <PhoneLinkChip phone={phone} onOpen={() => setCameraOpen(true)} />}
+          {open && existingSheet && tripDbId && <TripRecordButton tripDbId={tripDbId} tripCode={trip.tripId} version={paperPages.map((p) => p.key + p.kind).join()} />}
           {paperPages.length > 0 && (
             <SheetPhotosToggle open={photosOpen} onOpenChange={setPhotosOpen} count={paperPages.length}
               onSmallScreen={() => setFullPage(paperPages[0])} />
@@ -1157,7 +1170,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, given, rea
           className={cn("flex flex-col gap-5 transition-[filter]", missingFirst && !missingOverride && "pointer-events-none select-none blur-sm")}
         >
         {!ro && tripDbId && (
-          <SheetReader key={`${tripDbId}-${given ? JSON.stringify(given) : ""}`} given={given} tripId={tripDbId} form={form} hasDriverPhotos={!!driverEnd?.has_sheet || driverFills.length > 0} onFill={fillFromPhotos} />
+          <SheetReader key={`${tripDbId}-${given ? JSON.stringify(given) : ""}`} given={given} tripId={tripDbId} form={form} papers={papers} readNow={missingFirst && !missingOverride ? 0 : readNow} hasDriverPhotos={!!driverEnd?.has_sheet || driverFills.length > 0} onFill={fillFromPhotos} />
         )}
         {/* ── 1. Trip Information ── */}
         <p className={sh}>Trip Information</p>
@@ -2475,6 +2488,7 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, given, rea
     )}
     {!ro && (
       <SheetCamera open={cameraOpen} onClose={() => setCameraOpen(false)} onPhoto={savePaper} onRemove={takeBackPaper} onEdit={recutPaper}
+        onDone={() => { if (phone.state === "waiting" || phone.state === "starting") phone.stop(); setCameraOpen(false); if (!existingSheet) setReadNow((n) => n + 1); }}
         counts={paperCounts} room={PAPERS_LIMIT - papers.length} phone={phone} />
     )}
     </>

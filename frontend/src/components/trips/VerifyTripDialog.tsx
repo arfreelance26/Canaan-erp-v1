@@ -11,6 +11,7 @@ import type { Customer } from "@/types/customer";
 import { n, calcTripExpenses } from "@/types/trip-sheet";
 import { haltPayFromClosure } from "@/lib/halt-pay";
 import { BattaPricingPanel } from "@/components/trips/BattaPricingPanel";
+import { TripRecordButton } from "@/components/trips/TripRecordButton";
 import { SheetPhotosPanel, SheetPhotosToggle, useTripPapers, type SheetPage } from "@/components/trips/SheetPhotosPanel";
 import { AddToCalculator } from "@/components/ui/AddToCalculator";
 import { containerRef as containerRefOf } from "@/lib/trip-search";
@@ -446,10 +447,15 @@ export function VerifyTripDialog({
   return (
     <>
     <Dialog open={open} onClose={onClose} title={`Verify Trip — ${trip.tripId}`} className="max-w-4xl" tour={readOnly ? undefined : "verify-trip"} calculator
-      headerRight={paperPages.length > 0 ? (
-        <SheetPhotosToggle open={papersOpen} onOpenChange={setPapersOpen} count={paperPages.length}
-          onSmallScreen={() => setFullPage(paperPages[0])} />
-      ) : undefined}
+      headerRight={
+        <div className="flex items-center gap-1">
+          {open && <TripRecordButton tripDbId={trip.id} tripCode={trip.tripId} version={paperPages.map((p) => p.key + p.kind).join()} />}
+          {paperPages.length > 0 && (
+            <SheetPhotosToggle open={papersOpen} onOpenChange={setPapersOpen} count={paperPages.length}
+              onSmallScreen={() => setFullPage(paperPages[0])} />
+          )}
+        </div>
+      }
       sidePanel={papersOpen ? (
         <SheetPhotosPanel pages={paperPages} loading={papersLoading} readOnly onClose={() => setPapersOpen(false)} onFullScreen={setFullPage} />
       ) : battaPanel}>

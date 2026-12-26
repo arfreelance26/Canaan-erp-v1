@@ -51,5 +51,5 @@ export function typedSheet(args: Record<string, unknown>): AiSheet | null {
   });
   const remarks = text(args.remarks, 500) || null;
   if (!fields.length && !diesel.length && !remarks) return null;
-  return { pictures: 0, sameTrip: [], wrongTrip: false, notSureOfTrip: false, fields, diesel, otherLines: [], total: null, remarks, unclear: [], documents: [] };
+  return { pictures: 0, papersLeft: 0, sameTrip: [], wrongTrip: false, notSureOfTrip: false, fields, diesel, otherLines: [], total: null, remarks, unclear: [], documents: [] };
 }

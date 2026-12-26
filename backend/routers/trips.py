@@ -13,6 +13,7 @@ import models, schemas
 import maintenance_reminders
 import odometer
 import trip_km
+import trip_record
 from duplicate_checks import check_trip_duplicates
 from websocket_manager import emit
 from routers.deletion_approvals import auto_reject_stale_requests
@@ -3077,6 +3078,7 @@ def upsert_trip_sheet(trip_id: int, payload: schemas.TripSheetCreate, db: Sessio
         emit("maintenance_request_updated", {})
         emit("maintenance_updated", {})
 
+    trip_record.keep(trip_id, current_user.name)
     return sheet
 
 
@@ -3325,6 +3327,7 @@ def store_trip_paper(db: Session, trip_id: int, file: UploadFile, kind: str, tak
         if full_rel:
             trip_papers.remove(full_rel)
         raise
+    trip_record.keep(trip_id, taken_by)
     db.refresh(p)
     return _paper_out(p)
 
@@ -3365,6 +3368,7 @@ def recut_trip_paper(db: Session, trip_id: int, paper_id: int, file: UploadFile,
         raise
     if old:
         trip_papers.remove(old)
+    trip_record.keep(trip_id, by)
     db.refresh(p)
     return _paper_out(p)
 
@@ -3438,6 +3442,7 @@ def set_trip_paper_kind(trip_id: int, paper_id: int, body: PaperKindBody, db: Se
         _sheet_room(db, trip_id, kind, moving=p.id)
         p.kind = kind
         db.commit()
+        trip_record.keep(trip_id, current_user.name)
         db.refresh(p)
     return _paper_out(p)
 
@@ -3465,6 +3470,31 @@ def drop_trip_paper(db: Session, trip_id: int, paper_id: int) -> None:
     for path in paths:
         if path:
             trip_papers.remove(path)
+    trip_record.keep(trip_id)
+
+
+# ── The trip's record: its papers as one PDF (trip_record.py) ───────────────
+
+@router.get("/{trip_id}/record")
+def get_trip_record(trip_id: int, db: Session = Depends(get_db)):
+    """Whether the trip has its PDF, or null. A sheet saved before records were kept gets one here."""
+    trip_record.keep(trip_id)
+    db.rollback()                                     # see what was just kept
+    r = db.query(models.TripRecordPdf).filter(models.TripRecordPdf.trip_id == trip_id).first()
+    return {"pages": r.pages, "size": r.size_bytes, "made_by": r.made_by,
+            "made_at": r.made_at.replace(tzinfo=timezone.utc).isoformat()} if r else None
+
+
+@router.get("/{trip_id}/record/pdf")
+def get_trip_record_pdf(trip_id: int, db: Session = Depends(get_db)):
+    from fastapi import Response
+    row = (db.query(models.TripRecordPdf.data, models.Trip.trip_id).join(models.Trip, models.Trip.id == models.TripRecordPdf.trip_id)
+           .filter(models.TripRecordPdf.trip_id == trip_id).first())
+    if row is None:
+        raise HTTPException(404, "This trip has no PDF of its papers.")
+    return Response(content=row[0], media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{row[1]}-papers.pdf"',
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
 @router.get("/{trip_id}/sheet", response_model=Optional[schemas.TripSheetOut])
@@ -3518,6 +3548,7 @@ def verify_trip(
         raise HTTPException(404, "Trip not found")
     if not trip.sheet:
         raise HTTPException(400, "Trip sheet must exist before verifying")
+    trip_record.keep(trip_id, current_user.name)      # up to date now: once verified it stays as it is
     from routers.maintenance_requests import check_in_trip_for_verification
     in_trip_verified = check_in_trip_for_verification(db, trip, bool(body and body.in_trip_ok), current_user)
     trip.verification_status = "verified"

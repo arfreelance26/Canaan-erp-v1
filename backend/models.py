@@ -2760,6 +2760,21 @@ class TripPaper(Base):
     edited_at = Column(DateTime, nullable=True)
 
 
+class TripRecordPdf(Base):
+    """A trip's papers as one PDF, its record (trip_record.py). One for each trip
+    with a trip sheet and at least one photo; it no longer changes once verified."""
+    __tablename__ = "trip_record_pdfs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), nullable=False, unique=True)
+    data = deferred(Column(LargeBinary(length=26214400), nullable=False))      # LONGBLOB
+    size_bytes = Column(Integer, nullable=False)
+    pages = Column(Integer, nullable=False)
+    fingerprint = Column(String(64), nullable=False)      # which photos it was made from
+    made_at = Column(DateTime, nullable=False)
+    made_by = Column(String(150), nullable=True)
+
+
 class TripPhoneLink(Base):
     """A QR code that turns a phone into the Snap To Fill camera for one trip
     (2026-12-25, routers/snap.py). Works 15 minutes, for the first phone that

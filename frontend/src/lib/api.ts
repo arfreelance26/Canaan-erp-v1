@@ -3191,6 +3191,9 @@ export const tripsApi = {
   paperOriginal: (dbId: string, paperId: number): Promise<Blob> => tripPhoto(`/trips/${dbId}/papers/${paperId}/original`),
   addPaper: uploadTripPaper,
   recutPaper: recutTripPaper,
+  /** The trip's papers as one PDF, kept as its record; null while it has none. */
+  record: (dbId: string) => rawReq<{ pages: number; size: number; made_by: string | null; made_at: string } | null>(`/trips/${dbId}/record`),
+  recordPdf: (dbId: string): Promise<Blob> => tripPhoto(`/trips/${dbId}/record/pdf`),
   /** A phone as the Snap To Fill camera (2026-12-25): the QR code's link, for one trip. */
   phoneLink: (dbId: string) =>
     rawReq<{ id: number; code: string; expires_at: string }>("/snap/links", { method: "POST", body: JSON.stringify({ trip_id: Number(dbId) }) }),
@@ -8917,7 +8920,7 @@ const fromAiRestRow = (r: AiRestRow) => ({
 
 function toAiSheet(r: any): AiSheet {
   return {
-    pictures: r.pictures, sameTrip: r.same_trip, wrongTrip: r.wrong_trip, notSureOfTrip: r.not_sure_of_trip, total: r.total, remarks: r.remarks, unclear: r.unclear, documents: r.documents ?? [],
+    pictures: r.pictures, papersLeft: r.papers_left ?? 0, sameTrip: r.same_trip, wrongTrip: r.wrong_trip, notSureOfTrip: r.not_sure_of_trip, total: r.total, remarks: r.remarks, unclear: r.unclear, documents: r.documents ?? [],
     fields: r.fields.map((f: any) => ({ ...f, key: camelKey(f.key) as AiSheetKey })), diesel: r.diesel, otherLines: r.other_lines,
   };
 }
@@ -9043,8 +9046,9 @@ export const aiFillApi = {
     rawReq<any>(`/ai-fill/bookings/${id}/rest`, { method: "POST", body: JSON.stringify(fromAiRestRow(row)) })
       .then((r) => { cacheInvalidate("/trips"); return { job: toAiJob(r), tripCode: r.trip_id as string }; }),
   drop: (id: number) => rawReq<any>(`/ai-fill/bookings/${id}/drop`, { method: "POST" }).then(toAiJob),
-  readSheet: (tripId: string, files: File[], driverPhotos: boolean) =>
-    readWithAi(`/ai-fill/sheets/${tripId}`, files, { driver_photos: String(driverPhotos) }).then(toAiSheet),
+  /** `from`: photos the server already has, read too: the trip's saved papers (Snap To Fill), and the driver's from the app. */
+  readSheet: (tripId: string, files: File[], from: { papers: boolean; driver: boolean }) =>
+    readWithAi(`/ai-fill/sheets/${tripId}`, files, { trip_papers: String(from.papers), driver_photos: String(from.driver) }).then(toAiSheet),
   /** A trip sheet with its bills and other papers, from the chat. The trip is named in `words` or on the paper. */
   readPapers: (files: File[], words: string) => readWithAi("/ai-fill/sheets", files, { words }).then(toAiPapers),
   /** The same papers, now that the trip is known. */

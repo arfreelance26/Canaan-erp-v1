@@ -72,6 +72,8 @@ export type AiSheetKey = keyof Pick<TripSheetData, "startKm" | "endKm" | "portPa
 export type AiSheet = {
   pictures: number;
   sameTrip: { key: string; label: string; paper: string | null; trip: string | null; status: "same" | "differs" | "unread" }[];
+  /** Papers saved with the trip that didn't fit in this reading. */
+  papersLeft: number;
   /** The paper names another truck or container. */
   wrongTrip: boolean;
   /** Nothing on the paper says which trip it is. */

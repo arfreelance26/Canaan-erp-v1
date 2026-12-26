@@ -1,5 +1,6 @@
 """Filling forms with AI (ai_fill/). Google is never called: each test says what
 it would have read, and checks what the ERP makes of it."""
+import base64
 import io
 import json
 import urllib.error
@@ -454,6 +455,38 @@ def test_a_pdf_is_read_as_pictures(api_as, google, closed):
     out = api_as("Trip Sheet Register").post(f"/ai-fill/sheets/{closed[0]['id']}", files=[("files", ("s.pdf", doc.tobytes(), "application/pdf"))])
     assert out["pictures"] == 2 and [i["type"] for i in google.asked[0]["input"]] == ["text", "image", "image"]
     assert google.asked[0]["generation_config"]["thinking_level"] == "medium"
+
+
+def test_the_trips_own_papers_are_read(api_as, google, closed, db, tmp_path, monkeypatch):
+    """Snap To Fill photos: already saved with the trip, so nothing is given again or copied."""
+    from routers import ai_fill
+    monkeypatch.setenv("TRIP_PAPERS_DIR", str(tmp_path))
+    trip, plate, day = closed
+    register = api_as("Trip Sheet Register")
+    url = f"/ai-fill/sheets/{trip['id']}"
+    register.post(url, data={"trip_papers": "true"}, expect=422)                  # none taken yet
+    ids = {}
+    for kind in ("other", "diesel", "sheet"):
+        ids[kind] = register.post(f"/trips/{trip['id']}/papers", files={"file": ("p.jpg", JPG + kind.encode(), "image/jpeg")}, data={"kind": kind})["id"]
+    google.says(paper(truck=plate, date=day, start_km=fig(1000)))
+    out = register.post(url, data={"trip_papers": "true"})
+    assert out["pictures"] == 3 and out["papers_left"] == 0
+    text, *pictures = google.asked[-1]["input"]
+    assert "1 Actual Trip Sheet; 2 Diesel bill; 3 Other bill" in text["text"]
+    assert [base64.b64decode(p["data"])[len(JPG):] for p in pictures] == [b"sheet", b"diesel", b"other"]
+    row = db.get(models.AiRead, out["id"])
+    assert row.picked == {"papers": [ids["sheet"], ids["diesel"], ids["other"]]}
+    assert db.query(models.AiReadFile).filter(models.AiReadFile.read_id == row.id).count() == 0
+
+    google.says(paper(truck=plate))
+    both = register.post(url, data={"trip_papers": "true"}, files=[("files", ("a.jpg", JPG, "image/jpeg"))])
+    db.rollback()
+    assert both["pictures"] == 4 and db.query(models.AiReadFile).filter(models.AiReadFile.read_id == both["id"]).count() == 1
+    assert register.post(url, files=[("files", ("a.jpg", JPG, "image/jpeg"))])["pictures"] == 1       # not asked for
+
+    monkeypatch.setattr(ai_fill, "MAX_PAPERS", 2)
+    less = register.post(url, data={"trip_papers": "true"})
+    assert less["pictures"] == 2 and less["papers_left"] == 1
 
 
 # ── A sheet with its bills, from the chat ───────────────────────────────────

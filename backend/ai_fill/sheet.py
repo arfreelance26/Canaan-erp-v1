@@ -55,9 +55,12 @@ Rules:
 - unclear: short notes, in simple English, about anything you couldn't read or that doesn't agree."""
 
 
-def read(pictures: list[Picture], words: str = "") -> Reading:
-    """`words`: what the person wrote with the pictures; figures in it count as the sheet's."""
+def read(pictures: list[Picture], words: str = "", filed: list[str] | None = None) -> Reading:
+    """`words`: what the person wrote with the pictures; figures in it count as the sheet's.
+    `filed`: what the office took the first pictures as (Snap To Fill)."""
     text = f"Today is {relations.today().isoformat()}. These {len(pictures)} picture(s) belong to one trip."
+    if filed:
+        text += "\nThe office filed them as (it can be mistaken): " + "; ".join(f"{i} {name}" for i, name in enumerate(filed, 1)) + "."
     if words:
         text += f"\nThe office wrote with them (figures here count as the trip sheet's own): {words}"
     return ask(SYSTEM, text, pictures, SCHEMA, thinking="medium")

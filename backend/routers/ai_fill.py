@@ -22,6 +22,7 @@ BOOKERS = ("Commercial Manager", "Assistant Commercial Manager")
 REGISTER = ("Trip Sheet Register",)
 MAX_PICTURES = 8
 MAX_BYTES = 13 * 1024 * 1024        # all together: Google takes 20 MB as base64
+MAX_PAPERS = 16                     # a trip's own saved papers are small, so more of them fit
 MAX_TEXT = 6000
 SHOWN_DAYS = 14                     # an unfinished job stays on Assign Trips this long
 
@@ -399,31 +400,51 @@ def match_papers(read_id: int, body: WhichTrip, db: Session = Depends(get_db), u
 
 
 @router.post("/sheets/{trip_id}", dependencies=[Depends(require_roles(*REGISTER))])
-def read_sheet(trip_id: int, files: list[UploadFile] = File(default=[]), driver_photos: bool = Form(False), db: Session = Depends(get_db),
-               user: TokenUser = Depends(get_current_user)):
-    """Reads the photos of this trip's sheet (and, if asked, the ones the driver sent from the app). Saves no figures."""
+def read_sheet(trip_id: int, files: list[UploadFile] = File(default=[]), driver_photos: bool = Form(False), trip_papers: bool = Form(False),
+               db: Session = Depends(get_db), user: TokenUser = Depends(get_current_user)):
+    """Reads the photos of this trip's sheet: those given, and if asked the trip's saved papers
+    (Snap To Fill) and the ones the driver sent from the app. Saves no figures."""
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id, models.Trip.deleted_at.is_(None)).first()
     if trip is None:
         raise HTTPException(404, "Trip not found")
     if trip.closure is None:
         raise HTTPException(409, "This trip isn't closed yet. Its Close Trip comes before the trip sheet.")
     _within_limits(db, user)
-    pictures = _pictures(files)
+    given = _pictures(files)
     if driver_photos:
-        pictures += _from_driver(db, trip_id)[:MAX_PICTURES - len(pictures)]
+        given += _from_driver(db, trip_id)[:MAX_PICTURES - len(given)]
+    papers, left = _from_trip(db, trip_id, MAX_BYTES - sum(p.size for p in given)) if trip_papers else ([], 0)
+    pictures = [picture for _, picture in papers] + given
     if not pictures:
         raise HTTPException(422, "Add the photos of the trip sheet.")
     if sum(p.size for p in pictures) > MAX_BYTES:
         raise HTTPException(413, "These pictures are too large together. Send fewer, or smaller ones.")
-    row_id = _begin(db, user, "sheet", pictures, trip_id=trip_id).id
+    # The trip keeps its own papers: only which ones were read is noted, not a second copy.
+    row_id = _begin(db, user, "sheet", given, trip_id=trip_id, picked={"papers": [paper_id for paper_id, _ in papers]} if papers else None).id
     db.commit()
-    reading = _asked(db, row_id, lambda: sheet.read(pictures))
+    reading = _asked(db, row_id, lambda: sheet.read(pictures, filed=[picture.name for _, picture in papers]))
     row = db.get(models.AiRead, row_id)
     _keep(row, reading)
     row.said, row.status, row.closed_at = reading.data, "done", _now()
     db.commit()
     trip = db.get(models.Trip, trip_id)
-    return {"id": row_id, "pictures": len(pictures), **sheet.match(db, trip, reading.data)}
+    return {"id": row_id, "pictures": len(pictures), "papers_left": left, **sheet.match(db, trip, reading.data)}
+
+
+def _from_trip(db: Session, trip_id: int, room: int) -> tuple[list[tuple[int, Picture]], int]:
+    """([(paper's id, photo)], how many were left out): the papers photographed with Snap To Fill,
+    the Trip Sheet first, then diesel bills, then the others, while they fit in `room` bytes."""
+    import trip_papers as store
+    P = models.TripPaper
+    rows = db.query(P).filter(P.trip_id == trip_id).order_by(P.created_at, P.id).all()
+    rows.sort(key=lambda p: store.KINDS.index(p.kind) if p.kind in store.KINDS else len(store.KINDS))
+    out: list[tuple[int, Picture]] = []
+    for p in rows:
+        data = store.read(p.file_path) if len(out) < MAX_PAPERS and p.file_size <= room else None
+        if data:
+            room -= len(data)
+            out.append((p.id, Picture(data, p.mime, store.KIND_LABELS.get(p.kind, "Other bill"))))
+    return out, len(rows) - len(out)
 
 
 def _from_driver(db: Session, trip_id: int) -> list[Picture]:

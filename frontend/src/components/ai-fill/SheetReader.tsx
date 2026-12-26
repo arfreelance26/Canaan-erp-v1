@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RiCheckLine, RiSparklingLine } from "@remixicon/react";
 import { Button } from "@/components/base/buttons/button";
-import { aiFillApi } from "@/lib/api";
+import { aiFillApi, type TripPaper } from "@/lib/api";
 import { showError } from "@/lib/feedback";
 import { cx } from "@/utils/cx";
 import type { AiSheet, AiSheetKey } from "@/types/ai-fill";
@@ -14,6 +14,9 @@ import { PhotoPicker } from "./PhotoPicker";
 export type SheetFill = { values: Partial<Record<AiSheetKey | "remarks", string>>; diesel: DieselEntry[] };
 
 const blank = (v: string | undefined) => !v?.trim() || Number(v) === 0;
+/** A paper edited (cut again) is a new picture to read. */
+const paperKey = (p: TripPaper) => `${p.id}-${p.editedAt ?? ""}`;
+const photos = (n: number) => `${n} photo${n === 1 ? "" : "s"}`;
 const sameFill = (a: DieselEntry, b: DieselEntry) =>
   (!!a.driverFillId && a.driverFillId === b.driverFillId) || (Number(a.litres) > 0 && Number(a.litres) === Number(b.litres) && a.odometer === b.odometer);
 
@@ -21,10 +24,15 @@ const sameFill = (a: DieselEntry, b: DieselEntry) =>
  * Trip Sheet: photos of the paper → its figures, each beside what is already in
  * the form. Only sure figures for empty boxes are ticked to begin with; nothing
  * goes into the form until "Fill the form", and nothing is saved here.
+ * Photos taken with Snap To Fill are read from the trip: they aren't added again.
  */
-export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFill }: {
+export function SheetReader({ tripId, form, papers, readNow, hasDriverPhotos, given = null, onFill }: {
   tripId: string;
   form: TripSheetData;
+  /** The trip's saved papers (Snap To Fill). */
+  papers: TripPaper[];
+  /** Goes up when the photos have all been taken: read them without another press. */
+  readNow: number;
   /** The driver sent a photo of the sheet, or diesel bills, from the app. */
   hasDriverPhotos: boolean;
   /** Figures given to the assistant in its chat: shown on the same list. */
@@ -34,6 +42,9 @@ export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFil
   const [enabled, setEnabled] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [withDriver, setWithDriver] = useState(true);
+  const [withPapers, setWithPapers] = useState(true);
+  /** The saved papers in the last reading. */
+  const [seen, setSeen] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [read, setRead] = useState<AiSheet | null>(given);
   /** null until a tick is changed: what is sure and still empty in the form. */
@@ -42,9 +53,10 @@ export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFil
   const [filled, setFilled] = useState(false);
 
   useEffect(() => { aiFillApi.status().then((s) => setEnabled(s.enabled)).catch(() => {}); }, []);
-  if (!enabled) return null;
 
+  const usePapers = papers.length > 0 && withPapers;
   const useDriver = hasDriverPhotos && withDriver;
+  const fresh = papers.filter((p) => !seen.has(paperKey(p))).length;
   const ticked = picked ?? new Set(read ? [
     ...read.fields.filter((f) => f.sure && f.value !== null && blank(form[f.key])).map((f) => f.key),
     ...read.diesel.flatMap((d, i) => (d.sure && !form.dieselEntries.some((e) => sameFill(e, d)) ? [`diesel-${i}`] : [])),
@@ -54,11 +66,13 @@ export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFil
   const mismatch = !!read && (read.wrongTrip || read.notSureOfTrip);
 
   async function generate() {
+    const reading = usePapers ? papers.map(paperKey) : [];
     setBusy(true);
     setFilled(false);
     try {
-      const r = await aiFillApi.readSheet(tripId, files, useDriver);
+      const r = await aiFillApi.readSheet(tripId, files, { papers: usePapers, driver: useDriver });
       setRead(r);
+      setSeen(new Set(reading));
       setRightTrip(false);
       setPicked(null);
     } catch (err) {
@@ -67,6 +81,19 @@ export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFil
       setBusy(false);
     }
   }
+
+  // Done in the camera, or on the phone: read what was taken, if anything is new.
+  const section = useRef<HTMLElement>(null);
+  const asked = useRef(readNow);
+  useEffect(() => {
+    if (!enabled || asked.current === readNow) return;
+    asked.current = readNow;
+    if (busy || !usePapers || fresh === 0) return;
+    section.current?.scrollIntoView({ block: "start" });
+    void generate();
+  });
+
+  if (!enabled) return null;
 
   function fill() {
     if (!read) return;
@@ -88,12 +115,18 @@ export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFil
   };
 
   return (
-    <section aria-label="Upload trip sheet" className="flex flex-col gap-4 rounded-2xl border border-border-button-default p-4">
+    <section ref={section} aria-label="Upload trip sheet" className="flex flex-col gap-4 rounded-2xl border border-border-button-default p-4">
       <div>
         <p className="text-headline-medium text-text-primary">Upload trip sheet</p>
-        <p className="text-body-2-regular text-text-secondary">Add the photos of the paper and its bills. The figures are read for you to check.</p>
+        <p className="text-body-2-regular text-text-secondary">Take the photos of the paper and its bills with Snap To Fill, or add them here. The figures are read for you to check.</p>
       </div>
       <PhotoPicker files={files} onChange={setFiles} disabled={busy} />
+      {papers.length > 0 && (
+        <label className="flex items-center gap-2 text-body-regular text-text-primary">
+          <input type="checkbox" checked={withPapers} disabled={busy} onChange={(e) => setWithPapers(e.target.checked)} className="size-4 accent-accent-600" />
+          Read the {photos(papers.length)} taken with Snap To Fill
+        </label>
+      )}
       {hasDriverPhotos && (
         <label className="flex items-center gap-2 text-body-regular text-text-primary">
           <input type="checkbox" checked={withDriver} disabled={busy} onChange={(e) => setWithDriver(e.target.checked)} className="size-4 accent-accent-600" />
@@ -101,8 +134,11 @@ export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFil
         </label>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <Button leadingIcon={RiSparklingLine} disabled={busy || (files.length === 0 && !useDriver)} onClick={generate}>{busy ? "Reading…" : read && read !== given ? "Generate again" : "Generate"}</Button>
+        <Button leadingIcon={RiSparklingLine} disabled={busy || (files.length === 0 && !useDriver && !usePapers)} onClick={generate}>{busy ? "Reading…" : read && read !== given ? "Generate again" : "Generate"}</Button>
         {busy && <p role="status" className="text-body-2-regular text-text-secondary">Reading the photos… this takes up to a minute.</p>}
+        {!busy && read && read !== given && usePapers && fresh > 0 && (
+          <p role="status" className="text-body-2-regular text-warning-text">{photos(fresh)} added or changed since this reading. Generate again to include {fresh === 1 ? "it" : "them"}.</p>
+        )}
       </div>
 
       {read && !busy && (
@@ -121,6 +157,9 @@ export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFil
                 I checked the paper: it is this trip&apos;s
               </label>
             </div>
+          )}
+          {read.papersLeft > 0 && (
+            <Notes tone="warning" title="Not all photos were read" items={[`${photos(read.papersLeft)} of this trip couldn't be included. Check ${read.papersLeft === 1 ? "it" : "them"} by hand. The Trip Sheet is read first, then diesel bills, then other bills.`]} />
           )}
           <Notes tone="warning" title="Couldn't be read clearly" items={read.unclear} />
           {read.total && !read.total.agrees && (
