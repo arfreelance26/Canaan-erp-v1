@@ -49,7 +49,7 @@ export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFil
     ...read.fields.filter((f) => f.sure && f.value !== null && blank(form[f.key])).map((f) => f.key),
     ...read.diesel.flatMap((d, i) => (d.sure && !form.dieselEntries.some((e) => sameFill(e, d)) ? [`diesel-${i}`] : [])),
     // Remarks read off a photo are ticked by hand; those given in the chat were meant for the sheet.
-    ...(read === given && read.remarks && !form.remarks?.trim() ? ["remarks"] : []),
+    ...(read === given && !read.pictures && read.remarks && !form.remarks?.trim() ? ["remarks"] : []),
   ] : []);
   const mismatch = !!read && (read.wrongTrip || read.notSureOfTrip);
 
@@ -142,6 +142,7 @@ export function SheetReader({ tripId, form, hasDriverPhotos, given = null, onFil
             )}
             {read.fields.length === 0 && read.diesel.length === 0 && <p className="px-4 py-3 text-body-regular text-text-secondary">No figures were found in these photos.</p>}
           </div>
+          <Notes tone="info" title="What each photo is" items={read.documents.map((d) => `${d.picture}. ${d.what}${d.used ? "" : " (no figure used)"}`)} />
           <Notes tone="info" title="Also on the paper, not filled in" items={read.otherLines.map((o) => `${o.label}${o.amount ? `: ₹${o.amount}` : ""}`)} />
           <div className="flex flex-wrap items-center justify-end gap-3">
             {filled && <p role="status" className="me-auto text-body-2-regular text-success-text">Filled in below. Check it against the paper, then save the sheet as usual.</p>}

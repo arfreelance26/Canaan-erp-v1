@@ -38,7 +38,7 @@ import type { CfsYardEntry } from "@/types/cfs-yard";
 import type { MaintenanceCategory, MaintenanceCategoryRepair } from "@/types/maintenance-category";
 import type { ChatMember, ChatMessage, ChatConversation, ChatConversationDetail, ChatPresence, ChatOwnerConversation, ChatOwnerHistoryEntry } from "@/types/chat";
 import type { PaymentRequest } from "@/types/payment-request";
-import type { AiBooking, AiJob, AiPicked, AiRest, AiRestCheck, AiRestRow, AiSheet, AiSheetKey } from "@/types/ai-fill";
+import type { AiBooking, AiJob, AiPapers, AiPicked, AiRest, AiRestCheck, AiRestRow, AiSheet, AiSheetKey } from "@/types/ai-fill";
 
 import { cacheGet, cacheStore, cacheReuse, cacheGeneration, dedupe, cacheInvalidate, emitRevalidated, FRESH_MS, mapList, convert } from "./api-cache";
 import { DOWNLOAD_TIMEOUT_MESSAGE, UNREACHABLE_MESSAGE } from "./connection-problem";
@@ -8814,8 +8814,15 @@ const fromAiRestRow = (r: AiRestRow) => ({
 
 function toAiSheet(r: any): AiSheet {
   return {
-    pictures: r.pictures, sameTrip: r.same_trip, wrongTrip: r.wrong_trip, notSureOfTrip: r.not_sure_of_trip, total: r.total, remarks: r.remarks, unclear: r.unclear,
+    pictures: r.pictures, sameTrip: r.same_trip, wrongTrip: r.wrong_trip, notSureOfTrip: r.not_sure_of_trip, total: r.total, remarks: r.remarks, unclear: r.unclear, documents: r.documents ?? [],
     fields: r.fields.map((f: any) => ({ ...f, key: camelKey(f.key) as AiSheetKey })), diesel: r.diesel, otherLines: r.other_lines,
+  };
+}
+
+function toAiPapers(r: any): AiPapers {
+  return {
+    readId: r.id, tripId: r.trip_id === null ? null : String(r.trip_id), sheet: r.sheet ? toAiSheet({ ...r.sheet, pictures: r.pictures }) : null, why: r.why,
+    maybe: r.maybe.map(({ trip_id, ...m }: any) => ({ ...m, tripCode: trip_id })),
   };
 }
 
@@ -8858,7 +8865,7 @@ function toPreparedChange(r: any): PreparedChange {
 export const aiChatApi = {
   /** `connector`: an Admin's chat, which can work in the ERP itself. */
   status: () => req<{ enabled: boolean; connector?: boolean }>("/ai-chat/status"),
-  /** Runs one of the connector's tools as the signed-in Admin. Saves nothing: a change comes back prepared. */
+  /** Runs one of the person's tools, as them. Saves nothing: a change comes back prepared. */
   async tool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; failed: boolean; rows?: number; change?: PreparedChange; image?: string }> {
     const { change, ...reply } = await req<any>("/ai-chat/tool", {
       method: "POST", body: JSON.stringify({ name, arguments: args }), signal: AbortSignal.any([signal, AbortSignal.timeout(110_000)]) });
@@ -8871,7 +8878,7 @@ export const aiChatApi = {
    * One request to the AI: its answer, or look-ups to run first. `onText` gets each piece
    * of the answer as it's written. Never repeated by itself: each request is paid for.
    */
-  async turn<S>(body: { steps: S[]; tools: string[]; pages: Record<string, string>; connector: boolean }, signal: AbortSignal, onText: (piece: string) => void): Promise<S[]> {
+  async turn<S>(body: { steps: S[]; pages: Record<string, string> }, signal: AbortSignal, onText: (piece: string) => void): Promise<S[]> {
     let steps: S[] | null = null;
     // A line each: {"text"} …, then {"steps"} or {"error"} (backend/routers/ai_chat.py).
     const take = (line: string) => {
@@ -8907,7 +8914,7 @@ export const aiChatApi = {
     if (!steps) throw new Error("The answer broke off. Try asking again.");
     return steps;
   },
-  /** Reads an ERP list as the signed-in person. */
+  /** Reads an ERP list as the signed-in person, for filling in a form. */
   lookUp: <T>(path: string) => req<T>(path),
 };
 
@@ -8935,6 +8942,11 @@ export const aiFillApi = {
   drop: (id: number) => rawReq<any>(`/ai-fill/bookings/${id}/drop`, { method: "POST" }).then(toAiJob),
   readSheet: (tripId: string, files: File[], driverPhotos: boolean) =>
     readWithAi(`/ai-fill/sheets/${tripId}`, files, { driver_photos: String(driverPhotos) }).then(toAiSheet),
+  /** A trip sheet with its bills and other papers, from the chat. The trip is named in `words` or on the paper. */
+  readPapers: (files: File[], words: string) => readWithAi("/ai-fill/sheets", files, { words }).then(toAiPapers),
+  /** The same papers, now that the trip is known. */
+  matchPapers: (readId: number, trip: string) =>
+    rawReq<any>(`/ai-fill/sheets/reads/${readId}/match`, { method: "POST", body: JSON.stringify({ trip }) }).then(toAiPapers),
   /** A picture that was given with a message. */
   file: async (id: number): Promise<Blob> => {
     const res = await fetch(`${BASE}/ai-fill/files/${id}`, { headers: authHeaders() });

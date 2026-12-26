@@ -82,4 +82,17 @@ export type AiSheet = {
   total: { paper: string; read: string; agrees: boolean } | null;
   remarks: string | null;
   unclear: string[];
+  /** What each picture was taken for. */
+  documents: { picture: number; what: string; used: boolean }[];
+};
+
+/** A trip sheet and its bills given in the chat: read, and the trip they are of if it could be told. */
+export type AiPapers = {
+  /** To name the trip later without reading the photos again. */
+  readId: number;
+  tripId: string | null;
+  sheet: AiSheet | null;
+  /** Why the trip's sheet can't be entered yet. */
+  why: string | null;
+  maybe: { tripCode: string; date: string | null; truck: string | null; origin: string | null; destination: string | null; why: string | null }[];
 };

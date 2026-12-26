@@ -1,6 +1,7 @@
 """Paste booking details (Assign Trip) and Upload trip sheet (Trip Sheet Register):
 see ai_fill/. These read, match and offer; the forms' own endpoints save. Only
 "book the others the same" saves here, through routers.trips.create_trip."""
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
@@ -330,6 +331,72 @@ def drop_booking(read_id: int, db: Session = Depends(get_db), user: TokenUser = 
 
 
 # ── Trip sheet ──────────────────────────────────────────────────────────────
+
+_TRIP_CODE = re.compile(r"\bTRP[\s-]*(\d{1,7})\b", re.I)
+
+
+def _named(db: Session, code: str) -> models.Trip:
+    trip = db.query(models.Trip).filter(models.Trip.trip_id == code, models.Trip.deleted_at.is_(None)).first()
+    if trip is None:
+        raise HTTPException(404, f"There is no trip {code}.")
+    if why := sheet.not_ready(trip):
+        raise HTTPException(409, why)
+    return trip
+
+
+def _sheet_out(db: Session, row: models.AiRead, pictures: int, trip: models.Trip | None, maybe: list[models.Trip]) -> dict:
+    """The reading beside its trip; without one, why not and which it could be."""
+    why = sheet.not_ready(trip) if trip else None
+    if trip is None or why:
+        return {"id": row.id, "pictures": pictures, "trip_id": None, "why": why,
+                "maybe": [{"trip_id": t.trip_id, "date": t.scheduled_date and t.scheduled_date.isoformat(), "truck": sheet.relations.identity(db, t)["truck"],
+                           "origin": t.origin, "destination": t.destination, "why": sheet.not_ready(t)} for t in maybe]}
+    row.trip_id = trip.id
+    found = sheet.match(db, trip, row.said)
+    db.commit()
+    return {"id": row.id, "pictures": pictures, "trip_id": trip.id, "why": None, "maybe": [], "sheet": found}
+
+
+@router.post("/sheets", dependencies=[Depends(require_roles(*REGISTER))])
+def read_papers(files: list[UploadFile] = File(default=[]), words: str = Form("", max_length=MAX_TEXT), db: Session = Depends(get_db),
+                user: TokenUser = Depends(get_current_user)):
+    """The assistant's chat: a trip sheet with its bills and other papers. The trip is the one named in
+    `words`, else the one the paper names. Saves no figures."""
+    if not files:
+        raise HTTPException(422, "Add the photos of the trip sheet.")
+    code = _TRIP_CODE.search(words)
+    named = _named(db, f"TRP-{code[1]}") if code else None       # before anything is paid for
+    _within_limits(db, user)
+    pictures = _pictures(files)
+    row_id = _begin(db, user, "sheet", pictures, source_text=words or None, trip_id=named.id if named else None).id
+    named_id = named.id if named else None
+    db.commit()
+    reading = _asked(db, row_id, lambda: sheet.read(pictures, words.strip()))
+    row = db.get(models.AiRead, row_id)
+    _keep(row, reading)
+    row.said, row.status, row.closed_at = reading.data, "done", _now()
+    db.commit()
+    trip, maybe = (db.get(models.Trip, named_id), []) if named_id else sheet.find(db, reading.data)
+    return _sheet_out(db, row, len(pictures), trip, maybe)
+
+
+class WhichTrip(BaseModel):
+    trip: str = Field(max_length=40)
+
+
+@router.post("/sheets/reads/{read_id}/match", dependencies=[Depends(require_roles(*REGISTER))])
+def match_papers(read_id: int, body: WhichTrip, db: Session = Depends(get_db), user: TokenUser = Depends(get_current_user)):
+    """Papers already read, now that the person said which trip they are of. Nothing is read or paid for again."""
+    R = models.AiRead
+    row = db.query(R).filter(R.id == read_id, R.kind == "sheet", R.status == "done", R.staff_id == user.id, R.staff_name == user.name).first()
+    if row is None:
+        raise HTTPException(404, "These photos aren't there any more. Add them again.")
+    code = _TRIP_CODE.search(body.trip)
+    if code is None:
+        raise HTTPException(422, "Give the trip ID, e.g. TRP-3152.")
+    pictures = db.query(models.AiReadFile.id).filter(models.AiReadFile.read_id == row.id).count()
+    return _sheet_out(db, row, pictures, _named(db, f"TRP-{code[1]}"), [])
+
 
 @router.post("/sheets/{trip_id}", dependencies=[Depends(require_roles(*REGISTER))])
 def read_sheet(trip_id: int, files: list[UploadFile] = File(default=[]), driver_photos: bool = Form(False), db: Session = Depends(get_db),

@@ -16,21 +16,30 @@ import {
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/shadcn/trace";
 import { useAuth } from "@/context/AuthContext";
 import { useChat } from "@/context/ChatContext";
-import { ask, lookUpsFor, saysTo, type ChatMessage, type ChatPhoto, type ChatStep, type PreparedChange } from "@/lib/ai/erpAgent";
+import { ask, readsPapers, saysTo, type ChatMessage, type ChatPhoto, type ChatStep, type PreparedChange } from "@/lib/ai/erpAgent";
 import { aiChatApi } from "@/lib/api";
 import { showError } from "@/lib/feedback";
 import { shrinkImage } from "@/lib/image-shrink";
 import { useJoshine } from "@/lib/joshine";
+import { canOpenPage } from "@/lib/nav-config";
 import { ChangeCard, savedAs } from "./ChangeCard";
 import { Markdown } from "./Markdown";
 
-/** Offered on an empty chat, to roles that have the look-up behind them. */
+/** Offered on an empty chat, to roles that have the page behind them: the first four that fit. */
 const SUGGESTIONS = [
-  { text: "How much work is pending at each step?", needs: "get_pending_work" },
-  { text: "Which truck documents expire soon?", needs: "get_compliance_alerts" },
-  { text: "Show the last 5 trips", needs: "get_trips" },
-  { text: "Show the latest diesel fills", needs: "get_fuel_log" },
-  { text: "What can you help me with?", needs: null },
+  { text: "Book a trip", page: "/trips/assign" },
+  { text: "Which trucks and drivers are free now?", page: "/trips/assign" },
+  { text: "Show today's trips", page: "/trips/history" },
+  { text: "Which truck documents expire this month?", page: "/resources/fleet" },
+  { text: "How much work is waiting for me?", page: "/trips/sheet-collection" },
+  { text: "How much work is waiting for me?", page: "/trips/reconciliation" },
+  { text: "Enter a trip sheet", page: "/trips/reconciliation" },
+  { text: "How much work is waiting for me?", page: "/trips/verification" },
+  { text: "Which detention charges are unpaid?", page: "/finance/customer-detention" },
+  { text: "Which truck documents expire this month?", page: "/maintenance/compliance" },
+  { text: "Which maintenance jobs are active?", page: "/maintenance/active" },
+  { text: "Show this month's diesel by truck", page: "/maintenance/fuel-history" },
+  { text: "What can you help me with?", page: null },
 ];
 
 /** For an Admin, whose chat works in the ERP itself. */
@@ -38,9 +47,18 @@ const ADMIN_SUGGESTIONS = ["Book a trip", "Enter a trip sheet from its photo", "
 
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_PHOTOS = 4;
+/** A trip sheet with its bills: more of them, and PDFs too. As routers/ai_fill.py takes them. */
+const PAPER_TYPES = [...PHOTO_TYPES, "application/pdf"];
+const MAX_PAPERS = 8;
+
+/** Something added to the message: a photo for the chat's AI, or a paper to be read on its own. */
+type Attached = { name: string; photo?: ChatPhoto; paper?: File };
+
+/** Handwriting needs more detail than other photos. */
+const readPaper = async (file: File): Promise<Attached> => ({ name: file.name, paper: file.type === "application/pdf" ? file : await shrinkImage(file, 2400, 0.85) });
 
 /** A photo small enough to send, with handwriting still readable. */
-async function readPhoto(file: File): Promise<ChatPhoto & { name: string }> {
+async function readPhoto(file: File): Promise<Attached> {
   const small = await shrinkImage(file, 2000, 0.85);
   const url = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -48,7 +66,7 @@ async function readPhoto(file: File): Promise<ChatPhoto & { name: string }> {
     reader.onerror = () => reject(new Error("The photo couldn't be opened."));
     reader.readAsDataURL(small);
   });
-  return { name: file.name, mime: small.type, data: url.slice(url.indexOf(",") + 1) };
+  return { name: file.name, photo: { mime: small.type, data: url.slice(url.indexOf(",") + 1) } };
 }
 
 const STEP_ICON = { running: RiLoader4Line, done: RiCheckLine, error: RiErrorWarningLine };
@@ -113,7 +131,7 @@ function ChatEntry({ message, ...actions }: { message: ChatMessage } & ChangeAct
       <Message align="end" className="motion-safe:animate-in motion-safe:slide-in-from-bottom-4 motion-safe:fade-in motion-safe:duration-300">
         <MessageContent>
           <Bubble variant="muted" align="end"><BubbleContent className="whitespace-pre-wrap">{message.content}</BubbleContent></Bubble>
-          {!!message.photos && <span className="text-caption-1-regular text-text-tertiary">{message.photos} {message.photos === 1 ? "photo" : "photos"}</span>}
+          {!!message.photos && <span className="text-caption-1-regular text-text-tertiary">{message.photos} {message.photos === 1 ? "file" : "files"}</span>}
         </MessageContent>
       </Message>
     );
@@ -142,7 +160,7 @@ export function AssistantPanel() {
   const [draft, setDraft] = useState("");
   /** The answer being worked on: its look-ups and its words so far; null when idle. */
   const [working, setWorking] = useState<{ steps: ChatStep[]; answer: string } | null>(null);
-  const [photos, setPhotos] = useState<(ChatPhoto & { name: string })[]>([]);
+  const [photos, setPhotos] = useState<Attached[]>([]);
   /** The change being saved now. */
   const [saving, setSaving] = useState<string | null>(null);
   /** Photos already sent, for follow-up questions; gone when the page is reloaded. */
@@ -157,15 +175,18 @@ export function AssistantPanel() {
   if (!user) return null;
   const name = settings.name || "Joshine";
   const role = user.softwareDesignation;
-  const available = lookUpsFor(role);
+  const suggestions = [...new Set(SUGGESTIONS.filter((s) => !s.page || canOpenPage(role, s.page)).map((s) => s.text))].slice(0, 4);
 
+  const papers = readsPapers(role, connector);
+  const types = papers ? PAPER_TYPES : PHOTO_TYPES;
+  const most = papers ? MAX_PAPERS : MAX_PHOTOS;
   const addPhotos = async (files: File[]) => {
-    const good = files.filter((f) => PHOTO_TYPES.includes(f.type));
-    if (good.length < files.length) showError("Only photos (JPG, PNG, WEBP) can be read here.");
-    if (photos.length + good.length > MAX_PHOTOS) showError(`Only the first ${MAX_PHOTOS} photos are kept.`);
+    const good = files.filter((f) => types.includes(f.type));
+    if (good.length < files.length) showError(`Only photos (JPG, PNG, WEBP)${papers ? " and PDFs" : ""} can be read here.`);
+    if (photos.length + good.length > most) showError(`Only the first ${most} are kept.`);
     try {
-      const ready = await Promise.all(good.slice(0, MAX_PHOTOS).map(readPhoto));
-      setPhotos((now) => [...now, ...ready].slice(0, MAX_PHOTOS));
+      const ready = await Promise.all(good.slice(0, most).map(papers ? readPaper : readPhoto));
+      setPhotos((now) => [...now, ...ready].slice(0, most));
     } catch (e) {
       showError(e instanceof Error ? e.message : "The photo couldn't be opened.");
     }
@@ -194,7 +215,7 @@ export function AssistantPanel() {
 
   const send = async (words: string) => {
     const given = photos;
-    const question = words.trim() || (given.length ? "Read this photo." : "");
+    const question = words.trim() || (!given.length ? "" : papers ? "Fill in the trip sheet from these." : "Read this photo.");
     if (!question || working || saving || !enabled) return;
     const waiting = messages.at(-1)?.changes?.filter((c) => c.status === "pending") ?? [];
     const said = waiting.length && !given.length ? saysTo(question) : null;
@@ -223,10 +244,11 @@ export function AssistantPanel() {
     setPhotos([]);
     update();
     const id = add({ role: "user", content: question, photos: given.length || undefined });
-    if (given.length) sentPhotos.current.set(id, given);
+    const pictures = given.flatMap((g) => g.photo ?? []);
+    if (pictures.length) sentPhotos.current.set(id, pictures);
     try {
       const done = await ask({
-        question, history, role, connector, photos: given, signal: controller.signal,
+        question, history, role, connector, photos: pictures, papers: given.flatMap((g) => g.paper ?? []), signal: controller.signal,
         photosOf: (messageId) => sentPhotos.current.get(messageId) ?? [],
         onBooking: setBooking,
         onSheet: setSheet,
@@ -238,9 +260,10 @@ export function AssistantPanel() {
           if (window.matchMedia("(max-width: 767px)").matches) close();
         },
       });
-      add({ role: "assistant", content: done.answer, steps, seconds: done.seconds, changes: done.changes.length ? done.changes : undefined });
+      add({ role: "assistant", content: done.answer, steps, seconds: done.seconds, changes: done.changes.length ? done.changes : undefined, papers: done.papers });
     } catch (e) {
       if (controller.signal.aborted) return;
+      if (papers && given.length) setPhotos(given);         // to try again without adding them again
       add({ role: "error", content: e instanceof Error ? e.message : "Something went wrong. Try again." });
     } finally {
       if (request.current === controller) {
@@ -279,13 +302,15 @@ export function AssistantPanel() {
                   {enabled && connector
                     ? "I work in the ERP for you: fill in bookings, enter trip sheets, add, change or delete records, and answer from live data. Nothing is saved until you press Save."
                     : enabled
-                    ? "Ask about trips, trucks and pending work, or give me a booking or a trip sheet to fill in. You always check and save it yourself."
+                    ? papers
+                    ? "Add the photos of a trip sheet and its bills with the paper clip, and I'll fill in the sheet for you to check. I only see and change what your login can, and nothing is saved until you press Save."
+                    : "Ask about your own work, or tell me what to change. I only see and change what your login can, and nothing is saved until you press Save."
                     : "The server needs the latest backend and GEMINI_API_KEY in its .env file, then a restart. Only Admin sees this button until then."}
                 </EmptyDescription>
               </EmptyHeader>
               {enabled && (
                 <EmptyContent className="gap-2">
-                  {(connector ? ADMIN_SUGGESTIONS : SUGGESTIONS.filter((s) => !s.needs || available.includes(s.needs)).slice(0, 4).map((s) => s.text)).map((text) => (
+                  {(connector ? ADMIN_SUGGESTIONS : suggestions).map((text) => (
                     <Button key={text} variant="outline" size="sm" className="h-auto w-full justify-start py-2 text-start whitespace-normal" onClick={() => send(text)}>
                       {text}
                     </Button>
@@ -345,8 +370,9 @@ export function AssistantPanel() {
             onChange={(e) => setDraft(e.target.value)}
             onPaste={(e) => {
               const files = Array.from(e.clipboardData.files);
-              if (!connector || !files.length) return;
+              if (!(connector || papers) || !files.length) return;
               e.preventDefault();
+              e.stopPropagation();        // an open trip sheet takes pasted photos too
               void addPhotos(files);
             }}
             onKeyDown={(e) => {
@@ -356,10 +382,10 @@ export function AssistantPanel() {
             }}
           />
           <InputGroupAddon align="block-end">
-            {connector && (
+            {(connector || papers) && (
               <>
-                <input ref={picker} type="file" multiple accept={PHOTO_TYPES.join(",")} className="hidden" onChange={(e) => { void addPhotos(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
-                <InputGroupButton size="icon-sm" className="rounded-full" aria-label="Add photos" title="Add photos" disabled={!enabled || photos.length >= MAX_PHOTOS} onClick={() => picker.current?.click()}><RiAttachment2 aria-hidden /></InputGroupButton>
+                <input ref={picker} type="file" multiple accept={types.join(",")} className="hidden" onChange={(e) => { void addPhotos(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+                <InputGroupButton size="icon-sm" className="rounded-full" aria-label={papers ? "Add the trip sheet and bills" : "Add photos"} title={papers ? "Add the trip sheet and bills" : "Add photos"} disabled={!enabled || photos.length >= most} onClick={() => picker.current?.click()}><RiAttachment2 aria-hidden /></InputGroupButton>
               </>
             )}
             {working ? (

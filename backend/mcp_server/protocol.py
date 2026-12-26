@@ -184,10 +184,11 @@ async def _run(name: str, arguments, erp: Erp) -> tuple[list[dict], bool]:
     return content, failed
 
 
-async def answer(name: str, arguments, erp: Erp, write=to_text) -> tuple[str, bool, str | None]:
+async def answer(name: str, arguments, erp: Erp, write=to_text, tools: dict[str, Tool] | None = None) -> tuple[str, bool, str | None]:
     """(text for Claude, did it fail, a picture). Failures are worded so Claude can put them right.
-    Also runs the tools for the ERP's own chat (ai_chat/connector.py), which writes them more briefly."""
-    tool = tools_for(erp)[name]
+    Also runs the tools for the ERP's own chat (ai_chat/), which writes them more briefly and for
+    other roles than Admin has its own `tools`."""
+    tool = (tools_for(erp) if tools is None else tools)[name]
     try:
         args = tool.args.model_validate(arguments if arguments is not None else {})
     except ValidationError as exc:

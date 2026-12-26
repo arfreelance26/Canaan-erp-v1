@@ -64,14 +64,14 @@ def last_row(db):
 def test_an_answer_arrives_in_pieces_and_only_its_cost_is_kept(api_as, google, db):
     who = api_as("Yard Supervisor")
     assert who.get("/ai-chat/status") == {"enabled": True, "connector": False}
-    headers, said = ask(who, tools=["get_pending_work", "not_a_tool"], pages={"/trips/sheet-collection": "Sheet Collection", "https://elsewhere.example": "x"})
+    headers, said = ask(who, pages={"/trips/sheet-collection": "Sheet Collection", "https://elsewhere.example": "x"})
     assert "content-encoding" not in headers          # compressed, it would arrive all at once
     assert said == [{"text": "**Twelve** "}, {"text": "trips, ₹0 due."}, {"steps": [
         {"type": "thought", "signature": "sig"}, {"type": "model_output", "content": [{"type": "text", "text": "**Twelve** trips, ₹0 due."}]}]}]
     sent = google.asked[0]
     assert sent["store"] is False and sent["stream"] is True and "Yard Supervisor" in sent["system_instruction"]
-    assert [t["name"] for t in sent["tools"]] == ["get_pending_work", "open_page"]
-    assert sent["tools"][1]["parameters"]["properties"]["page"]["enum"] == ["/trips/sheet-collection"]
+    assert [t["name"] for t in sent["tools"]] == ["get_pending_work", "get_trip", "get_trips", "prepare_edit", "open_page"]
+    assert sent["tools"][-1]["parameters"]["properties"]["page"]["enum"] == ["/trips/sheet-collection"]
     row = last_row(db)
     assert (row.status, row.input_tokens, row.source_text, row.said) == ("done", 900, None, None)
     assert google.sent.closed
@@ -82,7 +82,7 @@ def test_a_look_up_is_asked_for_then_answered(api_as, google):
     google.answer = stream(THOUGHT, ({**call, "arguments": {}}, {"type": "arguments_delta", "arguments": '{"limit"'}, {"type": "arguments_delta", "arguments": ": 5}"}),
                            status="requires_action")
     who = api_as("Accounts")
-    _, [reply] = ask(who, tools=["get_trips"])
+    _, [reply] = ask(who)
     assert reply["steps"][1] == {**call, "arguments": {"limit": 5}}
     google.answer = ANSWER
     result = {"type": "function_result", "name": "get_trips", "call_id": "c1", "result": [{"type": "text", "text": "[]"}]}
@@ -90,18 +90,17 @@ def test_a_look_up_is_asked_for_then_answered(api_as, google):
     assert google.asked[-1]["input"][1:3] == reply["steps"]          # its own steps go back untouched
 
 
-def test_filling_forms_is_offered_only_when_the_page_asks_for_it(api_as, google):
-    who = api_as("Commercial Manager")
-    ask(who, tools=["fill_booking"])
-    ask(who, tools=["get_trips"])
-    ask(who, tools=["fill_trip_sheet"])
-    [offered], [other], [sheet] = (t["tools"] for t in google.asked)
-    assert offered["name"] == "fill_booking" and offered["parameters"]["required"] == ["details"]
-    assert other["name"] == "get_trips"
+def test_filling_forms_is_offered_to_the_roles_that_have_the_form(api_as, google):
+    for role in ("Commercial Manager", "Accounts", "Trip Sheet Register"):
+        ask(api_as(role))
+    booker, other, sheet = ({t["name"]: t for t in asked["tools"]} for asked in google.asked)
+    assert booker["fill_booking"]["parameters"]["required"] == ["details"] and "fill_trip_sheet" not in booker
+    assert not {"fill_booking", "fill_trip_sheet"} & set(other)
     told = [t["system_instruction"] for t in google.asked]
     assert ["Booking a trip:" in t for t in told] == [True, False, False] and ["Entering a trip sheet:" in t for t in told] == [False, False, True]
     assert all(OFF_TOPIC in t for t in told)
-    assert sheet["parameters"]["required"] == ["trip"] and {"start_km", "toll_charges", "diesel"} <= set(sheet["parameters"]["properties"])
+    form = sheet["fill_trip_sheet"]["parameters"]
+    assert form["required"] == ["trip"] and {"start_km", "toll_charges", "diesel"} <= set(form["properties"])
 
 
 def test_what_is_refused(api_as, google, db, monkeypatch):
@@ -155,23 +154,14 @@ def changes_of(db, change_id):
 
 def test_an_admin_has_the_connectors_tools_and_its_rules(api, google):
     assert api.get("/ai-chat/status") == {"enabled": True, "connector": True}
-    ask(api, connector=True, tools=["get_trips"], pages={"/trips/assign": "Assign Trips"})
+    ask(api, tools=["get_trips"], pages={"/trips/assign": "Assign Trips"})
     sent = google.asked[0]
     assert {t["name"] for t in sent["tools"]} == {*TOOLS, *WRITE_TOOLS, "fill_booking"} - {"apply_change"}
     assert OFF_TOPIC in sent["system_instruction"] and "virtual admin" in sent["system_instruction"]
     assert "apply_change" not in json.dumps(sent) and "open_page" not in json.dumps(sent)
     assert len(json.dumps(sent["tools"], ensure_ascii=False)) < 23_000          # every request pays for these
-    ask(api, connector=True)
+    ask(api)
     assert google.asked[1]["tools"] == sent["tools"]
-
-
-@pytest.mark.parametrize("role", ["Commercial Manager", "Accounts", "Yard Supervisor", "Trip Sheet Register"])
-def test_nobody_else_gets_them(api_as, google, role):
-    who = api_as(role)
-    ask(who, connector=True, tools=["get_trips"])
-    assert [t["name"] for t in google.asked[0]["tools"]] == ["get_trips"]
-    who.post("/ai-chat/tool", json={"name": "company_snapshot"}, expect=403)
-    who.post("/ai-chat/changes/" + "0" * 16 + "/save", expect=403)
 
 
 def test_an_admin_no_longer_one_loses_them_at_once(client, app, db, google):
@@ -179,11 +169,11 @@ def test_an_admin_no_longer_one_loses_them_at_once(client, app, db, google):
     from mcp_helpers import new_admin
     person = new_admin(db)
     headers = headers_for(person)
-    call = lambda: client.post("/ai-chat/tool", headers=headers, json={"name": "company_snapshot"}).status_code
-    assert call() == 200
+    call = lambda: client.post("/ai-chat/tool", headers=headers, json={"name": "company_snapshot"}).json()["failed"]
+    assert call() is False
     person.software_designation = "Accounts"
     db.commit()
-    assert call() == 403
+    assert call() is True
 
 
 def test_reading_is_brief_and_says_what_is_wrong(api, google, world):
@@ -222,7 +212,7 @@ def test_a_new_trip_is_booked_on_its_form(api, google):
         reply = use(api, "prepare_change", failed=True, action=action, body="{}")
         assert "fill_booking" in reply["text"] and "change" not in reply
     assert "Reload" in use(api, "fill_booking", failed=True, details="x")["text"]
-    ask(api, connector=True)
+    ask(api)
     assert "Booking a trip:" in google.asked[0]["system_instruction"]
 
 
@@ -252,7 +242,7 @@ def test_a_prepared_change_is_only_its_own_admins(api, client, google, db):
 
 def test_photos_go_along_but_not_everything(api, google):
     picture = lambda **changes: [{"type": "user_input", "content": [{"type": "text", "text": "Read it"}, {"type": "image", "mime_type": "image/jpeg", "data": "A" * 400_000, **changes}]}]
-    ask(api, connector=True, steps=picture())
+    ask(api, steps=picture())
     assert google.asked[0]["input"] == picture()
     for wrong in ({"mime_type": "image/svg+xml"}, {"data": "A" * 3_000_001}, {"data": None}):
-        api.post("/ai-chat/turn", json={"steps": picture(**wrong), "connector": True}, expect=422)
+        api.post("/ai-chat/turn", json={"steps": picture(**wrong)}, expect=422)

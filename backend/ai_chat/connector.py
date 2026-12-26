@@ -17,7 +17,7 @@ from mcp_server import protocol
 from mcp_server.changes import WRITE_TOOLS, ApplyArgs, apply_change
 from mcp_server.erp import Erp
 from mcp_server.shaping import scrub, to_text
-from mcp_server.tools import TOOLS, describe
+from mcp_server.tools import TOOLS, Tool, describe
 
 MAX_RESULT = 16_000         # characters of one answer: about 5,000 tokens
 USUAL_ROWS = 15
@@ -61,7 +61,8 @@ _NOT_NEEDED = {"default", "minimum", "maximum", "minLength", "maxLength", "maxIt
 # Values with free names. Asked for as text: a model fills in an object without named fields badly.
 _FREE = {"path": 'JSON object with the action\'s path values, e.g. {"trip_id": 12}',
          "query": "JSON object with the action's query values, if any",
-         "body": "JSON object with the values to save. For an edit, only the fields to change"}
+         "body": "JSON object with the values to save. For an edit, only the fields to change",
+         "values": 'JSON object with only the fields to change, e.g. {"scheduled_date": "2026-12-31"}'}
 
 # prepare_change's own words are about apply_change, which the AI doesn't have here.
 _DESCRIPTIONS = {PREPARE: "Checks a create, edit, delete or other change and shows it to the Admin with a Save button. Saves nothing itself."}
@@ -85,9 +86,13 @@ def _field(name: str, schema: dict) -> dict:
 @lru_cache(maxsize=1)
 def tools() -> list[dict]:
     """In Gemini's shape. The same on every request, so Google can reuse them at a lower price."""
-    said = [describe(t) for name, t in {**TOOLS, **WRITE_TOOLS}.items() if name != SAVE]
+    return described(t for name, t in {**TOOLS, **WRITE_TOOLS}.items() if name != SAVE) + [FILL_BOOKING]
+
+
+def described(some) -> list[dict]:
+    """Tools in Gemini's shape."""
     return [{"type": "function", "name": d["name"], "description": _DESCRIPTIONS.get(d["name"], d["description"]),
-             "parameters": _slim(d["inputSchema"])} for d in said] + [FILL_BOOKING]
+             "parameters": _slim(d["inputSchema"])} for d in map(describe, some)]
 
 
 def system(role: str) -> str:
@@ -96,7 +101,7 @@ def system(role: str) -> str:
 
 # ── Running a tool ──────────────────────────────────────────────────────────
 
-def given(name: str, arguments: dict) -> dict:
+def given(tool: Tool | None, arguments: dict) -> dict:
     """The arguments as the tool takes them: the JSON texts opened, and a small page unless asked otherwise."""
     out = dict(arguments)
     for field in _FREE.keys() & out.keys():
@@ -105,26 +110,25 @@ def given(name: str, arguments: dict) -> dict:
                 out[field] = json.loads(out[field]) if out[field].strip() else {}
             except ValueError:
                 pass                                    # the tool says what is wrong with it
-    tool = {**TOOLS, **WRITE_TOOLS}.get(name)
     if tool and "limit" in tool.args.model_fields:
         out.setdefault("limit", USUAL_ROWS)
     return out
 
 
-def _briefly(node):
+def briefly(node):
     """The same data in fewer words: a list's column names once instead of on every row, without
     columns that are empty throughout; and one type where the ERP also takes a number as text."""
     if isinstance(node, dict):
         kinds = [o.get("type") for o in node.get("anyOf") or [] if isinstance(o, dict)]
         if kinds and set(kinds) <= {"number", "string", "null"} and "number" in kinds:
             return {**{k: v for k, v in node.items() if k != "anyOf"}, "type": "number"}
-        return {k: _briefly(v) for k, v in node.items()}
+        return {k: briefly(v) for k, v in node.items()}
     if not isinstance(node, list):
         return node
     if len(node) < 3 or not all(isinstance(r, dict) for r in node):
-        return [_briefly(v) for v in node]
+        return [briefly(v) for v in node]
     columns = [c for c in dict.fromkeys(k for r in node for k in r) if any(r.get(c) not in (None, "", []) for r in node)]
-    return {"columns": columns, "rows": [[_briefly(r.get(c)) for c in columns] for r in node]}
+    return {"columns": columns, "rows": [[briefly(r.get(c)) for c in columns] for r in node]}
 
 
 async def run(erp: Erp, name: str, arguments: dict) -> dict:
@@ -133,6 +137,9 @@ async def run(erp: Erp, name: str, arguments: dict) -> dict:
         return {"text": "Reload the ERP's page, then ask again.", "failed": True}
     if name == PREPARE and " ".join(str(arguments.get("action")).split()) == BOOK:
         return {"text": "A new trip is booked with fill_booking.", "failed": True}
+    tool = {**TOOLS, **WRITE_TOOLS}.get(name)
+    if tool is None or name == SAVE:
+        return {"text": "There is no such tool.", "failed": True}
     out: dict = {}
 
     def write(found: dict) -> str:
@@ -144,9 +151,9 @@ async def run(erp: Erp, name: str, arguments: dict) -> dict:
             # The person sees the values on the card; the AI only needs what may have to be said.
             found = {"shown_with_a_save_button": True, "saved": False,
                      **{k: found[k] for k in ("title", "related", "filled_from_records", "done_first", "left_empty", "warnings") if found.get(k)}}
-        return to_text(found, MAX_RESULT, _briefly)
+        return to_text(found, MAX_RESULT, briefly)
 
-    text, failed, image = await protocol.answer(name, arguments, erp, write)
+    text, failed, image = await protocol.answer(name, given(tool, arguments), erp, write)
     return {"text": text, "failed": failed, **out, **({"image": image} if image else {})}
 
 

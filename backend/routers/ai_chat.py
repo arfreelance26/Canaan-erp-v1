@@ -1,11 +1,12 @@
 """The assistant's chat (ai_chat/).
 
     /turn                  one request to the AI: its answer, or tools to run first
-    /tool                  an Admin's chat: runs one of the Claude connector's tools
+    /tool                  runs one of the person's tools, as them
     /changes/{id}/save     an Admin pressed Save on a change it prepared
 
-An Admin has the connector's tools (ai_chat/connector.py). For everyone else the
-browser runs the look-ups between turns, with that person's own login."""
+An Admin has the connector's tools (ai_chat/connector.py), everyone else the
+look-ups of their role (ai_chat/role_tools.py). Which it is comes from the
+database on every call, never from what the browser sends."""
 import json
 import logging
 import os
@@ -20,14 +21,14 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 import models
-from ai_chat import connector, tools
+from ai_chat import connector, role_edits, role_tools, tools
 from ai_fill import gemini
 from audit import record_audit
 from database import SessionLocal, get_db
 from mcp_server import grants
 from mcp_server.erp import Erp, ErpError
 from mcp_server.shaping import scrub
-from security import TokenUser, get_current_user
+from security import TokenUser, get_current_user, has_role
 
 _log = logging.getLogger("canaan.ai")
 
@@ -42,9 +43,7 @@ _PAGE = re.compile(r"/[a-z0-9/-]{0,80}")
 
 class TurnIn(BaseModel):
     steps: list[dict] = Field(..., min_length=1, max_length=80)          # the conversation, in Gemini's own shape
-    tools: list[str] = Field(default_factory=list, max_length=30)        # look-ups this person's role has
     pages: dict[str, str] = Field(default_factory=dict)                  # address -> name of the pages they can open
-    connector: bool = False                                              # an Admin's chat: the connector's tools instead of those
 
 
 class ToolIn(BaseModel):
@@ -66,15 +65,13 @@ def _within_limits(db: Session, user: TokenUser, most: int) -> None:
         raise HTTPException(429, "The assistant has reached today's limit. Try again tomorrow.")
 
 
-def signed_in_admin(user: TokenUser = Depends(get_current_user)) -> grants.Admin:
-    """Checked in the database on every call, like a connection to Claude."""
-    if not enabled():
-        raise HTTPException(409, "The assistant isn't switched on yet.")
+def person_signed_in(user: TokenUser = Depends(get_current_user)) -> role_tools.Person:
+    """Their role as the database has it now, not as it was when they logged in."""
     with SessionLocal() as db:
-        admin = grants.admin_signed_in(db, user.id)
-    if admin is None:
-        raise HTTPException(403, "Only an Admin's assistant can do this.")
-    return admin
+        person = role_tools.person_signed_in(db, user.id)
+    if person is None:
+        raise HTTPException(403, "The assistant needs your own staff login. Log out and log in again.")
+    return person
 
 
 @router.get("/status")
@@ -105,19 +102,19 @@ def _without_pictures(steps: list[dict]) -> list[dict]:
 
 
 @router.post("/turn")
-def turn(body: TurnIn, db: Session = Depends(get_db), user: TokenUser = Depends(get_current_user)):
+def turn(body: TurnIn, db: Session = Depends(get_db), user: TokenUser = Depends(get_current_user), person: role_tools.Person = Depends(person_signed_in)):
     """The assistant's next steps: its answer as it's written, or tools to run and send back."""
-    working = body.connector and grants.admin_signed_in(db, user.id) is not None
+    working = has_role(person.role, "Admin")
     _within_limits(db, user, gemini.HOURLY_ADMIN_CHATS if working else gemini.HOURLY_CHATS)
     if any(s.get("type") not in STEP_TYPES for s in body.steps) or body.steps[-1]["type"] not in ("user_input", "function_result"):
         raise HTTPException(422, "This conversation can't be continued. Start a new one.")
     if len(json.dumps(_without_pictures(body.steps), ensure_ascii=False)) > MAX_SIZE:
         raise HTTPException(413, "This conversation has become too long. Start a new one.")
     if working:
-        asked = gemini.converse(connector.system(user.role), body.steps, connector.tools(), working=True)
+        asked = gemini.converse(connector.system(person.role), body.steps, connector.tools(), working=True)
     else:
         pages = {href: label[:60] for href, label in list(body.pages.items())[:120] if _PAGE.fullmatch(href)}
-        asked = gemini.converse(tools.system(user.role, body.tools), body.steps, tools.tools_for(body.tools, pages))
+        asked = gemini.converse(tools.system(person.role, role_tools.names_for(person.role)), body.steps, role_tools.tools_for(person.role, pages))
 
     # Written down before Google is asked, so every request counts, and the
     # database isn't held while waiting for the answer.
@@ -156,33 +153,52 @@ def _lines(row_id: int, turn: Iterator[str | gemini.Turn]) -> Iterator[str]:
             db.commit()
 
 
-# ── An Admin's chat ─────────────────────────────────────────────────────────
+# ── Tools ───────────────────────────────────────────────────────────────────
 
 @router.post("/tool")
-async def tool(body: ToolIn, request: Request, admin: grants.Admin = Depends(signed_in_admin)):
-    """Runs one of the connector's tools as this Admin. Never saves: a change is only prepared here."""
-    if body.name not in {t["name"] for t in connector.tools()}:
-        return {"text": "There is no such tool.", "failed": True}
-    arguments = connector.given(body.name, body.arguments)
-    reply = await connector.run(Erp(request.app, admin), body.name, arguments)
-    await run_in_threadpool(record_audit, "ai_chat.tool", outcome="failure" if reply["failed"] else "success", request=request,
-                            actor_id=admin.id, actor_name=admin.name, actor_role=admin.role, resource=body.name,
-                            detail=json.dumps(scrub(arguments), ensure_ascii=False, default=str)[:4000])
+async def tool(body: ToolIn, request: Request, person: role_tools.Person = Depends(person_signed_in)):
+    """Runs one of this person's tools as them. Never saves: a change is only prepared here."""
+    if not enabled():
+        raise HTTPException(409, "The assistant isn't switched on yet.")
+    if has_role(person.role, "Admin"):
+        admin = await run_in_threadpool(_admin, person.id)
+        reply = await connector.run(Erp(request.app, admin), body.name, body.arguments)
+    else:
+        reply = await role_tools.run(Erp(request.app, person), body.name, body.arguments)
+    outcome = "denied" if reply.pop("denied", False) else "failure" if reply["failed"] else "success"
+    await run_in_threadpool(record_audit, "ai_chat.tool", outcome=outcome, request=request, actor_id=person.id, actor_name=person.name,
+                            actor_role=person.role, resource=body.name,
+                            detail=json.dumps(scrub(connector.given(None, body.arguments)), ensure_ascii=False, default=str)[:4000])
     return reply
 
 
+def _admin(staff_id: int) -> grants.Admin:
+    with SessionLocal() as db:
+        admin = grants.admin_signed_in(db, staff_id)
+    if admin is None:
+        raise HTTPException(403, "Only an Admin's assistant can do this.")
+    return admin
+
+
+# ── Changes ──────────────────────────────────────────────────────
+
 @router.post("/changes/{change_id}/save")
-async def save_change(change_id: str, request: Request, admin: grants.Admin = Depends(signed_in_admin)):
-    """Saves a change exactly as this Admin was shown it, once."""
+async def save_change(change_id: str, request: Request, person: role_tools.Person = Depends(person_signed_in)):
+    """Saves a change exactly as this person was shown it, once. What their role may change is checked again."""
+    if not enabled():
+        raise HTTPException(409, "The assistant isn't switched on yet.")
     if not re.fullmatch(r"[0-9a-f]{16}", change_id):
         raise HTTPException(404, "There is no such prepared change.")
     problem, reply = None, None
     try:
-        reply = await connector.save(Erp(request.app, admin), change_id)
+        if has_role(person.role, "Admin"):
+            reply = await connector.save(Erp(request.app, await run_in_threadpool(_admin, person.id)), change_id)
+        else:
+            reply = await role_edits.save(Erp(request.app, person), change_id)
     except ErpError as exc:
         problem = str(exc)
     await run_in_threadpool(record_audit, "ai_chat.save", outcome="failure" if problem else "success", request=request,
-                            actor_id=admin.id, actor_name=admin.name, actor_role=admin.role, resource=change_id, detail=problem)
+                            actor_id=person.id, actor_name=person.name, actor_role=person.role, resource=change_id, detail=problem)
     if problem:
         raise HTTPException(409, problem)
     return reply

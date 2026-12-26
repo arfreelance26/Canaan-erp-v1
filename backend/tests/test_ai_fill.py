@@ -3,6 +3,7 @@ it would have read, and checks what the ERP makes of it."""
 import io
 import json
 import urllib.error
+from random import randrange
 
 import pytest
 
@@ -374,7 +375,7 @@ def test_a_deleted_trip_can_be_booked_again(manager, google, job, db, api):
 
 def paper(**over) -> dict:
     blank = {"value": None, "said": None, "sure": False}
-    return {**dict.fromkeys(("truck", "driver", "date", "place_from", "place_to", "paper_total", "remarks")), "containers": [], "diesel": [], "other_lines": [], "unclear": [],
+    return {**dict.fromkeys(("truck", "driver", "date", "place_from", "place_to", "paper_total", "remarks")), "containers": [], "diesel": [], "other_lines": [], "unclear": [], "bills": [], "documents": [],
             "start_km": blank, "end_km": blank, **{k: blank for k in sheet.EXPENSES}, **over}
 
 
@@ -386,7 +387,7 @@ def fig(value, sure=True):
 def closed(api):
     from datetime import date
     world = build_world(api)
-    trip = fresh_trip(api, world)
+    trip = fresh_trip(api, world, trip_id=f"TRP-{randrange(10**6, 10**7)}")        # as live trips are named
     complete_and_close(api, trip)
     truck = next(t for t in api.get("/trucks") if t["truck_id"] == trip["vehicle_id"])
     return trip, truck["registration_number"], date.today().isoformat()
@@ -453,6 +454,94 @@ def test_a_pdf_is_read_as_pictures(api_as, google, closed):
     out = api_as("Trip Sheet Register").post(f"/ai-fill/sheets/{closed[0]['id']}", files=[("files", ("s.pdf", doc.tobytes(), "application/pdf"))])
     assert out["pictures"] == 2 and [i["type"] for i in google.asked[0]["input"]] == ["text", "image", "image"]
     assert google.asked[0]["generation_config"]["thinking_level"] == "medium"
+
+
+# ── A sheet with its bills, from the chat ───────────────────────────────────
+
+def bill(line, amount, **over):
+    return {"line": line, "amount": amount, "date": None, "number": None, "truck": None, "sure": True, **over}
+
+
+def papers(who, google, reading, words="", **kw):
+    google.says(reading)
+    return who.post("/ai-fill/sheets", data={"words": words}, files=[("files", ("a.jpg", JPG, "image/jpeg")), ("files", ("b.jpg", JPG, "image/jpeg"))], **kw)
+
+
+@pytest.fixture()
+def received(api, closed):
+    trip = closed[0]
+    api.post(f"/trips/{trip['id']}/collect-sheet", json={"collected": True})
+    api.post(f"/trips/{trip['id']}/receive-sheet")
+    return closed
+
+
+def test_bills_fill_what_the_sheet_leaves_out(api_as, google, closed):
+    trip, plate, day = closed
+    out = upload(api_as("Trip Sheet Register"), google, trip, paper(
+        truck=plate, toll_charges=fig(450), parking_expense=fig(50), weight_sheet_expense={"value": None, "said": "Weight 1?0", "sure": False},
+        bills=[bill("toll_charges", 200, number="T1"), bill("toll_charges", 250, number="T2"),                       # the sheet's own payments
+               bill("parking_expense", 80),                                                                     # more than the sheet says
+               bill("port_pass_expense", 100, number="P1"), bill("port_pass_expense", 100, number="p-1"), bill("port_pass_expense", 60),      # P1 is there twice
+               bill("weight_sheet_expense", 130), bill("lift_on_off_expense", 900, truck="KA01AB1234"),
+               bill("crane_operator_expense", 300, date="2020-01-01"), bill("not_a_line", 5), "nonsense"],
+        documents=[{"picture": 1, "what": "Trip sheet", "used": True}, {"picture": 2, "what": "LR copy", "used": False}], paper_total=500))
+    f = {x["key"]: x for x in out["fields"]}
+    assert f["toll_charges"]["value"] == "450" and f["toll_charges"]["sure"]                                    # not counted twice
+    assert f["parking_expense"]["value"] == "50" and not f["parking_expense"]["sure"] and "₹80" in f["parking_expense"]["note"]
+    assert f["port_pass_expense"]["value"] == "160" and f["port_pass_expense"]["sure"] and f["port_pass_expense"]["said"] == "₹100 + ₹60"
+    assert f["weight_sheet_expense"]["value"] == "130" and not f["weight_sheet_expense"]["sure"]
+    assert "lift_on_off_expense" not in f and any("KA01AB1234" in u for u in out["unclear"])
+    assert not f["crane_operator_expense"]["sure"] and any("2020-01-01" in u for u in out["unclear"])
+    assert out["total"]["agrees"] is True and [d["what"] for d in out["documents"]] == ["Trip sheet", "LR copy"]      # the paper's total is of its own lines
+
+
+def test_a_diesel_bill_of_another_truck(api_as, google, closed):
+    trip, plate, _ = closed
+    fill = {"date": None, "odometer": None, "litres": 40, "rate": 90, "amount": 3600, "station": None, "sure": True}
+    out = upload(api_as("Trip Sheet Register"), google, trip, paper(truck=plate, diesel=[{**fill, "truck": "KA01AB1234"}, {**fill, "litres": 50, "amount": 4500, "truck": plate}]))
+    assert [d["sure"] for d in out["diesel"]] == [False, True] and out["diesel"][1]["note"] is None
+    assert "KA01AB1234" in out["diesel"][0]["note"]
+
+
+def test_papers_find_their_own_trip(api_as, google, received, db):
+    trip, plate, day = received
+    register = api_as("Trip Sheet Register")
+    out = papers(register, google, paper(truck=plate[-4:], containers=[trip["container_number"]], start_km=fig(1000)))
+    assert out["trip_id"] == trip["id"] and not out["sheet"]["wrong_trip"] and out["sheet"]["fields"][0]["value"] == "1000"
+    out = papers(register, google, paper(truck=plate, date=trip["scheduled_date"], start_km=fig(1000)))
+    assert out["trip_id"] == trip["id"]                                                                          # by truck and date
+    out = papers(register, google, paper(truck=plate, containers=[iso_container()], start_km=fig(1000)))
+    assert out["trip_id"] is None and trip["trip_id"] in [m["trip_id"] for m in out["maybe"]]                     # another container: asked, not assumed
+    assert "sheet" not in out
+    assert db.query(models.TripSheet).filter(models.TripSheet.trip_id == trip["id"]).count() == 0
+
+
+def test_the_trip_can_be_named_with_the_papers_or_after(api_as, api, google, received):
+    trip, plate, _ = received
+    register = api_as("Trip Sheet Register")
+    out = papers(register, google, paper(start_km=fig(1000)), words=f"fill {trip['trip_id'].lower()}, toll 450")
+    assert out["trip_id"] == trip["id"] and out["sheet"]["not_sure_of_trip"] and "toll 450" in google.asked[-1]["input"][0]["text"]
+    out = papers(register, google, paper(start_km=fig(1000), toll_charges=fig(75)))
+    assert (out["trip_id"], out["maybe"]) == (None, [])
+    asked = len(google.asked)
+    later = register.post(f"/ai-fill/sheets/reads/{out['id']}/match", json={"trip": trip["trip_id"]})
+    assert later["trip_id"] == trip["id"] and later["pictures"] == 2 and len(google.asked) == asked               # not read or paid for again
+    register.post(f"/ai-fill/sheets/reads/{out['id']}/match", json={"trip": "that one"}, expect=422)
+    api.post(f"/ai-fill/sheets/reads/{out['id']}/match", json={"trip": trip["trip_id"]}, expect=404)              # someone else's photos
+
+
+def test_papers_of_a_trip_that_isnt_ready(api_as, google, closed):
+    trip, plate, _ = closed
+    register = api_as("Trip Sheet Register")
+    assert "delivered" in papers(register, google, paper(), words=trip["trip_id"], expect=409)["detail"]
+    papers(register, google, paper(), words="TRP-1", expect=404)
+    register.post("/ai-fill/sheets", expect=422)
+    assert google.asked == []                                                                                    # nothing paid for
+    out = papers(register, google, paper(containers=[trip["container_number"]]))
+    assert out["trip_id"] is None and "delivered" in out["why"]
+    for role in ("Accounts", "Commercial Manager", "Yard Supervisor", "Auditor"):
+        api_as(role).post("/ai-fill/sheets", expect=403)
+        api_as(role).post(f"/ai-fill/sheets/reads/{out['id']}/match", json={"trip": trip["trip_id"]}, expect=403)
 
 
 # ── Who, limits, and Google not answering ───────────────────────────────────
