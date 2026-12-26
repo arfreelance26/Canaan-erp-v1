@@ -177,15 +177,16 @@ async def _in_turn(tool, erp: Erp, args) -> dict:
 
 async def _run(name: str, arguments, erp: Erp) -> tuple[list[dict], bool]:
     """(the answer's content, did it fail)."""
-    text, failed, image = await _answer(name, arguments, erp)
+    text, failed, image = await answer(name, arguments, erp)
     content = [{"type": "text", "text": text}]
     if image:
         content.append({"type": "image", "data": image, "mimeType": "image/jpeg"})
     return content, failed
 
 
-async def _answer(name: str, arguments, erp: Erp) -> tuple[str, bool, str | None]:
-    """(text for Claude, did it fail, a picture). Failures are worded so Claude can put them right."""
+async def answer(name: str, arguments, erp: Erp, write=to_text) -> tuple[str, bool, str | None]:
+    """(text for Claude, did it fail, a picture). Failures are worded so Claude can put them right.
+    Also runs the tools for the ERP's own chat (ai_chat/connector.py), which writes them more briefly."""
     tool = tools_for(erp)[name]
     try:
         args = tool.args.model_validate(arguments if arguments is not None else {})
@@ -193,9 +194,9 @@ async def _answer(name: str, arguments, erp: Erp) -> tuple[str, bool, str | None
         problems = [f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg'].removeprefix('Value error, ')}" for e in exc.errors()[:5]]
         return "Please correct: " + "; ".join(problems), True, None
     try:
-        answer = await asyncio.wait_for(_in_turn(tool, erp, args), config.TOOL_TIMEOUT_SECONDS)
-        image = answer.pop("_image", None)
-        return to_text(answer), False, image
+        found = await asyncio.wait_for(_in_turn(tool, erp, args), config.TOOL_TIMEOUT_SECONDS)
+        image = found.pop("_image", None)
+        return write(found), False, image
     except ErpError as exc:
         return str(exc), True, None
     except TooLarge:

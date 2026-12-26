@@ -19,6 +19,8 @@ import type { AiBooking, AiSheet } from "@/types/ai-fill";
 interface ChatContextType {
   /** Switched on at the server (GEMINI_API_KEY). null until known. */
   enabled: boolean | null;
+  /** An Admin's chat: it can work in the ERP itself, as the Claude connector does. */
+  connector: boolean;
   isOpen: boolean;
   toggle: () => void;
   close: () => void;
@@ -46,6 +48,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [connector, setConnector] = useState(false);
   const [booking, setBooking] = useState<ReadBooking | null>(null);
   const [sheet, setSheet] = useState<GivenSheet | null>(null);
 
@@ -57,13 +60,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setMessages([]);
       setIsOpen(false);
       setEnabled(null);
+      setConnector(false);
       setBooking(null);
       setSheet(null);
       setHydrated(true);
       return;
     }
     let current = true;
-    aiChatApi.status().then((s) => { if (current) setEnabled(s.enabled); }).catch(() => { if (current) setEnabled(false); });
+    aiChatApi.status().then((s) => { if (current) { setEnabled(s.enabled); setConnector(!!s.connector); } }).catch(() => { if (current) setEnabled(false); });
     try {
       const stored = localStorage.getItem(storageKey);
       setMessages(stored ? (JSON.parse(stored) as ChatMessage[]) : []);
@@ -99,7 +103,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   return (
     <ChatContext.Provider
-      value={{ enabled, isOpen, toggle, close, messages, setMessages, clearMessages, booking, setBooking, sheet, setSheet }}
+      value={{ enabled, connector, isOpen, toggle, close, messages, setMessages, clearMessages, booking, setBooking, sheet, setSheet }}
     >
       {children}
     </ChatContext.Provider>

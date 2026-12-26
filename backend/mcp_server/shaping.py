@@ -88,17 +88,18 @@ def _dump(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
-def to_text(answer: dict) -> str:
+def to_text(answer: dict, most: int = MAX_RESULT_CHARS, shape=lambda answer: answer) -> str:
     """The answer as JSON text. A page too long to be read whole is shortened,
-    and says so through its next_offset; nothing is cut off silently."""
+    and says so through its next_offset; nothing is cut off silently.
+    `shape` may write the same data more briefly."""
     answer = scrub(answer)
-    text = _dump(answer)
-    while len(text) > MAX_RESULT_CHARS:
+    text = _dump(shape(answer))
+    while len(text) > most:
         rows = answer.get("rows")
         if not isinstance(rows, list) or len(rows) <= 1 or "page" not in answer:
             raise TooLarge
         rows = rows[:len(rows) // 2]
         page = answer["page"]
         answer = {**answer, "page": _page(page["total_rows"], page["offset"], len(rows)), "rows": rows}
-        text = _dump(answer)
+        text = _dump(shape(answer))
     return text

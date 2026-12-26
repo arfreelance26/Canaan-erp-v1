@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { RiArrowUpLine, RiCheckboxCircleLine, RiCheckLine, RiCloseLine, RiErrorWarningLine, RiLoader4Line, RiRefreshLine, RiStopFill } from "@remixicon/react";
+import { RiArrowUpLine, RiAttachment2, RiCheckboxCircleLine, RiCheckLine, RiCloseLine, RiErrorWarningLine, RiLoader4Line, RiRefreshLine, RiStopFill } from "@remixicon/react";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { JoshineFace } from "@/components/joshine/JoshineFace";
 import { Bubble, BubbleContent } from "@/components/shadcn/bubble";
@@ -16,8 +16,12 @@ import {
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/shadcn/trace";
 import { useAuth } from "@/context/AuthContext";
 import { useChat } from "@/context/ChatContext";
-import { ask, lookUpsFor, type ChatMessage, type ChatStep } from "@/lib/ai/erpAgent";
+import { ask, lookUpsFor, saysTo, type ChatMessage, type ChatPhoto, type ChatStep, type PreparedChange } from "@/lib/ai/erpAgent";
+import { aiChatApi } from "@/lib/api";
+import { showError } from "@/lib/feedback";
+import { shrinkImage } from "@/lib/image-shrink";
 import { useJoshine } from "@/lib/joshine";
+import { ChangeCard, savedAs } from "./ChangeCard";
 import { Markdown } from "./Markdown";
 
 /** Offered on an empty chat, to roles that have the look-up behind them. */
@@ -28,6 +32,24 @@ const SUGGESTIONS = [
   { text: "Show the latest diesel fills", needs: "get_fuel_log" },
   { text: "What can you help me with?", needs: null },
 ];
+
+/** For an Admin, whose chat works in the ERP itself. */
+const ADMIN_SUGGESTIONS = ["Book a trip", "Enter a trip sheet from its photo", "How did the company do this month?", "Which truck documents expire soon?"];
+
+const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_PHOTOS = 4;
+
+/** A photo small enough to send, with handwriting still readable. */
+async function readPhoto(file: File): Promise<ChatPhoto & { name: string }> {
+  const small = await shrinkImage(file, 2000, 0.85);
+  const url = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("The photo couldn't be opened."));
+    reader.readAsDataURL(small);
+  });
+  return { name: file.name, mime: small.type, data: url.slice(url.indexOf(",") + 1) };
+}
 
 const STEP_ICON = { running: RiLoader4Line, done: RiCheckLine, error: RiErrorWarningLine };
 
@@ -72,12 +94,26 @@ function Answer({ children }: { children: string }) {
   return <Bubble variant="ghost" className="w-full"><BubbleContent className="w-full"><Markdown>{children}</Markdown></BubbleContent></Bubble>;
 }
 
-function ChatEntry({ message }: { message: ChatMessage }) {
+type ChangeActions = { saving: string | null; onSave: (changes: PreparedChange[]) => void; onCancel: (changes: PreparedChange[]) => void };
+
+/** The changes an answer prepared, each with its Save button, and one for all of them. */
+function Changes({ changes, saving, onSave, onCancel }: { changes: PreparedChange[] } & ChangeActions) {
+  const pending = changes.filter((c) => c.status === "pending");
+  return (
+    <div className="flex w-full flex-col gap-3">
+      {changes.map((c) => <ChangeCard key={c.id} change={c} saving={saving === c.id} disabled={!!saving} onSave={() => onSave([c])} onCancel={() => onCancel([c])} />)}
+      {pending.length > 1 && <Button size="sm" disabled={!!saving} onClick={() => onSave(pending)}>Save all {pending.length}</Button>}
+    </div>
+  );
+}
+
+function ChatEntry({ message, ...actions }: { message: ChatMessage } & ChangeActions) {
   if (message.role === "user") {
     return (
       <Message align="end" className="motion-safe:animate-in motion-safe:slide-in-from-bottom-4 motion-safe:fade-in motion-safe:duration-300">
         <MessageContent>
           <Bubble variant="muted" align="end"><BubbleContent className="whitespace-pre-wrap">{message.content}</BubbleContent></Bubble>
+          {!!message.photos && <span className="text-caption-1-regular text-text-tertiary">{message.photos} {message.photos === 1 ? "photo" : "photos"}</span>}
         </MessageContent>
       </Message>
     );
@@ -90,6 +126,7 @@ function ChatEntry({ message }: { message: ChatMessage }) {
       <MessageContent>
         <Thinking steps={message.steps ?? []} seconds={message.seconds} />
         <Answer>{message.content}</Answer>
+        {!!message.changes?.length && <Changes changes={message.changes} {...actions} />}
       </MessageContent>
     </Message>
   );
@@ -98,13 +135,19 @@ function ChatEntry({ message }: { message: ChatMessage }) {
 /** The assistant's chat (shadcn/ui's AI chat: ui.shadcn.com/docs/ai-elements). */
 export function AssistantPanel() {
   const { user } = useAuth();
-  const { enabled, isOpen, close, messages, setMessages, clearMessages, setBooking, setSheet } = useChat();
+  const { enabled, connector, isOpen, close, messages, setMessages, clearMessages, setBooking, setSheet } = useChat();
   const { settings } = useJoshine(user?.id);
   const router = useRouter();
   const fade = useScrollFade();
   const [draft, setDraft] = useState("");
   /** The answer being worked on: its look-ups and its words so far; null when idle. */
   const [working, setWorking] = useState<{ steps: ChatStep[]; answer: string } | null>(null);
+  const [photos, setPhotos] = useState<(ChatPhoto & { name: string })[]>([]);
+  /** The change being saved now. */
+  const [saving, setSaving] = useState<string | null>(null);
+  /** Photos already sent, for follow-up questions; gone when the page is reloaded. */
+  const sentPhotos = useRef(new Map<string, ChatPhoto[]>());
+  const picker = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -116,22 +159,75 @@ export function AssistantPanel() {
   const role = user.softwareDesignation;
   const available = lookUpsFor(role);
 
+  const addPhotos = async (files: File[]) => {
+    const good = files.filter((f) => PHOTO_TYPES.includes(f.type));
+    if (good.length < files.length) showError("Only photos (JPG, PNG, WEBP) can be read here.");
+    if (photos.length + good.length > MAX_PHOTOS) showError(`Only the first ${MAX_PHOTOS} photos are kept.`);
+    try {
+      const ready = await Promise.all(good.slice(0, MAX_PHOTOS).map(readPhoto));
+      setPhotos((now) => [...now, ...ready].slice(0, MAX_PHOTOS));
+    } catch (e) {
+      showError(e instanceof Error ? e.message : "The photo couldn't be opened.");
+    }
+  };
+
+  const setChange = (id: string, now: Partial<PreparedChange>) =>
+    setMessages((all) => all.map((m) => (m.changes?.some((c) => c.id === id) ? { ...m, changes: m.changes.map((c) => (c.id === id ? { ...c, ...now } : c)) } : m)));
+  const cancelChanges = (changes: PreparedChange[]) => changes.forEach((c) => setChange(c.id, { status: "cancelled" }));
+  /** One after another; stops at the first the ERP refuses, so the rest can be looked at again. */
+  const saveChanges = async (changes: PreparedChange[]) => {
+    if (saving || working) return;
+    for (const c of changes) {
+      setSaving(c.id);
+      try {
+        const { record } = await aiChatApi.save(c.id);
+        setChange(c.id, { status: "saved", result: savedAs(record ?? c.record) });
+      } catch (e) {
+        // No reply at all: it may have been saved. Pressing Save again is safe, the server saves it only once.
+        if (e instanceof Error && e.name === "NetworkError") showError(e.message);
+        else setChange(c.id, { status: "refused", result: e instanceof Error ? e.message : "It couldn't be saved." });
+        break;
+      }
+    }
+    setSaving(null);
+  };
+
   const send = async (words: string) => {
-    const question = words.trim();
-    if (!question || working || !enabled) return;
+    const given = photos;
+    const question = words.trim() || (given.length ? "Read this photo." : "");
+    if (!question || working || saving || !enabled) return;
+    const waiting = messages.at(-1)?.changes?.filter((c) => c.status === "pending") ?? [];
+    const said = waiting.length && !given.length ? saysTo(question) : null;
+    if (said) {
+      setDraft("");
+      if (said === "save") await saveChanges(waiting);
+      else cancelChanges(waiting);
+      return;
+    }
     const history = messages;
     const controller = new AbortController();
     request.current = controller;
     let steps: ChatStep[] = [];
     let answer = "";
     const update = () => setWorking({ steps, answer });
-    const add = (m: ChatMessage) => setMessages((all) => [...all, { ...m, id: crypto.randomUUID() }]);
+    const add = (m: ChatMessage) => {
+      const id = crypto.randomUUID();
+      // A newer change takes the place of those not saved yet, so a corrected one can't be saved twice.
+      const older = (all: ChatMessage[]) => (m.changes?.length
+        ? all.map((o) => (o.changes?.some((c) => c.status === "pending") ? { ...o, changes: o.changes.map((c) => (c.status === "pending" ? { ...c, status: "replaced" as const } : c)) } : o))
+        : all);
+      setMessages((all) => [...older(all), { ...m, id }]);
+      return id;
+    };
     setDraft("");
+    setPhotos([]);
     update();
-    add({ role: "user", content: question });
+    const id = add({ role: "user", content: question, photos: given.length || undefined });
+    if (given.length) sentPhotos.current.set(id, given);
     try {
       const done = await ask({
-        question, history, role, signal: controller.signal,
+        question, history, role, connector, photos: given, signal: controller.signal,
+        photosOf: (messageId) => sentPhotos.current.get(messageId) ?? [],
         onBooking: setBooking,
         onSheet: setSheet,
         onSteps: (s) => { steps = s; update(); },
@@ -142,7 +238,7 @@ export function AssistantPanel() {
           if (window.matchMedia("(max-width: 767px)").matches) close();
         },
       });
-      add({ role: "assistant", content: done.answer, steps, seconds: done.seconds });
+      add({ role: "assistant", content: done.answer, steps, seconds: done.seconds, changes: done.changes.length ? done.changes : undefined });
     } catch (e) {
       if (controller.signal.aborted) return;
       add({ role: "error", content: e instanceof Error ? e.message : "Something went wrong. Try again." });
@@ -166,7 +262,7 @@ export function AssistantPanel() {
         <JoshineFace shape={settings.shape} color={settings.color} expression={working ? "focused" : settings.expression} size={32} />
         <h2 className="min-w-0 flex-1 truncate text-headline-semibold text-text-primary">{name}</h2>
         <Button variant="ghost" size="icon-sm" aria-label="Start a new chat" title="Start a new chat" disabled={!messages.length && !working}
-          onClick={() => { stop(); clearMessages(); box.current?.focus(); }}>
+          onClick={() => { stop(); clearMessages(); setPhotos([]); sentPhotos.current.clear(); box.current?.focus(); }}>
           <RiRefreshLine aria-hidden />
         </Button>
         <Button variant="ghost" size="icon-sm" aria-label="Close the chat" title="Close" onClick={close}><RiCloseLine aria-hidden /></Button>
@@ -178,18 +274,20 @@ export function AssistantPanel() {
             <Empty className="md:p-6">
               <EmptyHeader>
                 <EmptyMedia><JoshineFace shape={settings.shape} color={settings.color} expression="happy" size={64} lively={settings.lively} /></EmptyMedia>
-                <EmptyTitle>{enabled ? "What would you like to know?" : "Not switched on yet"}</EmptyTitle>
+                <EmptyTitle>{enabled ? (connector ? "What should I do?" : "What would you like to know?") : "Not switched on yet"}</EmptyTitle>
                 <EmptyDescription>
-                  {enabled
+                  {enabled && connector
+                    ? "I work in the ERP for you: book trips, enter trip sheets, add, change or delete records, and answer from live data. Nothing is saved until you press Save."
+                    : enabled
                     ? "Ask about trips, trucks and pending work, or give me a booking or a trip sheet to fill in. You always check and save it yourself."
                     : "The server needs the latest backend and GEMINI_API_KEY in its .env file, then a restart. Only Admin sees this button until then."}
                 </EmptyDescription>
               </EmptyHeader>
               {enabled && (
                 <EmptyContent className="gap-2">
-                  {SUGGESTIONS.filter((s) => !s.needs || available.includes(s.needs)).slice(0, 4).map((s) => (
-                    <Button key={s.text} variant="outline" size="sm" className="h-auto w-full justify-start py-2 text-start whitespace-normal" onClick={() => send(s.text)}>
-                      {s.text}
+                  {(connector ? ADMIN_SUGGESTIONS : SUGGESTIONS.filter((s) => !s.needs || available.includes(s.needs)).slice(0, 4).map((s) => s.text)).map((text) => (
+                    <Button key={text} variant="outline" size="sm" className="h-auto w-full justify-start py-2 text-start whitespace-normal" onClick={() => send(text)}>
+                      {text}
                     </Button>
                   ))}
                 </EmptyContent>
@@ -202,7 +300,7 @@ export function AssistantPanel() {
               <MessageScrollerViewport onScroll={fade.onScroll} aria-label="Messages">
                 <MessageScrollerContent className="gap-6 p-4">
                   {messages.map((m, i) => (
-                    <MessageScrollerItem key={m.id ?? i} messageId={m.id ?? String(i)} scrollAnchor={m.role === "user"}><ChatEntry message={m} /></MessageScrollerItem>
+                    <MessageScrollerItem key={m.id ?? i} messageId={m.id ?? String(i)} scrollAnchor={m.role === "user"}><ChatEntry message={m} saving={saving} onSave={(c) => void saveChanges(c)} onCancel={cancelChanges} /></MessageScrollerItem>
                   ))}
                   {working && (
                     <MessageScrollerItem messageId="working">
@@ -224,6 +322,16 @@ export function AssistantPanel() {
       </div>
 
       <form className="shrink-0 p-4 pt-2" onSubmit={(e) => { e.preventDefault(); void send(draft); }}>
+        {photos.length > 0 && (
+          <ul className="mb-2 flex flex-wrap gap-2">
+            {photos.map((p, i) => (
+              <li key={`${p.name}-${i}`} className="flex items-center gap-1 rounded-full border border-border-button-default py-1 ps-3 pe-1 text-caption-1-regular text-text-secondary">
+                <span className="max-w-40 truncate">{p.name}</span>
+                <Button type="button" variant="ghost" size="icon-xs" className="rounded-full" aria-label={`Remove ${p.name}`} onClick={() => setPhotos((all) => all.filter((_, j) => j !== i))}><RiCloseLine aria-hidden /></Button>
+              </li>
+            ))}
+          </ul>
+        )}
         <InputGroup>
           <InputGroupTextarea
             ref={box}
@@ -235,6 +343,12 @@ export function AssistantPanel() {
             disabled={!enabled}
             maxLength={4000}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (!connector || !files.length) return;
+              e.preventDefault();
+              void addPhotos(files);
+            }}
             onKeyDown={(e) => {
               if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
               e.preventDefault();
@@ -242,10 +356,16 @@ export function AssistantPanel() {
             }}
           />
           <InputGroupAddon align="block-end">
+            {connector && (
+              <>
+                <input ref={picker} type="file" multiple accept={PHOTO_TYPES.join(",")} className="hidden" onChange={(e) => { void addPhotos(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+                <InputGroupButton size="icon-sm" className="rounded-full" aria-label="Add photos" title="Add photos" disabled={!enabled || photos.length >= MAX_PHOTOS} onClick={() => picker.current?.click()}><RiAttachment2 aria-hidden /></InputGroupButton>
+              </>
+            )}
             {working ? (
               <InputGroupButton key="stop" variant="secondary" size="icon-sm" className="ms-auto rounded-full" aria-label="Stop" title="Stop" onClick={stop}><RiStopFill aria-hidden /></InputGroupButton>
             ) : (
-              <InputGroupButton key="send" type="submit" variant="default" size="icon-sm" className="ms-auto rounded-full" aria-label="Send" title="Send" disabled={!enabled || !draft.trim()}><RiArrowUpLine aria-hidden /></InputGroupButton>
+              <InputGroupButton key="send" type="submit" variant="default" size="icon-sm" className="ms-auto rounded-full" aria-label="Send" title="Send" disabled={!enabled || !!saving || (!draft.trim() && !photos.length)}><RiArrowUpLine aria-hidden /></InputGroupButton>
             )}
           </InputGroupAddon>
         </InputGroup>

@@ -4,7 +4,12 @@ import json
 import pytest
 
 import models
+from ai_chat import connector
+from ai_chat.tools import OFF_TOPIC
 from ai_fill import gemini
+from mcp_server.changes import WRITE_TOOLS
+from mcp_server.tools import TOOLS
+from world import create_truck, tag
 
 ASK = [{"type": "user_input", "content": [{"type": "text", "text": "How many trips are pending?"}]}]
 
@@ -58,7 +63,7 @@ def last_row(db):
 
 def test_an_answer_arrives_in_pieces_and_only_its_cost_is_kept(api_as, google, db):
     who = api_as("Yard Supervisor")
-    assert who.get("/ai-chat/status") == {"enabled": True}
+    assert who.get("/ai-chat/status") == {"enabled": True, "connector": False}
     headers, said = ask(who, tools=["get_pending_work", "not_a_tool"], pages={"/trips/sheet-collection": "Sheet Collection", "https://elsewhere.example": "x"})
     assert "content-encoding" not in headers          # compressed, it would arrive all at once
     assert said == [{"text": "**Twelve** "}, {"text": "trips, ₹0 due."}, {"steps": [
@@ -93,13 +98,16 @@ def test_filling_forms_is_offered_only_when_the_page_asks_for_it(api_as, google)
     [offered], [other], [sheet] = (t["tools"] for t in google.asked)
     assert offered["name"] == "fill_booking" and offered["parameters"]["required"] == ["details"]
     assert other["name"] == "get_trips"
+    told = [t["system_instruction"] for t in google.asked]
+    assert ["Booking a trip:" in t for t in told] == [True, False, False] and ["Entering a trip sheet:" in t for t in told] == [False, False, True]
+    assert all(OFF_TOPIC in t for t in told)
     assert sheet["parameters"]["required"] == ["trip"] and {"start_km", "toll_charges", "diesel"} <= set(sheet["parameters"]["properties"])
 
 
 def test_what_is_refused(api_as, google, db, monkeypatch):
     who = api_as("Accounts")
     who.post("/ai-chat/turn", json={"steps": [{"type": "system"}]}, expect=422)
-    who.post("/ai-chat/turn", json={"steps": [{"type": "user_input", "content": "x" * 400_001}]}, expect=413)
+    who.post("/ai-chat/turn", json={"steps": [{"type": "user_input", "content": "x" * 150_001}]}, expect=413)
     for broken in (stream(status="failed"), ANSWER[:-5], [b'data: {"event_type": "error", "error": {"code": "gateway_timeout"}}\n'], [b"data: {half"]):
         google.answer = broken
         said = ask(who)[1][-1]
@@ -109,5 +117,133 @@ def test_what_is_refused(api_as, google, db, monkeypatch):
     monkeypatch.setattr(gemini, "daily_chats", lambda: 0)
     who.post("/ai-chat/turn", json={"steps": ASK}, expect=429)
     monkeypatch.setenv("GEMINI_CHAT", "0")
-    assert who.get("/ai-chat/status") == {"enabled": False}
+    assert who.get("/ai-chat/status") == {"enabled": False, "connector": False}
     who.post("/ai-chat/turn", json={"steps": ASK}, expect=503)
+
+
+def test_the_same_refusal_on_both_sides():
+    from pathlib import Path
+    agent = Path(__file__).parents[2] / "frontend/src/lib/ai/erpAgent.ts"
+    assert f'const OFF_TOPIC = "{OFF_TOPIC}";' in agent.read_text()
+
+
+def test_thinking_is_as_cheap_as_the_model_allows(api_as, google, monkeypatch):
+    who = api_as("Accounts")
+    for name, level in (("gemini-3.5-flash-lite", "minimal"), ("gemini-3.8-flash", "low")):
+        monkeypatch.setenv("GEMINI_MODEL", name)
+        ask(who)
+        assert google.asked[-1]["generation_config"]["thinking_level"] == level
+
+
+# ── An Admin's chat: the Claude connector inside the ERP ────────────────────
+
+def use(admin, name, failed=False, **arguments):
+    reply = admin.post("/ai-chat/tool", json={"name": name, "arguments": arguments})
+    assert reply["failed"] is failed, reply
+    return reply
+
+
+def prepared(admin, action, **parts):
+    """As the AI sends it: path and body as JSON text."""
+    return use(admin, "prepare_change", action=action, **{k: json.dumps(v) for k, v in parts.items()})
+
+
+def changes_of(db, change_id):
+    db.rollback()
+    return db.query(models.McpChange).filter(models.McpChange.public_id == change_id).one()
+
+
+def test_an_admin_has_the_connectors_tools_and_its_rules(api, google):
+    assert api.get("/ai-chat/status") == {"enabled": True, "connector": True}
+    ask(api, connector=True, tools=["get_trips"], pages={"/trips/assign": "Assign Trips"})
+    sent = google.asked[0]
+    assert {t["name"] for t in sent["tools"]} == {*TOOLS, *WRITE_TOOLS} - {"apply_change"}
+    assert OFF_TOPIC in sent["system_instruction"] and "virtual admin" in sent["system_instruction"]
+    assert "apply_change" not in json.dumps(sent) and "open_page" not in json.dumps(sent)
+    assert len(json.dumps(sent["tools"], ensure_ascii=False)) < 23_000          # every request pays for these
+    ask(api, connector=True)
+    assert google.asked[1]["tools"] == sent["tools"]
+
+
+@pytest.mark.parametrize("role", ["Commercial Manager", "Accounts", "Yard Supervisor", "Trip Sheet Register"])
+def test_nobody_else_gets_them(api_as, google, role):
+    who = api_as(role)
+    ask(who, connector=True, tools=["get_trips"])
+    assert [t["name"] for t in google.asked[0]["tools"]] == ["get_trips"]
+    who.post("/ai-chat/tool", json={"name": "company_snapshot"}, expect=403)
+    who.post("/ai-chat/changes/" + "0" * 16 + "/save", expect=403)
+
+
+def test_an_admin_no_longer_one_loses_them_at_once(client, app, db, google):
+    from conftest import headers_for
+    from mcp_helpers import new_admin
+    person = new_admin(db)
+    headers = headers_for(person)
+    call = lambda: client.post("/ai-chat/tool", headers=headers, json={"name": "company_snapshot"}).status_code
+    assert call() == 200
+    person.software_designation = "Accounts"
+    db.commit()
+    assert call() == 403
+
+
+def test_reading_is_brief_and_says_what_is_wrong(api, google, world):
+    for _ in range(3):
+        create_truck(api)
+    reply = use(api, "list_trucks")
+    said = json.loads(reply["text"])
+    assert {"columns", "rows"} == set(said["rows"]) and len(said["rows"]["rows"]) == reply["rows"] == said["page"]["returned"] <= connector.USUAL_ROWS
+    assert len(use(api, "describe_action", action="POST /trips")["text"]) < 6_000
+    assert "date_from" in use(api, "trip_profit", failed=True)["text"]
+    assert use(api, "no_such_tool", failed=True)
+    assert "body" in use(api, "prepare_change", failed=True, action="POST /vendors", body="{not json")["text"]
+
+
+def test_nothing_is_saved_until_the_admin_presses_save(api, google, db):
+    name = f"Vendor {tag()}"
+    reply = prepared(api, "POST /vendors", body={"name": name})
+    card = reply["change"]
+    assert {"field": "name", "to": name} in card["changes"]
+    told = json.loads(reply["text"])
+    assert told["saved"] is False and "changes" not in told and "change_id" not in told and "next" not in told
+    count = lambda: (db.rollback(), db.query(models.Vendor).filter(models.Vendor.name == name).count())[1]
+    assert count() == 0
+    # The AI has no way to save, even if it asks.
+    assert use(api, "apply_change", failed=True, change_id=card["change_id"]) and count() == 0
+    done = api.post(f"/ai-chat/changes/{card['change_id']}/save")
+    assert done["saved"] is True and count() == 1
+    again = api.post(f"/ai-chat/changes/{card['change_id']}/save", expect=409)
+    assert "already saved" in again["detail"] and count() == 1
+    assert changes_of(db, card["change_id"]).status == "saved"
+    api.post("/ai-chat/changes/nonsense/save", expect=404)
+
+
+def test_editing_and_deleting(api, google, db):
+    truck = create_truck(api)
+    path = {"truck_id": truck["id"]}
+    card = prepared(api, "PUT /trucks/{truck_id}", path=path, body={"model_name": "CHAT 1"})["change"]
+    [row] = card["changes"]
+    assert row["field"] == "model_name" and row["from"] == "Signa 4825" and row["to"] == "CHAT 1" and "from" in row
+    api.post(f"/ai-chat/changes/{card['change_id']}/save")
+    assert api.get(f"/trucks/{truck['id']}")["model_name"] == "CHAT 1"
+    vendor = api.post("/vendors", json={"name": f"Vendor {tag()}"})
+    card = prepared(api, "DELETE /vendors/{vendor_id}", path={"vendor_id": vendor["id"]})["change"]
+    assert vendor["id"] in {v["id"] for v in api.get("/vendors")}
+    api.post(f"/ai-chat/changes/{card['change_id']}/save")
+    assert vendor["id"] not in {v["id"] for v in api.get("/vendors")}
+
+
+def test_a_prepared_change_is_only_its_own_admins(api, client, google, db):
+    from conftest import headers_for
+    from mcp_helpers import new_admin
+    card = prepared(api, "POST /vendors", body={"name": f"Vendor {tag()}"})["change"]
+    other = client.post(f"/ai-chat/changes/{card['change_id']}/save", headers=headers_for(new_admin(db)))
+    assert other.status_code == 409 and "no such" in other.json()["detail"]
+    assert changes_of(db, card["change_id"]).status == "prepared"
+
+
+def test_photos_go_along_but_not_everything(api, google):
+    picture = lambda **changes: [{"type": "user_input", "content": [{"type": "text", "text": "Read it"}, {"type": "image", "mime_type": "image/jpeg", "data": "A" * 400_000, **changes}]}]
+    ask(api, connector=True, steps=picture())
+    assert google.asked[0]["input"] == picture()
+    for wrong in ({"mime_type": "image/svg+xml"}, {"data": "A" * 3_000_001}, {"data": None}):
+        api.post("/ai-chat/turn", json={"steps": picture(**wrong), "connector": True}, expect=422)

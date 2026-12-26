@@ -29,8 +29,11 @@ API_REVISION = "2026-05-20"
 DEFAULT_MODEL = "gemini-3.8-flash"
 TIMEOUT_S = 90                 # for the whole reading, a second try included
 MAX_OUTPUT_TOKENS = 16_000     # thinking counts too
+MAX_CHAT_TOKENS = 4_000
+MAX_WORK_TOKENS = 10_000       # an Admin's chat: a whole trip sheet can be in one call
 HOURLY_READS = 40              # one person; normal use never comes close
-HOURLY_CHATS = 120             # one person; a question takes 1 to 8 requests
+HOURLY_CHATS = 60              # one person; a question takes 1 to 5 requests
+HOURLY_ADMIN_CHATS = 200       # a booking takes 5 to 10
 _slots = threading.BoundedSemaphore(3)      # slow calls mustn't take every worker
 
 
@@ -108,14 +111,17 @@ def read(system: str, text: str, pictures: list[Picture], schema: dict, *, think
     return Reading(data=_json(reply), **_used(body, reply, began))
 
 
-def converse(system: str, steps: list[dict], tools: list[dict]) -> Iterator[str | Turn]:
+def converse(system: str, steps: list[dict], tools: list[dict], *, working: bool = False) -> Iterator[str | Turn]:
     """The next turn of a chat: the answer's words as they are written, then the whole Turn (an
-    answer, or function calls to be run first). `steps` is the whole conversation."""
+    answer, or function calls to be run first). `steps` is the whole conversation.
+    `working`: it does things in the ERP, which needs more thought and longer calls than a question."""
     if not enabled():
         raise AiError("The assistant isn't switched on yet.")
     body = {
         "model": model(), "system_instruction": system, "store": False, "stream": True,
-        "generation_config": {"thinking_level": "low", "max_output_tokens": MAX_OUTPUT_TOKENS},
+        # Thinking costs as much as the answer. Only the Lite models have a level below "low".
+        "generation_config": {"thinking_level": "minimal" if "lite" in model() and not working else "low",
+                              "max_output_tokens": MAX_WORK_TOKENS if working else MAX_CHAT_TOKENS},
         "input": steps, **({"tools": tools} if tools else {}),
     }
     began = time.monotonic()

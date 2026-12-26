@@ -2,6 +2,7 @@
  * Centralized API client — all calls to the FastAPI backend go through here.
  * Transforms snake_case backend responses to the camelCase frontend types.
  */
+import type { PreparedChange } from "@/lib/ai/erpAgent";
 import { previewQuery } from "@/lib/celebration-preview";import type { AdBlueLog } from "@/types/adblue-log";
 import type { Truck } from "@/types/truck";
 import type { TripOverview, TripOverviewHit } from "@/types/trip-overview";
@@ -8845,14 +8846,32 @@ async function readWithAi(path: string, files: File[], fields: Record<string, st
   }
 }
 
+function toPreparedChange(r: any): PreparedChange {
+  return {
+    id: r.change_id, action: r.action, title: r.title, record: r.record,
+    values: r.changes.map((c: any) => ({ field: c.field, from: c.from, to: c.to, edit: "from" in c })),
+    doneFirst: r.done_first ?? [], leftEmpty: r.left_empty ?? [], warnings: r.warnings ?? [], status: "pending",
+  };
+}
+
 /** The assistant's chat (lib/ai/erpAgent.ts). */
 export const aiChatApi = {
-  status: () => req<{ enabled: boolean }>("/ai-chat/status"),
+  /** `connector`: an Admin's chat, which can work in the ERP itself. */
+  status: () => req<{ enabled: boolean; connector?: boolean }>("/ai-chat/status"),
+  /** Runs one of the connector's tools as the signed-in Admin. Saves nothing: a change comes back prepared. */
+  async tool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; failed: boolean; rows?: number; change?: PreparedChange; image?: string }> {
+    const { change, ...reply } = await req<any>("/ai-chat/tool", {
+      method: "POST", body: JSON.stringify({ name, arguments: args }), signal: AbortSignal.any([signal, AbortSignal.timeout(110_000)]) });
+    return { ...reply, change: change && toPreparedChange(change) };
+  },
+  /** Saves a prepared change, once. Resolves to the saved record's own fields. */
+  save: (changeId: string) =>
+    req<{ record?: Record<string, unknown> }>(`/ai-chat/changes/${changeId}/save`, { method: "POST", signal: AbortSignal.timeout(110_000) }),
   /**
    * One request to the AI: its answer, or look-ups to run first. `onText` gets each piece
    * of the answer as it's written. Never repeated by itself: each request is paid for.
    */
-  async turn<S>(body: { steps: S[]; tools: string[]; pages: Record<string, string> }, signal: AbortSignal, onText: (piece: string) => void): Promise<S[]> {
+  async turn<S>(body: { steps: S[]; tools: string[]; pages: Record<string, string>; connector: boolean }, signal: AbortSignal, onText: (piece: string) => void): Promise<S[]> {
     let steps: S[] | null = null;
     // A line each: {"text"} …, then {"steps"} or {"error"} (backend/routers/ai_chat.py).
     const take = (line: string) => {

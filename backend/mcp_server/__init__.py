@@ -20,4 +20,7 @@ requests, because production runs several Passenger processes.
 With MCP_WRITE=1 it can also change things:
     catalogue   which of the ERP's endpoints are open, read from its routes
     changes     prepare -> the Admin's yes -> apply, and the record of each (mcp_changes)
+
+The ERP's own chat gives a signed-in Admin the same tools, without the sign-in
+here and whether or not MCP_ENABLED is set: ai_chat/connector.py.
 """

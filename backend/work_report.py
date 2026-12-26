@@ -235,7 +235,11 @@ NOT_WORK = frozenset({
     "POST /ai-fill/bookings/{read_id}/rest/check",
     "POST /ai-fill/bookings/{read_id}/drop",
     "POST /ai-fill/sheets/{trip_id}",
-    "POST /ai-chat/turn",                           # asking the assistant only looks things up
+    # Asking the assistant only looks things up. What it saves goes through the ERP's own
+    # endpoint, which is counted as the Admin's work there.
+    "POST /ai-chat/turn",
+    "POST /ai-chat/tool",
+    "POST /ai-chat/changes/{change_id}/save",
     "POST /trips/empty-run-km",                     # Assign Trip: a Return Load's empty run (a lookup)
     "POST /pl-summary/journeys/{trip_id}/measure",  # Journey Profitability: a route's one-way km (a lookup)
     "POST /customers/route-distance",   # a distance lookup (Calculate / Pick on map); the route save is the work
@@ -530,6 +534,8 @@ NOT_WORK_NAMES = {
     "POST /ai-fill/bookings/{read_id}/drop": "Booking message taken off the list",
     "POST /ai-fill/sheets/{trip_id}": "Trip sheet photos read with AI",
     "POST /ai-chat/turn": "Assistant asked",
+    "POST /ai-chat/tool": "Assistant looked something up",
+    "POST /ai-chat/changes/{change_id}/save": "Saved a change from the assistant",
     "DELETE /trips/{trip_id}": "Trip deleted",
     "DELETE /trips/{trip_id}/permanent": "Trip permanently deleted",
     "POST /trips/{trip_id}/restore": "Trip restored",

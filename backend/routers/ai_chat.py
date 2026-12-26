@@ -1,5 +1,11 @@
-"""The assistant's chat (ai_chat/): one request per turn. Look-ups are run by the
-browser between turns, through the ERP's own endpoints and that person's login."""
+"""The assistant's chat (ai_chat/).
+
+    /turn                  one request to the AI: its answer, or tools to run first
+    /tool                  an Admin's chat: runs one of the Claude connector's tools
+    /changes/{id}/save     an Admin pressed Save on a change it prepared
+
+An Admin has the connector's tools (ai_chat/connector.py). For everyone else the
+browser runs the look-ups between turns, with that person's own login."""
 import json
 import logging
 import os
@@ -7,15 +13,20 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 import models
-from ai_chat import tools
+from ai_chat import connector, tools
 from ai_fill import gemini
+from audit import record_audit
 from database import SessionLocal, get_db
+from mcp_server import grants
+from mcp_server.erp import Erp, ErpError
+from mcp_server.shaping import scrub
 from security import TokenUser, get_current_user
 
 _log = logging.getLogger("canaan.ai")
@@ -23,7 +34,9 @@ _log = logging.getLogger("canaan.ai")
 router = APIRouter(prefix="/ai-chat", tags=["AI assistant"])
 
 STEP_TYPES = {"user_input", "model_output", "thought", "function_call", "function_result"}
-MAX_SIZE = 400_000          # characters of the whole conversation, look-up results included
+MAX_SIZE = 150_000          # characters of the whole conversation, look-up results included
+MAX_PICTURES, MAX_PICTURE_SIZE = 8, 3_000_000          # characters of base64, each
+PICTURE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 _PAGE = re.compile(r"/[a-z0-9/-]{0,80}")
 
 
@@ -31,36 +44,80 @@ class TurnIn(BaseModel):
     steps: list[dict] = Field(..., min_length=1, max_length=80)          # the conversation, in Gemini's own shape
     tools: list[str] = Field(default_factory=list, max_length=30)        # look-ups this person's role has
     pages: dict[str, str] = Field(default_factory=dict)                  # address -> name of the pages they can open
+    connector: bool = False                                              # an Admin's chat: the connector's tools instead of those
+
+
+class ToolIn(BaseModel):
+    name: str = Field(..., max_length=60)
+    arguments: dict = Field(default_factory=dict)
 
 
 def enabled() -> bool:
     return gemini.enabled() and (os.getenv("GEMINI_CHAT") or "1").strip() != "0"
 
 
-def _within_limits(db: Session, user: TokenUser) -> None:
+def _within_limits(db: Session, user: TokenUser, most: int) -> None:
     if not enabled():
         raise HTTPException(503, "The assistant isn't switched on yet.")
     R, now = models.AiRead, datetime.now(timezone.utc).replace(tzinfo=None)
-    if db.query(R.id).filter(R.kind == "chat", R.staff_id == user.id, R.staff_name == user.name, R.created_at > now - timedelta(hours=1)).count() >= gemini.HOURLY_CHATS:
+    if db.query(R.id).filter(R.kind == "chat", R.staff_id == user.id, R.staff_name == user.name, R.created_at > now - timedelta(hours=1)).count() >= most:
         raise HTTPException(429, "You've asked a lot in the last hour. Wait a little, then ask again.")
     if db.query(R.id).filter(R.kind == "chat", R.created_at > now - timedelta(days=1)).count() >= gemini.daily_chats():
         raise HTTPException(429, "The assistant has reached today's limit. Try again tomorrow.")
 
 
+def signed_in_admin(user: TokenUser = Depends(get_current_user)) -> grants.Admin:
+    """Checked in the database on every call, like a connection to Claude."""
+    if not enabled():
+        raise HTTPException(409, "The assistant isn't switched on yet.")
+    with SessionLocal() as db:
+        admin = grants.admin_signed_in(db, user.id)
+    if admin is None:
+        raise HTTPException(403, "Only an Admin's assistant can do this.")
+    return admin
+
+
 @router.get("/status")
-def status():
-    return {"enabled": enabled()}
+def status(db: Session = Depends(get_db), user: TokenUser = Depends(get_current_user)):
+    return {"enabled": enabled(), "connector": grants.admin_signed_in(db, user.id) is not None}
+
+
+def _without_pictures(steps: list[dict]) -> list[dict]:
+    """The same steps with each picture's data taken out, for measuring. 422 for a picture Google wouldn't take."""
+    count, out = 0, []
+    for step in steps:
+        step = dict(step)
+        for part in ("content", "result"):
+            if not isinstance(step.get(part), list):
+                continue
+            items = []
+            for item in step[part]:
+                if isinstance(item, dict) and item.get("type") == "image":
+                    count += 1
+                    data = item.get("data")
+                    if count > MAX_PICTURES or item.get("mime_type") not in PICTURE_TYPES or not isinstance(data, str) or len(data) > MAX_PICTURE_SIZE:
+                        raise HTTPException(422, f"These photos can't be read. Give at most {MAX_PICTURES}, as JPG, PNG or WEBP.")
+                    item = {**item, "data": ""}
+                items.append(item)
+            step[part] = items
+        out.append(step)
+    return out
 
 
 @router.post("/turn")
 def turn(body: TurnIn, db: Session = Depends(get_db), user: TokenUser = Depends(get_current_user)):
-    """The assistant's next steps: its answer as it's written, or look-ups to run and send back."""
-    _within_limits(db, user)
+    """The assistant's next steps: its answer as it's written, or tools to run and send back."""
+    working = body.connector and grants.admin_signed_in(db, user.id) is not None
+    _within_limits(db, user, gemini.HOURLY_ADMIN_CHATS if working else gemini.HOURLY_CHATS)
     if any(s.get("type") not in STEP_TYPES for s in body.steps) or body.steps[-1]["type"] not in ("user_input", "function_result"):
         raise HTTPException(422, "This conversation can't be continued. Start a new one.")
-    if len(json.dumps(body.steps, ensure_ascii=False)) > MAX_SIZE:
+    if len(json.dumps(_without_pictures(body.steps), ensure_ascii=False)) > MAX_SIZE:
         raise HTTPException(413, "This conversation has become too long. Start a new one.")
-    pages = {href: label[:60] for href, label in list(body.pages.items())[:120] if _PAGE.fullmatch(href)}
+    if working:
+        asked = gemini.converse(connector.system(user.role), body.steps, connector.tools(), working=True)
+    else:
+        pages = {href: label[:60] for href, label in list(body.pages.items())[:120] if _PAGE.fullmatch(href)}
+        asked = gemini.converse(tools.system(user.role, body.tools), body.steps, tools.tools_for(body.tools, pages))
 
     # Written down before Google is asked, so every request counts, and the
     # database isn't held while waiting for the answer.
@@ -69,8 +126,7 @@ def turn(body: TurnIn, db: Session = Depends(get_db), user: TokenUser = Depends(
     db.commit()
     row_id = row.id
     db.commit()
-    return StreamingResponse(_lines(row_id, gemini.converse(tools.system(user.role), body.steps, tools.tools_for(body.tools, pages))),
-                             media_type="application/x-ndjson", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    return StreamingResponse(_lines(row_id, asked), media_type="application/x-ndjson", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 def _lines(row_id: int, turn: Iterator[str | gemini.Turn]) -> Iterator[str]:
@@ -98,3 +154,35 @@ def _lines(row_id: int, turn: Iterator[str | gemini.Turn]) -> Iterator[str]:
         with SessionLocal() as db:       # its own session: the request's may be closed by now
             db.query(models.AiRead).filter(models.AiRead.id == row_id).update(kept)
             db.commit()
+
+
+# ── An Admin's chat ─────────────────────────────────────────────────────────
+
+@router.post("/tool")
+async def tool(body: ToolIn, request: Request, admin: grants.Admin = Depends(signed_in_admin)):
+    """Runs one of the connector's tools as this Admin. Never saves: a change is only prepared here."""
+    if body.name not in {t["name"] for t in connector.tools()}:
+        return {"text": "There is no such tool.", "failed": True}
+    arguments = connector.given(body.name, body.arguments)
+    reply = await connector.run(Erp(request.app, admin), body.name, arguments)
+    await run_in_threadpool(record_audit, "ai_chat.tool", outcome="failure" if reply["failed"] else "success", request=request,
+                            actor_id=admin.id, actor_name=admin.name, actor_role=admin.role, resource=body.name,
+                            detail=json.dumps(scrub(arguments), ensure_ascii=False, default=str)[:4000])
+    return reply
+
+
+@router.post("/changes/{change_id}/save")
+async def save_change(change_id: str, request: Request, admin: grants.Admin = Depends(signed_in_admin)):
+    """Saves a change exactly as this Admin was shown it, once."""
+    if not re.fullmatch(r"[0-9a-f]{16}", change_id):
+        raise HTTPException(404, "There is no such prepared change.")
+    problem, reply = None, None
+    try:
+        reply = await connector.save(Erp(request.app, admin), change_id)
+    except ErpError as exc:
+        problem = str(exc)
+    await run_in_threadpool(record_audit, "ai_chat.save", outcome="failure" if problem else "success", request=request,
+                            actor_id=admin.id, actor_name=admin.name, actor_role=admin.role, resource=change_id, detail=problem)
+    if problem:
+        raise HTTPException(409, problem)
+    return reply

@@ -58,6 +58,15 @@ def _staff_row(db: Session, staff_id: int):
                     S.frozen_at, S.deleted_at, S.password_hash).filter(S.id == staff_id).first()
 
 
+def admin_signed_in(db: Session, staff_id: int | None) -> Admin | None:
+    """The Admin using the ERP itself (ai_chat/connector.py): no connection to Claude, so grant 0."""
+    row = _staff_row(db, staff_id) if staff_id is not None else None
+    if row is None or row.deleted_at is not None or row.frozen_at is not None or not has_role(row.software_designation, "Admin"):
+        return None
+    return Admin(grant_id=0, id=row.id, name=row.name, role=row.software_designation, staff_id=row.staff_id,
+                 token_version=int(row.token_version or 0), client_name="ERP chat", can_write=True)
+
+
 def _credential(login_kind: str, password_hash: str | None) -> str:
     """Changes when the password that was used to connect changes."""
     from routers.auth import ADMIN_PASSWORD

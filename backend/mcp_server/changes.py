@@ -515,10 +515,10 @@ def _claim(admin, change_id: str) -> tuple[str, dict]:
     """Takes the change for saving. The UPDATE lets only one call through, so a repeated call can't save twice."""
     C = models.McpChange
     with SessionLocal() as db:
-        taken = db.query(C).filter(C.public_id == change_id, C.grant_id == admin.grant_id, C.status == "prepared", C.expires_at > now()) \
+        taken = db.query(C).filter(C.public_id == change_id, C.grant_id == admin.grant_id, C.staff_id == admin.id, C.status == "prepared", C.expires_at > now()) \
             .update({"status": "saving", "applied_at": now()}, synchronize_session=False)
         db.commit()
-        row = db.query(C).filter(C.public_id == change_id, C.grant_id == admin.grant_id).first()
+        row = db.query(C).filter(C.public_id == change_id, C.grant_id == admin.grant_id, C.staff_id == admin.id).first()
         if taken:
             return row.action, json.loads(row.request)
         if row is None:

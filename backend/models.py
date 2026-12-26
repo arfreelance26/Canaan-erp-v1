@@ -3443,7 +3443,7 @@ class McpChange(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     public_id = Column(String(16), nullable=False, unique=True)
-    grant_id = Column(Integer, nullable=False, index=True)       # mcp_grants.id; no foreign key, as above
+    grant_id = Column(Integer, nullable=False, index=True)       # mcp_grants.id (no foreign key, as above); 0 = the ERP's own chat
     staff_id = Column(Integer, nullable=False)
     staff_name = Column(String(150), nullable=True)
     action = Column(String(200), nullable=False)                 # "PUT /trips/{trip_id}"
