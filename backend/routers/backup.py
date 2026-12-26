@@ -4,23 +4,25 @@ Full-database backup endpoints — Admin only.
 GET /backup/excel  → multi-sheet .xlsx with every table as its own sheet
 GET /backup/sql    → .sql file of INSERT statements that can restore all data
 """
-import io
 import json
 import os
+import tempfile
 import zipfile
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.utils import get_column_letter
+from starlette.background import BackgroundTask
 from sqlalchemy import LargeBinary, Text, select
 from sqlalchemy.orm import Session
 
 import models
-from database import get_db
+from database import SessionLocal, get_db
 from security import require_roles, TokenUser
 
 router = APIRouter(prefix="/backup", tags=["Backup"])
@@ -33,6 +35,23 @@ ADMIN_ONLY = Depends(require_roles())  # Admin always passes in require_roles()
 # Edit History, chat, notes, Default Batta, holidays... were never backed up.)
 def all_tables():
     return list(models.Base.metadata.sorted_tables)
+
+
+# Left out of the SQL and Excel backups (2026-12-25): geo_cache is saved map
+# lookups the ERP fetches again on its own. It was about half the SQL file
+# (39 of 75 MB) and has values longer than an Excel cell can hold.
+SKIP_TABLES = {"geo_cache"}
+
+
+def data_tables():
+    """The tables the SQL and Excel backups carry."""
+    return [t for t in all_tables() if t.name not in SKIP_TABLES]
+
+
+# Rows read from the database at a time: the backup never holds a whole table.
+BATCH_ROWS = 1000
+# The most characters one Excel cell can hold.
+EXCEL_CELL_MAX = 32767
 
 
 # Binary columns that are a record's own content, not an uploaded file: they go
@@ -108,8 +127,18 @@ def _serialize_xlsx(value: Any):
     if isinstance(value, (datetime, date)):
         return value
     if isinstance(value, (dict, list)):
-        return json.dumps(value)
+        value = json.dumps(value)
+    if isinstance(value, str):
+        # Characters Excel refuses, and text past what one cell can hold.
+        value = ILLEGAL_CHARACTERS_RE.sub("", value)
+        if len(value) > EXCEL_CELL_MAX:
+            value = value[:EXCEL_CELL_MAX - 1] + "\u2026"
     return value
+
+
+def _rows(db: Session, columns):
+    """A table's rows a batch at a time (a server-side cursor), not all at once."""
+    return db.execute(select(*columns), execution_options={"yield_per": BATCH_ROWS})
 
 
 def _serialize_sql(value: Any) -> str:
@@ -141,23 +170,17 @@ def _serialize_sql(value: Any) -> str:
 # Excel backup
 # ---------------------------------------------------------------------------
 
-def build_excel_bytes(db: Session) -> bytes:
-    """Build a multi-sheet .xlsx (one sheet per table) and return the raw bytes.
-    Shared by the /backup/excel endpoint and the scheduled Drive backup job."""
-    wb = Workbook()
-    wb.remove(wb.active)
-
+def write_excel(db: Session, path: str) -> None:
+    """Write the multi-sheet .xlsx (one sheet per table) to a file on disk.
+    Low-memory mode (2026-12-25): rows go straight to the file a batch at a time,
+    so a large database no longer has to fit in the server's memory."""
+    wb = Workbook(write_only=True)
     used: set[str] = set()
-    for table in all_tables():
-        table_name = table.name
+    for table in data_tables():
         columns = _exportable_columns(table)
         headers = [c.name.replace("_", " ").title() for c in columns]
-
-        rows_raw = db.execute(select(*columns)).all()
-        rows = [[_serialize_xlsx(v) for v in r] for r in rows_raw]
-
         # Sheet name: max 31 chars, no forbidden chars, never twice (long names cut to the same 31)
-        safe_name = "".join(ch for ch in table_name if ch not in ':\\/?*[]')[:31]
+        safe_name = "".join(ch for ch in table.name if ch not in ':\\/?*[]')[:31]
         n = 2
         while safe_name.lower() in used:
             tail = f"~{n}"
@@ -165,15 +188,31 @@ def build_excel_bytes(db: Session) -> bytes:
             n += 1
         used.add(safe_name.lower())
         ws = wb.create_sheet(title=safe_name)
-        ws.append(headers)
-        for row in rows:
-            ws.append(row)
         for i, header in enumerate(headers, start=1):
             ws.column_dimensions[get_column_letter(i)].width = max(len(str(header)) + 2, 12)
+        ws.append(headers)
+        for r in _rows(db, columns):
+            ws.append([_serialize_xlsx(v) for v in r])
+    wb.save(path)
 
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
+
+def build_excel_bytes(db: Session) -> bytes:
+    """The .xlsx as bytes (the scheduled Drive backup job)."""
+    fd, path = tempfile.mkstemp(suffix=".xlsx")
+    os.close(fd)
+    try:
+        write_excel(db, path)
+        with open(path, "rb") as f:
+            return f.read()
+    finally:
+        os.remove(path)
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 @router.get("/excel")
@@ -181,13 +220,22 @@ def backup_excel(
     db: Session = Depends(get_db),
     _user: TokenUser = ADMIN_ONLY,
 ):
-    """Download every table as a separate sheet in one .xlsx workbook."""
+    """Download every table as a separate sheet in one .xlsx workbook. Built in a
+    temporary file (not in memory), sent from there, then deleted."""
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     filename = f"canaan_erp_backup_{ts}.xlsx"
-    return StreamingResponse(
-        io.BytesIO(build_excel_bytes(db)),
+    fd, path = tempfile.mkstemp(suffix=".xlsx")
+    os.close(fd)
+    try:
+        write_excel(db, path)
+    except Exception:
+        _remove(path)
+        raise
+    return FileResponse(
+        path,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        filename=filename,
+        background=BackgroundTask(_remove, path),
     )
 
 
@@ -195,58 +243,69 @@ def backup_excel(
 # SQL backup
 # ---------------------------------------------------------------------------
 
-def build_sql_bytes(db: Session) -> bytes:
-    """Build a .sql dump of INSERT statements for every table; return raw bytes.
-    Shared by the /backup/sql endpoint and the scheduled Drive backup job."""
-    lines: list[str] = []
+def iter_sql(db: Session):
+    """The .sql dump of INSERT statements, a piece at a time (2026-12-25): sent
+    as it is made instead of built whole in memory first. All tables are read in
+    one transaction, so the file is one consistent moment."""
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    yield ("-- Canaan ERP — Full Database Backup\n"
+           f"-- Generated: {ts}\n"
+           "-- To restore: run this file against a fresh database after CREATE TABLE statements.\n"
+           f"-- Not included: {', '.join(sorted(SKIP_TABLES))} (saved map lookups, fetched again on their own).\n"
+           "\n"
+           "SET FOREIGN_KEY_CHECKS = 0;\n"
+           "SET NAMES utf8mb4;\n"
+           "\n").encode("utf-8")
 
-    lines.append(f"-- Canaan ERP — Full Database Backup")
-    lines.append(f"-- Generated: {ts}")
-    lines.append(f"-- To restore: run this file against a fresh database after CREATE TABLE statements.")
-    lines.append("")
-    lines.append("SET FOREIGN_KEY_CHECKS = 0;")
-    lines.append("SET NAMES utf8mb4;")
-    lines.append("")
-
-    for table in all_tables():
+    for table in data_tables():
         table_name = table.name
         columns = _sql_columns(table)
-        col_names = [c.name for c in columns]
+        col_list = ", ".join(f"`{c.name}`" for c in columns)
         keep = [(table_name, c.name) in CONTENT_BINARY for c in columns]
         blank = [_is_binary(c) and not k for c, k in zip(columns, keep)]
+        prefix = f"INSERT INTO `{table_name}` ({col_list}) VALUES ("
 
-        rows_raw = db.execute(select(*columns)).all()
-        if not rows_raw:
-            lines.append(f"-- Table `{table_name}`: (empty)")
-            lines.append("")
-            continue
-
-        lines.append(f"-- Table: {table_name} ({len(rows_raw)} rows)")
-        col_list = ", ".join(f"`{c}`" for c in col_names)
-
-        for r in rows_raw:
+        yield f"-- Table: {table_name}\n".encode("utf-8")
+        batch: list[str] = []
+        count = 0
+        for r in _rows(db, columns):
             values = ", ".join("''" if blank[i] else _serialize_sql(v) for i, v in enumerate(r))
-            lines.append(f"INSERT INTO `{table_name}` ({col_list}) VALUES ({values});")
+            batch.append(f"{prefix}{values});\n")
+            count += 1
+            if len(batch) >= BATCH_ROWS:
+                yield "".join(batch).encode("utf-8")
+                batch = []
+        if batch:
+            yield "".join(batch).encode("utf-8")
+        yield (f"-- ({count} rows)\n\n" if count else "-- (empty)\n\n").encode("utf-8")
 
-        lines.append("")
+    yield b"SET FOREIGN_KEY_CHECKS = 1;\n"
 
-    lines.append("SET FOREIGN_KEY_CHECKS = 1;")
-    lines.append("")
 
-    return "\n".join(lines).encode("utf-8")
+def build_sql_bytes(db: Session) -> bytes:
+    """The whole .sql file as bytes (the scheduled Drive backup job)."""
+    return b"".join(iter_sql(db))
+
+
+def _stream_sql():
+    # Its own session: it lives as long as the download, not the request handler.
+    db = SessionLocal()
+    try:
+        yield from iter_sql(db)
+    finally:
+        db.close()
 
 
 @router.get("/sql")
 def backup_sql(
-    db: Session = Depends(get_db),
     _user: TokenUser = ADMIN_ONLY,
 ):
-    """Download all data as SQL INSERT statements that can be replayed to restore the database."""
+    """Download all data as SQL INSERT statements that can be replayed to restore
+    the database. Sent while it is being made, so it starts at once and uses little memory."""
     ts_file = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     filename = f"canaan_erp_backup_{ts_file}.sql"
     return StreamingResponse(
-        io.BytesIO(build_sql_bytes(db)),
+        _stream_sql(),
         media_type="application/sql",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -256,13 +315,16 @@ def backup_sql(
 # Files backup (ZIP)
 # ---------------------------------------------------------------------------
 
-def build_files_zip_bytes(db: Session) -> bytes:
-    """Build a ZIP of every stored document/photo BLOB (with a MANIFEST.csv); return raw bytes.
-    Shared by the /backup/files endpoint and the scheduled Drive backup job."""
-    buf = io.BytesIO()
+def write_files_zip(db: Session, path: str) -> None:
+    """Write a ZIP of every stored document/photo (with a MANIFEST.csv) to `path`:
+    the BLOB columns, plus the trip paper photos kept as files on the server
+    (Snap To Fill, under trip_papers/<trip id>/). Written to a file a little at
+    a time, never whole in memory."""
+    import trip_papers
+
     manifest = ["entity,record_id,field,filename,bytes"]
 
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
         for table in file_tables():
             entity = table.name
             blob_cols = _file_columns(table)
@@ -273,7 +335,7 @@ def build_files_zip_bytes(db: Session) -> bytes:
             key = list(table.primary_key.columns)[0]     # id (trip_id on party_halt_recoveries)
             wanted = [key.label("_pk"), *[table.c[c] for c in blob_cols],
                       *[table.c[n] for n in {n for n in names.values() if n}]]
-            for record in db.execute(select(*wanted)).mappings():
+            for record in db.execute(select(*wanted), execution_options={"yield_per": 50}).mappings():
                 pk = record["_pk"]
                 for col in blob_cols:
                     data = record[col]
@@ -286,9 +348,30 @@ def build_files_zip_bytes(db: Session) -> bytes:
                     arcname = f"{entity}/{pk}/{col}__{safe}"
                     zf.writestr(arcname, data)
                     manifest.append(f"{entity},{pk},{col},{safe},{len(data)}")
+
+        # Trip papers: files on the server, already JPEG/PNG (stored, not squeezed again).
+        P = models.TripPaper
+        for p in db.query(P).order_by(P.trip_id, P.id).yield_per(500):
+            full = trip_papers.full_path(p.file_path)
+            if not full:
+                continue
+            ext = trip_papers.EXT.get(p.mime, ".jpg")
+            arcname = f"trip_papers/{p.trip_id}/{p.id}_{p.kind}{ext}"
+            zf.write(full, arcname, compress_type=zipfile.ZIP_STORED)
+            manifest.append(f"trip_papers,{p.trip_id},{p.kind},{p.id}_{p.kind}{ext},{p.file_size}")
         zf.writestr("MANIFEST.csv", "\n".join(manifest))
 
-    return buf.getvalue()
+
+def build_files_zip_bytes(db: Session) -> bytes:
+    """The files ZIP as bytes (the scheduled Drive backup job)."""
+    fd, path = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    try:
+        write_files_zip(db, path)
+        with open(path, "rb") as f:
+            return f.read()
+    finally:
+        os.remove(path)
 
 
 @router.get("/files")
@@ -301,8 +384,12 @@ def backup_files(
     lists every file so a restore can be mapped back to its record."""
     ts_file = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     filename = f"canaan_erp_files_{ts_file}.zip"
-    return StreamingResponse(
-        io.BytesIO(build_files_zip_bytes(db)),
-        media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    fd, path = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    try:
+        write_files_zip(db, path)
+    except Exception:
+        _remove(path)
+        raise
+    return FileResponse(path, media_type="application/zip", filename=filename,
+                        background=BackgroundTask(_remove, path))

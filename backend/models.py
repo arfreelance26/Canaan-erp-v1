@@ -829,6 +829,11 @@ class Trip(Base):
     trip_sheet_reject_reason = Column(Text, nullable=True)
     trip_sheet_rejected_by = Column(String(100), nullable=True)
     trip_sheet_rejected_at = Column(DateTime, nullable=True)
+    # Trip Reconciliation → Reject & Return: why, by whom, when. Shown on Completed
+    # Trips until the trip is closed again (cleared then; Edit History keeps it).
+    returned_reason = Column(Text, nullable=True)
+    returned_by = Column(String(100), nullable=True)
+    returned_at = Column(DateTime, nullable=True)
     # Lorry Receipt / Consignment Note
     lr_consignor = Column(Text, nullable=True)
     lr_consignee = Column(Text, nullable=True)
@@ -2730,6 +2735,49 @@ class TripDriverReading(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
 
 
+class TripPaper(Base):
+    """A photo of one of a trip's papers, taken in the office with Snap To Fill
+    (2026-12-25): the Actual Trip Sheet ("sheet"), a diesel bill ("diesel") or
+    another bill ("other"). The photo itself is a file on the server
+    (trip_papers.py); this row is its details. Removed papers are deleted.
+    Shown beside the Trip Sheet and Verify Trip forms."""
+    __tablename__ = "trip_papers"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(8), nullable=False, default="sheet")
+    file_path = Column(String(200), nullable=False)
+    file_size = Column(Integer, nullable=False)
+    mime = Column(String(20), nullable=False, default="image/jpeg")
+    taken_by = Column(String(100), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    # The full picture a cut photo came from, so the cut can be changed (Edit);
+    # deleted when the trip is verified. corners: where it was cut (JSON,
+    # 4 x [x, y], 0..1 of the original).
+    original_path = Column(String(200), nullable=True)
+    corners = Column(String(200), nullable=True)
+    edited_by = Column(String(100), nullable=True)
+    edited_at = Column(DateTime, nullable=True)
+
+
+class TripPhoneLink(Base):
+    """A QR code that turns a phone into the Snap To Fill camera for one trip
+    (2026-12-25, routers/snap.py). Works 15 minutes, for the first phone that
+    opens it; the code itself isn't stored, only its fingerprint."""
+    __tablename__ = "trip_phone_links"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False, unique=True)
+    device_hash = Column(String(64), nullable=True)      # the phone using it; NULL = not scanned yet
+    created_by_id = Column(Integer, nullable=True)       # staff; NULL = the built-in Admin login
+    created_by = Column(String(100), nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    ended_at = Column(DateTime, nullable=True)
+    paper_ids = Column(Text, nullable=True)              # photos this phone added (JSON list)
+
+
 class TripDriverExpense(Base):
     """One payment a driver recorded in the app's Update Expenses while the trip
     was Started (2026-12-15): which expense and how much (whole rupees). The app
@@ -2810,6 +2858,8 @@ class TripEditEvent(Base):
         # Sheet Collection / Reconciliation steps (see trips._log_sheet_event)
         "Sheet Delivered", "Sheet Delivery Undone", "Sheet Received", "Sheet Rejected", "Sheet Not Received",
         "Sheet Reported Missing", "Advance Checked", "LR Saved", "Resubmitted for Verification",
+        # Trip Reconciliation → Reject & Return: closing removed, back to Completed Trips.
+        "Trip Returned",
     ), nullable=False)
     actor_name = Column(String(100), nullable=False)
     actor_role = Column(String(50), nullable=True)

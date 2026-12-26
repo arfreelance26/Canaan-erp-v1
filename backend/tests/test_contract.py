@@ -21,6 +21,9 @@ PUBLIC = {
     ("GET", "/"),                                   # health check (internet status pill)
     ("POST", "/auth/login"),
     ("POST", "/driver-app/login"),     # the driver app's own login
+    # A phone holding a trip's QR code (no login, by design): refused without the
+    # code, see test_snap_phone.py::test_every_phone_route_needs_the_code.
+    ("POST", "/snap/open"), ("POST", "/snap/papers"), ("DELETE", "/snap/papers/{paper_id}"), ("PUT", "/snap/papers/{paper_id}/image"), ("POST", "/snap/end"),
     ("GET", "/files/{entity}/{entity_id}/{field}"),  # <img src> — token comes as ?token=, checked inside
     ("GET", "/compliance-records/{record_id}/file"),  # same: ?token= checked inside
 }

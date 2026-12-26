@@ -11,6 +11,7 @@ import { useRouter, usePathname } from "next/navigation";
 import { disconnectRealtime } from "@/lib/realtime";
 import { cacheClear } from "@/lib/api-cache";
 import { greetingUserKey, markLoginGreeting } from "@/lib/greetings";
+import { isSnapPage } from "@/lib/snap-phone";
 
 export type AuthUser = {
   id: number | null;
@@ -93,6 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Redirect unauthenticated users to /login, authenticated users away from /login
   useEffect(() => {
     if (!ready) return;
+    if (isSnapPage(pathname)) return;   // a phone with a trip's QR code: no login
     if (!user && pathname !== "/login") {
       router.replace("/login");
     } else if (user) {

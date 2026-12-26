@@ -21,6 +21,7 @@ import { RoomSummonListener } from "./RoomSummonListener";
 import { EventReminderListener } from "./EventReminderListener";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { cn } from "@/lib/utils";
+import { isSnapPage } from "@/lib/snap-phone";
 import { useEnter } from "@/lib/motion";
 // import { ERPChatWidget } from "@/components/ai/ERPChatWidget"; // Next phase
 
@@ -146,7 +147,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("unhandledrejection", handler);
   }, []);
 
-  if (pathname === "/login" || pathname === "/login/") {
+  if (pathname === "/login" || pathname === "/login/" || isSnapPage(pathname)) {
     return <>{children}</>;
   }
 

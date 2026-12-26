@@ -48,6 +48,7 @@ WORK = {
     "PUT /trips/{trip_id}": Work("Booking edited", "Trips", "trip"),
     "PATCH /trips/{trip_id}/status": Work("Trip status updated", "Trips", "trip"),
     "POST /trips/{trip_id}/close": Work("Booking sheet completed", "Trips", "trip"),
+    "POST /trips/{trip_id}/reject-return": Work("Trip rejected and returned", "Trips", "trip"),
     "POST /drivers/assignments": Work("Driver assigned", "Trips", field="driver_id"),
     "POST /cfs-yard": Work("CFS yard entry added", "Trips"),
     "POST /places": Work("Place added to the place list", "Trips"),
@@ -58,6 +59,10 @@ WORK = {
     "POST /trips/{trip_id}/receive-sheet": Work("Trip sheet received", "Trip Sheets", "trip"),
     "POST /trips/{trip_id}/reject-sheet": Work("Trip sheet rejected", "Trip Sheets", "trip"),
     "POST /trips/{trip_id}/sheet": Work("Trip sheet entered", "Trip Sheets", "trip"),
+    "POST /trips/{trip_id}/papers": Work("Trip paper photo added", "Trip Sheets", "trip"),
+    "PUT /trips/{trip_id}/papers/{paper_id}/image": Work("Trip paper photo edited", "Trip Sheets", "trip"),
+    "PATCH /trips/{trip_id}/papers/{paper_id}": Work("Trip paper type changed", "Trip Sheets", "trip"),
+    "DELETE /trips/{trip_id}/papers/{paper_id}": Work("Trip paper photo removed", "Trip Sheets", "trip"),
     "PATCH /trips/{trip_id}/lr": Work("LR details entered", "Trip Sheets", "trip"),
     # Driver attendance
     "POST /attendance/drivers": Work("Driver attendance marked", "Driver Attendance", field="driver_id"),
@@ -168,6 +173,8 @@ WORK = {
 # Save-type routes that are not work: housekeeping, settings, chat, notes, one's
 # own attendance and leave, marking things as read, deletions and restores.
 NOT_WORK = frozenset({
+    "POST /snap/links", "POST /snap/links/{link_id}/end",
+    "POST /snap/open", "POST /snap/papers", "PUT /snap/papers/{paper_id}/image", "DELETE /snap/papers/{paper_id}", "POST /snap/end",
     "POST /activity/batch",
     "POST /attendance/drivers/late-entry-log",
     "POST /attendance/drivers/remarks",
@@ -365,6 +372,8 @@ NOT_WORK = frozenset({
 # every save in the log has a plain name, not "Saved changes in Trips".
 # tests/test_work_report.py checks every NOT_WORK route is here (or in NEVER_LOGGED).
 NOT_WORK_NAMES = {
+    "POST /snap/links": "Phone connected for trip papers (QR code shown)",
+    "POST /snap/links/{link_id}/end": "Phone for trip papers disconnected",
     "POST /maintenance/driver-fuel-fills/{fill_id}/dismiss": "Driver's diesel fill set aside",
     "POST /maintenance/driver-adblue-fills/{fill_id}/dismiss": "Driver's AdBlue fill set aside",
     "POST /attendance/drivers/late-entry-log": "Late attendance entry logged",
@@ -550,6 +559,8 @@ NOT_WORK_NAMES = {
 NEVER_LOGGED = frozenset({"POST /activity/batch", "POST /usage/heartbeat", "POST /auth/login", "POST /auth/logout",
                           "POST /auth/refresh", "POST /driver-app/login", "POST /driver-app/logout",
                           "POST /driver-app/refresh",
+                          # A phone with a trip's QR code has no login to log.
+                          "POST /snap/open", "POST /snap/papers", "PUT /snap/papers/{paper_id}/image", "DELETE /snap/papers/{paper_id}", "POST /snap/end",
                           # Driver-app tokens never reach the activity tracker.
                           "POST /driver-app/fuel", "POST /driver-app/adblue", "POST /driver-app/attendance/today",
                           "POST /driver-app/trips/{trip_id}/start", "POST /driver-app/trips/{trip_id}/complete", "POST /driver-app/trips/{trip_id}/expenses", "DELETE /driver-app/trips/{trip_id}/expenses/{entry_id}", "PUT /driver-app/trips/{trip_id}/expenses/{entry_id}"})

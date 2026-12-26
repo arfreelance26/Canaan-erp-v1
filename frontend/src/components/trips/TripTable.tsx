@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { RiPencilLine as Edit2, RiDeleteBinLine as Trash2, RiForbidLine as Ban, RiFileTextLine as FileText } from "@remixicon/react";
+import { RiPencilLine as Edit2, RiDeleteBinLine as Trash2, RiForbidLine as Ban, RiFileTextLine as FileText, RiArrowGoBackLine as ReturnedIcon } from "@remixicon/react";
 import type { Trip } from "@/types/trip";
 import type { Driver } from "@/types/driver";
 import type { Truck } from "@/types/truck";
@@ -120,6 +120,21 @@ export function TripTable({ trips, drivers, trucks, customers, onEdit, onMarkSta
                           endAdvance={trip.driverEndAdvance}
                           driverAdvance={trip.driverAdvance}
                         />
+                      )}
+                      {/* Sent back from Trip Reconciliation (Reject & Return): close it again. */}
+                      {trip.status === "Completed" && trip.returnedAt && !trip.hasClosure && !closedTripIds?.has(trip.id) && (
+                        <div className="flex max-w-56 flex-col gap-0.5 rounded-lg border border-danger-border bg-danger-surface px-2 py-1.5">
+                          <span className="flex items-center gap-1 text-caption-2-semibold text-danger-text">
+                            <ReturnedIcon className="size-3.5 shrink-0" aria-hidden />
+                            Rejected &amp; Returned
+                          </span>
+                          {trip.returnedReason && (
+                            <span className="whitespace-normal text-caption-2-regular text-text-primary">{trip.returnedReason}</span>
+                          )}
+                          <span className="text-caption-2-regular text-text-tertiary">
+                            {trip.returnedBy ? `${trip.returnedBy} · ` : ""}{formatDateTime(trip.returnedAt)}
+                          </span>
+                        </div>
                       )}
                       {showDriverStarted && trip.status === "Completed" && trip.driverCompletedAt && (
                         <span className="text-caption-2-regular text-text-tertiary" title="Completed by the driver in the driver app">

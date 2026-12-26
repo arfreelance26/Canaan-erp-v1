@@ -50,6 +50,7 @@ const EDIT_EVENT_ICON: Record<TripEditEventRow["event"], typeof Plus> = {
   "Advance Checked": CheckCircle2,
   "LR Saved": ClipboardList,
   "Resubmitted for Verification": RotateCcw,
+  "Trip Returned": RotateCcw,
 };
 
 const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
@@ -71,6 +72,7 @@ const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
   "Advance Checked": "bg-accent-surface-strong text-accent-text",
   "LR Saved": "bg-purple-surface-strong text-purple-text",
   "Resubmitted for Verification": "bg-accent-surface-strong text-accent-text",
+  "Trip Returned": "bg-danger-surface-strong text-danger-text",
 };
 import { useNotifications } from "@/context/NotificationContext";
 import { stageRowClass, stageBadgeClass, type StageColor } from "@/lib/stage-colors";
@@ -174,7 +176,9 @@ export default function TripReconciliationPage() {
 
     if (t.status === "fulfilled") {
       // All delivered trips — closure is guaranteed by the sheet-collection step (hasClosure gate)
-      const deliveredTrips = t.value.filter((trip) => trip.tripSheetCollected === true);
+      // A trip sent back by Reject & Return stays delivered but has no closing:
+      // it waits on Completed Trips and comes back here once closed again.
+      const deliveredTrips = t.value.filter((trip) => trip.tripSheetCollected === true && trip.hasClosure !== false);
       setTrips(deliveredTrips);
       // Closures/sheets are fetched lazily per visible page (see effect below) so
       // a large reconciliation list no longer fires a request per trip on load.
@@ -406,6 +410,30 @@ export default function TripReconciliationPage() {
       showSuccess(`Trip sheet for ${trip.tripId} rejected. It's back in Sheet Collection as Rejected.`);
     } catch (err: unknown) {
       showError(err instanceof Error ? err.message : "Failed to reject the trip sheet.");
+    } finally {
+      setToggling((prev) => { const next = new Set(prev); next.delete(trip.id); return next; });
+    }
+  }
+
+  // Reject & Return: asks why, then removes the trip's closing so it is back on
+  // Completed Trips to be closed again (any trip not yet verified, 2026-12-24).
+  async function handleRejectReturn(trip: Trip) {
+    const reason = await prompt({
+      title: `Reject and return ${trip.tripId}?`,
+      description: "The trip goes back to Completed Trips to be closed again. Once closed it comes straight back here to be marked as received (no Sheet Collection again); a trip sheet already entered is kept. Say why.",
+      inputLabel: "Reason",
+      required: true,
+      confirmLabel: "Reject & Return",
+      tone: "danger",
+    });
+    if (reason === null || !reason.trim()) return;
+    setToggling((prev) => new Set([...prev, trip.id]));
+    try {
+      await tripsApi.rejectReturn(trip.id, reason.trim());
+      setTrips((prev) => prev.filter((t) => t.id !== trip.id));
+      showSuccess(`${trip.tripId} returned. It's back in Completed Trips to be closed again.`);
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Failed to return the trip.");
     } finally {
       setToggling((prev) => { const next = new Set(prev); next.delete(trip.id); return next; });
     }
@@ -903,6 +931,17 @@ export default function TripReconciliationPage() {
                             >
                               {isStaff ? "Request Edit" : "Edit"}
                             </button>
+                            {/* Reject & Return: back to Completed Trips, closing removed. Not once verified. */}
+                            {trip.verificationStatus !== "verified" && !trip.isInvoiced && (
+                              <button
+                                type="button"
+                                disabled={toggling.has(trip.id)}
+                                onClick={() => handleRejectReturn(trip)}
+                                className="whitespace-nowrap rounded-lg border border-danger-border-strong px-2.5 py-1 text-caption-1-semibold text-danger-text hover:bg-danger-surface-strong disabled:opacity-50"
+                              >
+                                Reject &amp; Return
+                              </button>
+                            )}
                           </div>
                         </div>
 

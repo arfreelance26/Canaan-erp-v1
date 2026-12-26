@@ -333,6 +333,10 @@ def _run_schema_migrations():
         "ALTER TABLE trips ADD COLUMN trip_sheet_reject_reason TEXT NULL",
         "ALTER TABLE trips ADD COLUMN trip_sheet_rejected_by VARCHAR(100) NULL",
         "ALTER TABLE trips ADD COLUMN trip_sheet_rejected_at DATETIME NULL",
+        # Reject & Return (2026-12-25): shown on Completed Trips until closed again.
+        "ALTER TABLE trips ADD COLUMN returned_reason TEXT NULL",
+        "ALTER TABLE trips ADD COLUMN returned_by VARCHAR(100) NULL",
+        "ALTER TABLE trips ADD COLUMN returned_at DATETIME NULL",
         # Trip category — ensure column exists before modifying enum
         "ALTER TABLE trips ADD COLUMN trip_category ENUM('LOCAL','LOCAL CFS','OUTSTATION','SHIFTING','RETURN TRIP')",
         # Outstation split into Import / Export trips (2026-12-07) - OUTSTATION kept for old trips.
@@ -342,6 +346,11 @@ def _run_schema_migrations():
         "ALTER TABLE trips ADD COLUMN invoice_required BOOLEAN NOT NULL DEFAULT TRUE",
         # Open Load cargo — rate per ton for hire amount calculation
         "ALTER TABLE trips ADD COLUMN rate_per_ton DECIMAL(10,2) NULL",
+        # trip_papers: the full picture behind a cut photo, and who changed the cut (2026-12-25)
+        "ALTER TABLE trip_papers ADD COLUMN original_path VARCHAR(200) NULL",
+        "ALTER TABLE trip_papers ADD COLUMN corners VARCHAR(200) NULL",
+        "ALTER TABLE trip_papers ADD COLUMN edited_by VARCHAR(100) NULL",
+        "ALTER TABLE trip_papers ADD COLUMN edited_at DATETIME NULL",
         # SAC code expense linkage — maps a SAC code to a trip expense field for invoice auto-fill
         "ALTER TABLE sac_codes ADD COLUMN linked_expense VARCHAR(200) NULL",
         # trips — columns added via one-off scripts, consolidated here for fresh DBs
@@ -805,7 +814,7 @@ def _run_schema_migrations():
         "ENUM('Booking Created','Booking Edited','Trip Sheet Saved','Trip Updated',"
         "'Trip Closed','Verification Confirmed','Verification Rejected',"
         "'Trip Deleted','Trip Restored',"
-        "'Sheet Delivered','Sheet Delivery Undone','Sheet Received','Sheet Rejected','Sheet Not Received','Sheet Reported Missing','Advance Checked','LR Saved','Resubmitted for Verification') NOT NULL",
+        "'Sheet Delivered','Sheet Delivery Undone','Sheet Received','Sheet Rejected','Sheet Not Received','Sheet Reported Missing','Advance Checked','LR Saved','Resubmitted for Verification','Trip Returned') NOT NULL",
         # Staff Attendance Edit History: Admin closing / resuming someone else's shift.
         "ALTER TABLE staff_attendance_edit_events MODIFY COLUMN event "
         "ENUM('Attendance Marked','Attendance Updated','Shift Closed','Shift Resumed') NOT NULL",
@@ -1736,11 +1745,46 @@ def _widen_blob_columns():
                 print(f"[migration] skip widening {table}.{column}: {e}")
 
 
+def _move_sheet_photos_to_disk():
+    """Snap To Fill first kept photos in the database (trip_sheet_photos, local
+    only, 2026-12-25). Now they are files on the server (trip_papers.py): move
+    any left there into trip_papers as "Actual Trip Sheet", then drop the old
+    table once it is empty."""
+    try:
+        from sqlalchemy import inspect as _inspect
+        if "trip_sheet_photos" not in _inspect(engine).get_table_names():
+            return
+        import trip_papers
+        from routers.files import _sniff_mime
+        moved = 0
+        with engine.connect() as conn:
+            rows = conn.execute(text("SELECT id, trip_id, photo, taken_by, created_at FROM trip_sheet_photos ORDER BY id")).all()
+            for pid, trip_id, photo, taken_by, created_at in rows:
+                if photo:
+                    mime = _sniff_mime(photo) or "image/jpeg"
+                    rel = trip_papers.save(trip_id, photo, mime)
+                    conn.execute(text(
+                        "INSERT INTO trip_papers (trip_id, kind, file_path, file_size, mime, taken_by, created_at) "
+                        "VALUES (:t, 'sheet', :p, :s, :m, :b, :c)"),
+                        {"t": trip_id, "p": rel, "s": len(photo), "m": mime, "b": taken_by, "c": created_at})
+                conn.execute(text("DELETE FROM trip_sheet_photos WHERE id = :i"), {"i": pid})
+                conn.commit()
+                moved += 1
+            if not conn.execute(text("SELECT COUNT(*) FROM trip_sheet_photos")).scalar():
+                conn.execute(text("DROP TABLE trip_sheet_photos"))
+                conn.commit()
+        if moved:
+            print(f"[migration] moved {moved} Trip Sheet photo(s) from the database to {trip_papers.papers_dir()}")
+    except Exception as e:
+        print(f"[migration] skip moving Trip Sheet photos: {e}")
+
+
 _run_schema_migrations()
 _keep_customer_history()
 _run_chat_migrations()
 _run_staff_history_migrations()
 _widen_blob_columns()
+_move_sheet_photos_to_disk()
 
 
 def _backfill_activity_anonymous():
@@ -2579,7 +2623,8 @@ _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # worked time every 5 min) from every open tab. No page refreshes on them (the
 # Activity Log has its own "activity_updated" event), yet broadcasting them made
 # every open page in the company refetch and re-render about once a second.
-_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat", "/activity", "/usage")
+# /snap: a phone's photos are picked up by the one computer showing its QR code.
+_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat", "/activity", "/usage", "/snap")
 
 
 @app.middleware("http")
@@ -2796,6 +2841,9 @@ app.include_router(customers.router, dependencies=AUTH)
 app.include_router(vendors.router, dependencies=AUTH)
 app.include_router(vendor_categories.router, dependencies=AUTH)
 app.include_router(trips.router, dependencies=AUTH)
+from routers import snap as _snap
+app.include_router(_snap.router, dependencies=AUTH)
+app.include_router(_snap.phone_router)                       # a phone with a trip's QR code: no login, checked inside
 app.include_router(attendance.router, dependencies=AUTH)
 app.include_router(maintenance.router, dependencies=AUTH)
 app.include_router(finance.insights_router)                  # role-gated inside (Accounts + Commercial Managers)

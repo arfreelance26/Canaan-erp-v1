@@ -30,34 +30,13 @@ import { approxKmNote, emptyKmNote } from "@/lib/approx-km";
 import { showError } from "@/lib/feedback";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { computeHaltPay, haltPayFromClosure, haltRatesFor } from "@/lib/halt-pay";
+import { calcCompensation, toDefaultBattaCargoType } from "@/lib/driver-batta";
 import { approxKmText, battaTripType, cargoChoices, cargoLabel, cargoLocked, categoryLabel, categoryOptions, isOutstation, SHOW_ALL_CARGO, takesReturn } from "@/lib/trip-data";
 
 const BILL_TO_OPTIONS: BillTo[] = ["CUSTOMER"];
 
 const roClass = "w-full rounded-lg border border-separator-border bg-fill-1 px-3 py-2 text-sm text-text-primary cursor-not-allowed";
 const sh = "text-caption-1-semibold text-accent-text-strong bg-accent-surface px-3 py-2 rounded-lg";
-
-// Driver batta = hire amount × branch's halt-day percentage. Mirrors the same
-// calculation in TripFormDialog so editing a booking sheet stays consistent
-// with how the trip was originally assigned.
-function calcCompensation(hireAmount: string | null | undefined, pct: number | null): string {
-  if (pct === null || !hireAmount) return "";
-  const hire = parseFloat(hireAmount);
-  if (isNaN(hire) || hire <= 0) return "";
-  return String(Math.round(hire * (pct / 100)));
-}
-
-// Default Batta Management keys its cells as "20FT CONTAINER" (no space) while
-// the trip stores the spaced form — map one to the other. (Same map as TripFormDialog.)
-function toDefaultBattaCargoType(containerSpecification: string): string {
-  const map: Record<string, string> = {
-    "20 FT CONTAINER": "20FT CONTAINER",
-    "40 FT CONTAINER": "40FT CONTAINER",
-    "2 X 20 FEET CONTAINERS": "2X20 FEET CONTAINERS",
-    "OPEN LOAD CARGO": "OPEN LOAD CARGO",
-  };
-  return map[containerSpecification] ?? containerSpecification;
-}
 
 type Props = {
   open: boolean;
