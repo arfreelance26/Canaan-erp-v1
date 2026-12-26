@@ -157,7 +157,7 @@ def test_an_admin_has_the_connectors_tools_and_its_rules(api, google):
     assert api.get("/ai-chat/status") == {"enabled": True, "connector": True}
     ask(api, connector=True, tools=["get_trips"], pages={"/trips/assign": "Assign Trips"})
     sent = google.asked[0]
-    assert {t["name"] for t in sent["tools"]} == {*TOOLS, *WRITE_TOOLS} - {"apply_change"}
+    assert {t["name"] for t in sent["tools"]} == {*TOOLS, *WRITE_TOOLS, "fill_booking"} - {"apply_change"}
     assert OFF_TOPIC in sent["system_instruction"] and "virtual admin" in sent["system_instruction"]
     assert "apply_change" not in json.dumps(sent) and "open_page" not in json.dumps(sent)
     assert len(json.dumps(sent["tools"], ensure_ascii=False)) < 23_000          # every request pays for these
@@ -215,6 +215,15 @@ def test_nothing_is_saved_until_the_admin_presses_save(api, google, db):
     assert "already saved" in again["detail"] and count() == 1
     assert changes_of(db, card["change_id"]).status == "saved"
     api.post("/ai-chat/changes/nonsense/save", expect=404)
+
+
+def test_a_new_trip_is_booked_on_its_form(api, google):
+    for action in ("POST /trips", " POST  /trips "):
+        reply = use(api, "prepare_change", failed=True, action=action, body="{}")
+        assert "fill_booking" in reply["text"] and "change" not in reply
+    assert "Reload" in use(api, "fill_booking", failed=True, details="x")["text"]
+    ask(api, connector=True)
+    assert "Booking a trip:" in google.asked[0]["system_instruction"]
 
 
 def test_editing_and_deleting(api, google, db):

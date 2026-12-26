@@ -38,6 +38,7 @@ export function ChangeCard({ change, saving, disabled, onSave, onCancel }: {
     <section aria-label={change.title} className="flex w-full flex-col gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-4">
       <header className="flex flex-col gap-0.5">
         <h3 className="text-body-semibold text-text-primary">{change.title}</h3>
+        {pending && <p className="text-caption-1-semibold text-warning-text">Not saved yet</p>}
         {name && <p className="font-mono text-caption-1-regular text-text-secondary">{name}</p>}
       </header>
 

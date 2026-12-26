@@ -9,7 +9,8 @@
  *
  * An Admin's chat is the Claude connector inside the ERP instead: its tools run on
  * the server (backend/ai_chat/connector.py), and a change it prepares comes back as
- * a card (PreparedChange) that only the Admin's own Save press saves.
+ * a card (PreparedChange) that only the Admin's own Save press saves. A new trip is
+ * the exception: its form is filled in on Assign Trips, as for everyone else.
  */
 import { aiChatApi, aiFillApi } from "@/lib/api";
 import { todayIst } from "@/lib/format-date";
@@ -416,7 +417,7 @@ export async function ask({ question, history, role, connector, photos, photosOf
     };
     let result: unknown;
     show("running");
-    if (connector) {
+    if (connector && name !== FILL_BOOKING) {
       const reply = await aiChatApi.tool(name, args, signal).catch((e: unknown) => ({
         failed: true, text: e instanceof Error ? e.message : "It couldn't be done.", rows: undefined, change: undefined, image: undefined }));
       const { change } = reply;
@@ -430,7 +431,7 @@ export async function ask({ question, history, role, connector, photos, photosOf
         if (!pages[href]) throw new Error("This person can't open that page.");
         if (!signal.aborted) onOpenPage(href);
         result = answered(`Opened **${pages[href]}**.`);
-      } else if (name === FILL_BOOKING && tools.includes(name)) {
+      } else if (name === FILL_BOOKING && (connector || tools.includes(name))) {
         // The page opens while the details are read.
         if (!signal.aborted) onOpenPage(BOOKING_PAGE);
         result = answered(await fillBooking(text(args.details), onBooking, signal));

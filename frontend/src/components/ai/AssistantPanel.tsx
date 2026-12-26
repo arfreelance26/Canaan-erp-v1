@@ -277,7 +277,7 @@ export function AssistantPanel() {
                 <EmptyTitle>{enabled ? (connector ? "What should I do?" : "What would you like to know?") : "Not switched on yet"}</EmptyTitle>
                 <EmptyDescription>
                   {enabled && connector
-                    ? "I work in the ERP for you: book trips, enter trip sheets, add, change or delete records, and answer from live data. Nothing is saved until you press Save."
+                    ? "I work in the ERP for you: fill in bookings, enter trip sheets, add, change or delete records, and answer from live data. Nothing is saved until you press Save."
                     : enabled
                     ? "Ask about trips, trucks and pending work, or give me a booking or a trip sheet to fill in. You always check and save it yourself."
                     : "The server needs the latest backend and GEMINI_API_KEY in its .env file, then a restart. Only Admin sees this button until then."}

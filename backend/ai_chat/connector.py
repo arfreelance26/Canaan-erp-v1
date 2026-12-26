@@ -1,16 +1,18 @@
 """An Admin's chat: the Claude connector's own tools (mcp_server/), inside the ERP.
 
 The same look-ups, changes, checks and records as from Claude, run as the Admin
-who is signed in here. Two differences:
+who is signed in here. Three differences:
 
 - Saving isn't one of the tools. A prepared change is shown in the chat with a Save
   button, and only the Admin's own press (or "yes") saves it: routers/ai_chat.py save.
   So nothing the AI says or reads in a record can change the ERP by itself.
+- A new trip isn't saved from a card: fill_booking opens the Assign Trips form filled
+  in, as for the Commercial Manager, and it is checked and saved there.
 - Tools and answers are written more briefly, as every request pays for them again."""
 import json
 from functools import lru_cache
 
-from ai_chat.tools import ANSWERS, ONLY_WORK, WHO, ending
+from ai_chat.tools import ANSWERS, BOOKING, FILL_BOOKING, ONLY_WORK, WHO, ending
 from mcp_server import protocol
 from mcp_server.changes import WRITE_TOOLS, ApplyArgs, apply_change
 from mcp_server.erp import Erp
@@ -21,6 +23,7 @@ MAX_RESULT = 16_000         # characters of one answer: about 5,000 tokens
 USUAL_ROWS = 15
 SAVE = apply_change.__name__
 PREPARE = "prepare_change"
+BOOK = "POST /trips"
 
 HOW = """
 
@@ -45,12 +48,12 @@ Changing something:
 - They correct something: prepare the whole change again with the correction.
 - Whether something was saved is told in lines starting "[ERP]". Never say it was saved without one.
 
-Common actions: POST /trips (book), PUT /trips/{trip_id} (edit), DELETE /trips/{trip_id}, POST /trips/{trip_id}/close (complete), POST /trips/{trip_id}/sheet (trip sheet), POST and PUT /customers, /vendors, /trucks, /drivers, /staff.
+Common actions: PUT /trips/{trip_id} (edit), DELETE /trips/{trip_id}, POST /trips/{trip_id}/close (complete), POST /trips/{trip_id}/sheet (trip sheet), POST and PUT /customers, /vendors, /trucks, /drivers, /staff.
 
-Booking from a message: read every detail from it, one trip for each truck needed. customer_routes gives the customer's routes and prices. Ask for the truck and driver if they weren't named.
 Trip sheet: start_trip_sheet with the trip ID (ask if missing) and follow its steps. Read photos given here; driver_photo=true gets the one the driver sent.
 
-Never mention tool names, action names, ids or JSON."""
+Never mention tool names, action names, ids or JSON.""" + BOOKING + """
+- This is the only way to book a new trip: it opens the booking form filled in, for them to check and save there. No card, no look-ups first unless they refer to an earlier trip."""
 
 # Explained once above instead of in every tool.
 _EXPLAINED = {"limit", "offset", "date_from", "date_to"}
@@ -84,7 +87,7 @@ def tools() -> list[dict]:
     """In Gemini's shape. The same on every request, so Google can reuse them at a lower price."""
     said = [describe(t) for name, t in {**TOOLS, **WRITE_TOOLS}.items() if name != SAVE]
     return [{"type": "function", "name": d["name"], "description": _DESCRIPTIONS.get(d["name"], d["description"]),
-             "parameters": _slim(d["inputSchema"])} for d in said]
+             "parameters": _slim(d["inputSchema"])} for d in said] + [FILL_BOOKING]
 
 
 def system(role: str) -> str:
@@ -126,6 +129,10 @@ def _briefly(node):
 
 async def run(erp: Erp, name: str, arguments: dict) -> dict:
     """{text: for the AI, failed, rows?, change?: the card to show, image?}."""
+    if name == FILL_BOOKING["name"]:                    # run by the browser: only a page open since before this gets here
+        return {"text": "Reload the ERP's page, then ask again.", "failed": True}
+    if name == PREPARE and " ".join(str(arguments.get("action")).split()) == BOOK:
+        return {"text": "A new trip is booked with fill_booking.", "failed": True}
     out: dict = {}
 
     def write(found: dict) -> str:
