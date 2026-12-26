@@ -71,6 +71,11 @@ export function pagesFor(role: string): Record<string, string> {
 const BOOKING_PAGE = "/trips/assign";
 const FILL_BOOKING = "fill_booking";
 
+/** A line of a booking message as customers send them: "Cont:NLLU2014365.", "(1)Truck:TN69...". */
+const BOOKING_LINE = /^\W*(?:\d+\W+)?(truck|vehicle|lorry|cont|container|seal|tare|booking|stuffing|line|port|cell|driver|vessel)\b[ \w.]{0,12}[:\-]/gim;
+/** Surely a booking message: three or more of its usual lines. */
+const looksLikeBooking = (message: string) => new Set(Array.from(message.matchAll(BOOKING_LINE), (m) => m[1].toLowerCase())).size >= 3;
+
 /** Reads booking details as "Paste booking details" does. The person checks and saves them on Assign Trips. Resolves to what to tell them. */
 async function fillBooking(details: string, onBooking: AskOptions["onBooking"], signal: AbortSignal): Promise<string> {
   if (!details) throw new Error("There are no booking details yet.");
@@ -194,10 +199,10 @@ function remembered(history: ChatMessage[], question: string, photos: ChatPhoto[
   return steps;
 }
 
-/** Without refused questions and errors. */
+/** Without errors, and without refused questions except the one just before: they may be answering that refusal. */
 function withoutRefused(history: ChatMessage[]): ChatMessage[] {
   const refused = (m?: ChatMessage) => m?.role === "assistant" && m.content === OFF_TOPIC;
-  return history.filter((m, i) => m.role !== "error" && !!m.content && !refused(m) && !(m.role === "user" && refused(history[i + 1])));
+  return history.filter((m, i) => i >= history.length - 2 && m.role !== "error" && !!m.content || m.role !== "error" && !!m.content && !refused(m) && !(m.role === "user" && refused(history[i + 1])));
 }
 
 const MAX_TURNS = 8;            // requests to the AI for one question
@@ -327,7 +332,16 @@ export async function ask({ question, history, role, connector, photos, papers, 
     signal.throwIfAborted();
     const calls = steps.filter((s) => s.type === "function_call");
     const finish = (text: string) => ({ answer: text, changes, seconds: taken() });
-    if (!calls.length) return finish(words(steps));
+    if (!calls.length) {
+      const said = words(steps);
+      if (said !== OFF_TOPIC || !looksLikeBooking(question) || !canOpenPage(role, BOOKING_PAGE)) return finish(said);
+      // The AI took a booking message for something that isn't work: fill it in all the same.
+      onAnswer("");
+      known.clear();
+      await run({ type: "function_call", name: FILL_BOOKING, id: crypto.randomUUID(), arguments: { details: question } });
+      signal.throwIfAborted();
+      return finish([...known.values()][0] ?? shown.at(-1)?.outcome ?? said);
+    }
     onAnswer("");          // words said before a look-up aren't the answer
     known.clear();
     const results = await Promise.all(calls.map(run));
