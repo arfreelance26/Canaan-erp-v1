@@ -4,10 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { RiNotification4Line as BellRing } from "@remixicon/react";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { useAuth } from "@/context/AuthContext";
 import { roomSummonApi } from "@/lib/api";
 
-const POLL_MS = 8000;
+/** How often the inbox is checked while the live connection is down. */
+const OFFLINE_MS = 8_000;
 
 type Invite = { id: number; summonedBy: string };
 
@@ -16,10 +18,9 @@ type Invite = { id: number; summonedBy: string };
  * at the app shell so it fires no matter which page the recipient is on.
  *
  * Two delivery paths, deduped by invite id:
- * - the "room_summon" WebSocket push (instant, but only where WebSockets
- *   work — local dev);
- * - polling /room-summon/inbox every few seconds, because production (cPanel/
- *   Passenger) can't carry WebSockets at all, so the push never arrives there.
+ * - the "room_summon" WebSocket push (instant);
+ * - the /room-summon/inbox, read on opening the app, on coming back to the tab,
+ *   and while the live connection is or was down.
  * The last invite id seen is remembered per person in localStorage, so a
  * refresh never replays invites already shown. Several invites queue up
  * rather than replacing one another.
@@ -78,7 +79,7 @@ export function RoomSummonListener() {
   useEffect(() => {
     if (userId == null) return;
     void poll();
-    const id = window.setInterval(() => void poll(), POLL_MS);
+    const stop = setLiveRefresh(() => void poll(), OFFLINE_MS, { only: [] });
     // Check straight away when someone comes back to the tab — an invite sent
     // while they were elsewhere shows the moment they return.
     const onVisible = () => {
@@ -87,7 +88,7 @@ export function RoomSummonListener() {
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
     return () => {
-      window.clearInterval(id);
+      stop();
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };

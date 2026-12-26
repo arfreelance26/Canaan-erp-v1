@@ -1,6 +1,6 @@
 "use client";
 
-import { setVisibleInterval } from "@/lib/visible-interval";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { sameOr } from "@/lib/same";
 import { useEffect, useState } from "react";
 import { RiNotification4Line as BellRing, RiLoader4Line as Loader2, RiSearchLine as Search, RiSendPlaneLine as Send, RiGroupLine as Users } from "@remixicon/react";
@@ -89,7 +89,7 @@ export function AlertsButton() {
       setPresence((prev) => sameOr(prev, p));
     }).catch(() => {});
     load();
-    return setVisibleInterval(load, PRESENCE_REFRESH_MS);
+    return setLiveRefresh(load, PRESENCE_REFRESH_MS, { only: [], on: ["chat_presence", "activity_updated"], gapMs: 5_000 });
   }, [open]);
 
   function closeAndReset() {

@@ -1,10 +1,9 @@
 "use client";
 
 import { sameOr, BACKGROUND_RESOURCES } from "@/lib/same";
-import { setVisibleInterval } from "@/lib/visible-interval";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { createContext, useContext, useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { notificationsApi, remindersApi, type Reminder } from "@/lib/api";
-import { subscribeRealtime } from "@/lib/realtime";
 import { useAuth } from "./AuthContext";
 import { showToast } from "@/lib/feedback";
 import { hasRole } from "@/lib/roles";
@@ -105,7 +104,8 @@ type NotificationCtx = {
 
 const NotificationContext = createContext<NotificationCtx | null>(null);
 
-const POLL_MS = 10000;
+/** How often it checks while the live connection is down. */
+const OFFLINE_MS = 10_000;
 const REALTIME_DEBOUNCE_MS = 1500;
 
 export function NotificationProvider({ children }: { children: ReactNode }) {
@@ -289,17 +289,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     };
 
     load();
-    const stopPoll = setVisibleInterval(load, POLL_MS);
-
-    // Realtime: any data change (truck edited, EMI added, sheet unmarked…)
-    // triggers an immediate refetch, debounced against bursts.
-    let debounce: ReturnType<typeof setTimeout> | null = null;
-    const unsub = subscribeRealtime((event) => {
-      if (event.type !== "data_changed" && !event.type.startsWith("sheet_")) return;
-      if (event.type === "data_changed" && BACKGROUND_RESOURCES.has(String(event.payload?.resource ?? ""))) return;
-      if (debounce) clearTimeout(debounce);
-      debounce = setTimeout(load, REALTIME_DEBOUNCE_MS);
-    });
+    // Any save anywhere can raise a notification or a reminder.
+    const stopLive = setLiveRefresh(load, OFFLINE_MS);
 
     // Refetch the moment the tab regains focus (user switches back to Admin tab)
     const onFocus = () => load();
@@ -307,9 +298,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
-      stopPoll();
-      if (debounce) clearTimeout(debounce);
-      unsub();
+      stopLive();
       window.removeEventListener("focus", onFocus);
     };
   }, [canReceive, isAuditor]);

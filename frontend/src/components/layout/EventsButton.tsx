@@ -8,6 +8,7 @@ import { DatePickerInput } from "@/components/ui/DatePickerInput";
 import { Avatar } from "@/components/chat/shared";
 import { chatApi, eventsApi, type CanaanEvent } from "@/lib/api";
 import type { ChatMember, ChatConversation } from "@/types/chat";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { useAuth } from "@/context/AuthContext";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { showError, showToast, confirmDelete, confirmAction } from "@/lib/feedback";
@@ -122,9 +123,8 @@ export function EventsButton({ variant = "icon" }: { variant?: "icon" | "tile" |
   // M opens and closes this dialog from anywhere (lib/shortcuts.ts).
   useShortcutPanel("meetings", () => (open ? closeAndReset() : setOpen(true)), { fallback: variant === "panel" });
 
-  // The event_created/cancelled/completed pushes below never reach browsers in
-  // production (cPanel/Passenger can't carry WebSockets), so the badge and
-  // list also refresh on a timer and whenever the tab comes back into focus.
+  // Besides the event_created/cancelled/completed pushes below: after the live
+  // connection was down, and whenever the tab comes back into focus.
   const refreshRef = useRef(refreshQuietly);
   useEffect(() => {
     refreshRef.current = refreshQuietly;
@@ -133,10 +133,10 @@ export function EventsButton({ variant = "icon" }: { variant?: "icon" | "tile" |
     const tick = () => {
       if (!document.hidden && !idleRef.current) refreshRef.current();
     };
-    const id = window.setInterval(tick, 60_000);
+    const stop = setLiveRefresh(tick, 60_000, { only: ["events"] });
     window.addEventListener("focus", tick);
     return () => {
-      window.clearInterval(id);
+      stop();
       window.removeEventListener("focus", tick);
     };
   }, []);

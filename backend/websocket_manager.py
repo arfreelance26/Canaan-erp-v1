@@ -5,6 +5,7 @@ from fastapi import WebSocket
 
 MAX_CONNECTIONS = 500          # hard cap — protects the server from connection floods
 DEBOUNCE_SECONDS = 0.25        # coalesce bursts of writes into one broadcast per resource
+ADMIN_LOGIN = 0                # where emit_to_users reaches the built-in Admin login, which has no staff id
 
 
 class ConnectionManager:
@@ -23,7 +24,7 @@ class ConnectionManager:
         self.last_seen: dict[int, float] = {}
 
     def online_user_ids(self) -> list[int]:
-        return list(self._by_user.keys())
+        return [uid for uid in self._by_user if uid != ADMIN_LOGIN]
 
     def note_last_seen(self, user_id: int) -> None:
         self.last_seen[int(user_id)] = time.time()
@@ -146,6 +147,12 @@ def emit(event_type: str, payload: dict | None = None) -> None:
     if _loop is None or not _loop.is_running():
         return
     _loop.call_soon_threadsafe(manager.emit_soon, event_type, payload)
+
+
+def announce(resource: str) -> None:
+    """"This changed", for changes that don't come from a request (the background
+    workers), or that a request makes to another resource. Open pages reload it."""
+    emit("data_changed", {"resource": resource, "path": f"/{resource}"})
 
 
 def emit_to_users(user_ids, event_type: str, payload: dict | None = None) -> None:

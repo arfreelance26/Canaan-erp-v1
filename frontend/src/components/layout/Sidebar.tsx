@@ -1,6 +1,6 @@
 "use client";
 
-import { setVisibleInterval } from "@/lib/visible-interval";
+import { useLiveRefresh } from "@/hooks/useAutoRefresh";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -56,6 +56,9 @@ type SidebarProps = {
   locked?: boolean;
 };
 
+
+/** What can change someone's unread count. "chat_synced": they read or wrote on another screen. */
+const CHAT_EVENTS = ["chat_message", "chat_message_updated", "chat_message_deleted", "chat_conversation_created", "chat_conversation_updated", "chat_synced"];
 
 export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHoverChange, locked }: SidebarProps) {
   const pathname = usePathname();
@@ -121,6 +124,14 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
   useEffect(() => { refreshRejectedMaintenanceRequests(); }, [refreshRejectedMaintenanceRequests]);
   useWebSocketEvent("maintenance_request_updated", refreshRejectedMaintenanceRequests);
 
+  // The approval counts also catch up after the live connection was down.
+  useLiveRefresh(() => {
+    refreshPendingEditApprovals();
+    refreshPendingDeletionApprovals();
+    refreshPendingMaintenanceApprovals();
+    refreshRejectedMaintenanceRequests();
+  }, 20_000, { only: ["edit-approvals", "deletion-approvals", "maintenance-requests"] });
+
   useWebSocketEvent("edit_approval_created", refreshPendingEditApprovals);
   useWebSocketEvent("edit_approval_updated", refreshPendingEditApprovals);
   useWebSocketEvent("deletion_approval_created", refreshPendingDeletionApprovals);
@@ -128,11 +139,8 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
 
   // Canaan Chat — total unread messages across every conversation. Chat isn't
   // covered by the generic "data_changed" realtime channel (it's exempted —
-  // see main.py), and reading a thread happens via mark-read calls that don't
-  // themselves emit a WS event, so this refreshes on the chat-specific events
-  // that DO fire (new/edited/deleted messages, conversations appearing), plus
-  // whenever the route changes (covers leaving /connect/chat after reading),
-  // plus a light poll as a final fallback.
+  // see main.py), so this refreshes on the chat's own events and when the route changes
+  // (covers leaving /connect/chat after reading).
   const [chatUnread, setChatUnread] = useState(0);
   const refreshChatUnread = useCallback(() => {
     chatApi
@@ -150,15 +158,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
     return () => clearTimeout(t);
   }, [pathname, refreshChatUnread]);
 
-  useEffect(() => {
-    return setVisibleInterval(refreshChatUnread, 20000);
-  }, [refreshChatUnread]);
-
-  useWebSocketEvent("chat_message", refreshChatUnread);
-  useWebSocketEvent("chat_message_updated", refreshChatUnread);
-  useWebSocketEvent("chat_message_deleted", refreshChatUnread);
-  useWebSocketEvent("chat_conversation_created", refreshChatUnread);
-  useWebSocketEvent("chat_conversation_updated", refreshChatUnread);
+  useLiveRefresh(refreshChatUnread, 20_000, { only: [], on: CHAT_EVENTS });
 
   // Payment Requests — count of notes peer-approved but still awaiting an
   // Accounts/Admin decision (the page's "Pending" bucket: paymentStatus
@@ -187,15 +187,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
     return () => clearTimeout(t);
   }, [pathname, refreshPendingPaymentRequests]);
 
-  useEffect(() => {
-    return setVisibleInterval(refreshPendingPaymentRequests, 20000);
-  }, [refreshPendingPaymentRequests]);
-
-  // A payment note becomes/leaves this bucket only via chat events (peer
-  // approves/rejects in Canaan Chat) — there's no dedicated payment-request
-  // WS event, so reuse the same chat message events chatUnread listens to.
-  useWebSocketEvent("chat_message", refreshPendingPaymentRequests);
-  useWebSocketEvent("chat_message_updated", refreshPendingPaymentRequests);
+  useLiveRefresh(refreshPendingPaymentRequests, 20_000, { only: ["payment-requests"] });
 
   // Document Movement: documents waiting for this person (confirm you got them,
   // confirm they came back, or late going back). Everyone but the Auditor.
@@ -209,8 +201,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose, onHove
     const t = setTimeout(refreshDocMoves, 400);
     return () => clearTimeout(t);
   }, [pathname, refreshDocMoves]);
-  useEffect(() => setVisibleInterval(refreshDocMoves, 30000), [refreshDocMoves]);
-  useWebSocketEvent("document_movement_updated", refreshDocMoves);
+  useLiveRefresh(refreshDocMoves, 30_000, { only: ["document-movements"] });
 
   const badgeFor = (href: string): number => {
     if (href === "/connect/document-movement") return docMoveCount;

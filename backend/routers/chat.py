@@ -55,9 +55,18 @@ from chat_crypto import (
 )
 from database import get_db
 from security import TokenUser, decode_token, get_current_user
-from websocket_manager import emit_to_users, manager
+from websocket_manager import announce, emit_to_users, manager
 
-router = APIRouter(prefix="/chat", tags=["Chat"])
+
+def _tell_own_screens(request: Request, current_user: TokenUser = Depends(get_current_user)):
+    """What a person sends or reads shows on their other tabs and devices too: the
+    chat's own events go to the others in the conversation only."""
+    yield
+    if request.method != "GET" and not request.url.path.endswith("/typing") and current_user.id is not None:
+        emit_to_users([current_user.id], "chat_synced", {})
+
+
+router = APIRouter(prefix="/chat", tags=["Chat"], dependencies=[Depends(_tell_own_screens)])
 
 MAX_PAGE_SIZE = 100
 # How many text messages the "Links" tab will decrypt-and-scan per request
@@ -705,6 +714,8 @@ def _commit_new_message(
     db.refresh(msg)
 
     out = _message_out(msg)
+    if msg.content_type == "payment":
+        announce("payment-requests")
     recipients = [p for p in _participant_ids(db, conversation_id) if p != me]
     if recipients:
         emit_to_users(recipients, "chat_message", out.model_dump(mode="json"))
@@ -1168,6 +1179,7 @@ def set_payment_status(
     db.refresh(msg)
 
     out = _message_out(msg)
+    announce("payment-requests")        # Accounts, who isn't in the conversation, sees it there
     recipients = [p for p in _participant_ids(db, msg.conversation_id) if p != me]
     if recipients:
         emit_to_users(recipients, "chat_message_updated", out.model_dump(mode="json"))

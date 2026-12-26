@@ -12,7 +12,7 @@ import { showError } from "@/lib/feedback";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { cn } from "@/lib/utils";
 import { COST_INPUT_RESOURCES, onRevalidated } from "@/lib/api-cache";
-import { usePollWhenOffline } from "@/hooks/usePollWhenOffline";
+import { useLiveRefresh } from "@/hooks/useAutoRefresh";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PagedTbody } from "@/components/ui/PagedTbody";
@@ -917,7 +917,7 @@ export default function CustomerProfitabilityPage() {
   // A background cache refresh found newer figures → show them; and a backup
   // refresh while the live connection is down.
   useEffect(() => onRevalidated(() => setRefreshKey((k) => k + 1)), []);
-  usePollWhenOffline(() => setRefreshKey((k) => k + 1));
+  useLiveRefresh(() => setRefreshKey((k) => k + 1), 30_000, { only: [], waitWhileEditing: true });
 
   if (loading) {
     return (

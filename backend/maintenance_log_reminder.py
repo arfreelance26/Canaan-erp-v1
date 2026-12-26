@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, selectinload
 import models
 from activity_tracker import _IST, day_bounds_utc, today_ist
 from database import SessionLocal
+from websocket_manager import announce
 
 log = logging.getLogger("maintenance_log_reminder")
 INTERVAL_SECONDS = 300
@@ -66,6 +67,7 @@ def check(db: Session, now_ist: datetime | None = None) -> int:
             target_roles=ROLES, created_by="System", created_by_role="System",
         ))
         db.commit()
+        announce("notifications")
         return len(waiting)
     finally:
         db.execute(text("SELECT RELEASE_LOCK('maintenance_note_reminder')"))

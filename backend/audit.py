@@ -15,6 +15,7 @@ from typing import Optional
 from fastapi import Request
 
 from database import SessionLocal
+from websocket_manager import emit
 import models
 
 logger = logging.getLogger("canaan.audit")
@@ -68,6 +69,7 @@ def record_audit(
             detail=(detail[:1000] if detail else None),
         ))
         db.commit()
+        emit("audit_updated")          # an open Security page reloads; nothing about the event is sent
     except Exception:  # noqa: BLE001 — auditing must never break the request path
         db.rollback()
         logger.exception("Failed to persist audit row for event=%s", event)

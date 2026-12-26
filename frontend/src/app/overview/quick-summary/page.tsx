@@ -19,6 +19,7 @@ import { Button } from "@/components/base/buttons/button";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { showError } from "@/lib/feedback";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { setVisibleInterval } from "@/lib/visible-interval";
 import { screenName } from "@/lib/screen-names";
 import { cn } from "@/lib/utils";
@@ -125,7 +126,7 @@ export default function QuickSummaryPage() {
   useEffect(() => {
     if (!isAllowed || !user) return;
     void load(true);
-    const stopData = setVisibleInterval(() => void load(), REFRESH_MS);
+    const stopData = setLiveRefresh(() => void load(), REFRESH_MS, { gapMs: 10_000 });
     // "12 min ago" keeps moving between loads.
     const stopClock = setVisibleInterval(() => setNow(Date.now()), 30_000);
     return () => {

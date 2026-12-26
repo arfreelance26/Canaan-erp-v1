@@ -1,6 +1,6 @@
 "use client";
 
-import { setVisibleInterval } from "@/lib/visible-interval";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { sameOr } from "@/lib/same";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode, useMemo } from "react";
 import { usePathname } from "next/navigation";
@@ -60,7 +60,7 @@ export function BirthdayProvider({ children }: { children: ReactNode }) {
       .then((r) => { if (!cancelled) { setInfo((p) => sameOr(p, r)); setHidden(readHidden(uid, r.date)); } })
       .catch(() => {});
     load();
-    const stop = setVisibleInterval(load, REFRESH_MS);
+    const stop = setLiveRefresh(load, REFRESH_MS, { only: ["celebrations", "settings", "staff", "drivers"] });
     window.addEventListener("focus", load);
     window.addEventListener(PREVIEW_EVENT, load);
     return () => {

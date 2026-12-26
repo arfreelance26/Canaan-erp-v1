@@ -23,6 +23,7 @@ import models
 import work_report
 from routers.compliance_records import DOCS
 from routers.dashboard import ACTIVE_TRIP_STATUSES, awaiting_sheet_query, pending_invoice_query
+from websocket_manager import announce
 
 log = logging.getLogger("canaan.app")
 
@@ -725,6 +726,8 @@ def ensure_saved(db: Session, now: datetime | None = None) -> dict | None:
             target_roles="Admin", created_by="System", created_by_role="System",
         ))
     db.commit()
+    if inserted:
+        announce("notifications")
     return _saved(db, day)
 
 

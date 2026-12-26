@@ -74,9 +74,8 @@ def send_summon(
     db.commit()
     db.refresh(row)
 
-    # Instant delivery where WebSockets work (local dev). Production (cPanel/
-    # Passenger) can't carry WebSockets, so recipients also poll /inbox below —
-    # the id lets the browser show each invite once even if both paths fire.
+    # Instant. A browser whose live connection is or was down reads /inbox below;
+    # the id lets it show each invite once even if both paths fire.
     emit_to_users(recipients, "room_summon", {
         "id": row.id,
         "summonedByName": current_user.name,
@@ -96,8 +95,8 @@ def my_inbox(
     db: Session = Depends(get_db),
     current_user: TokenUser = Depends(get_current_user),
 ):
-    """Invites addressed to the caller that they haven't seen yet — polled by
-    RoomSummonListener, since the WebSocket push never arrives in production.
+    """Invites addressed to the caller that they haven't seen yet, for
+    RoomSummonListener when the live push may have been missed.
 
     Only the last 10 minutes are considered: an invite is a "come now" request,
     so one that sat unseen longer than that is stale. With no after_id (first

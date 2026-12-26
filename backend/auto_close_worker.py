@@ -7,6 +7,7 @@ import time
 import settings_store
 from database import SessionLocal
 from routers.attendance import auto_close_expired_shifts
+from websocket_manager import announce
 
 log = logging.getLogger("auto_close_shifts")
 INTERVAL_SECONDS = 600
@@ -39,6 +40,7 @@ def _loop() -> None:
             if settings_store.auto_close_shifts_enabled(db):
                 closed = auto_close_expired_shifts(db)
                 if closed:
+                    announce("attendance")
                     log.info("Auto-closed %d staff shift(s)", closed)
         except Exception:
             log.exception("Auto-closing staff shifts failed; will retry in %d seconds", INTERVAL_SECONDS)

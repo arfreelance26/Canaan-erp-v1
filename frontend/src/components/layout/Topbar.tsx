@@ -1,7 +1,7 @@
 "use client";
 
 import { sameOr } from "@/lib/same";
-import { setVisibleInterval } from "@/lib/visible-interval";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { useState, useRef, useEffect, useCallback, memo } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -418,7 +418,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
 
   useEffect(() => {
     loadMaintRequests();
-    return setVisibleInterval(loadMaintRequests, 20000);
+    return setLiveRefresh(loadMaintRequests, 20_000, { only: ["maintenance-requests", "maintenance-jobs", "maintenance", "trips"] });
   }, [loadMaintRequests]);
 
   // Decided (Approved/Rejected) edit/deletion requests THIS user raised that
@@ -480,7 +480,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
 
   useEffect(() => {
     loadMyDecidedRequests();
-    return setVisibleInterval(loadMyDecidedRequests, 20000);
+    return setLiveRefresh(loadMyDecidedRequests, 20_000, { only: ["edit-approvals", "deletion-approvals", "maintenance-requests", "trips"] });
   }, [loadMyDecidedRequests]);
 
   const loadMyWaitingJobs = useCallback(() => {
@@ -489,7 +489,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
   }, [user?.id]);
   useEffect(() => {
     loadMyWaitingJobs();
-    return setVisibleInterval(loadMyWaitingJobs, 60_000);
+    return setLiveRefresh(loadMyWaitingJobs, 60_000, { only: ["maintenance-requests", "maintenance-jobs", "maintenance", "trips"] });
   }, [loadMyWaitingJobs]);
 
   const canMoveDocs = user != null && user.softwareDesignation !== "Auditor";
@@ -499,9 +499,8 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
   }, [canMoveDocs]);
   useEffect(() => {
     loadDocMoves();
-    return setVisibleInterval(loadDocMoves, 60_000);
+    return setLiveRefresh(loadDocMoves, 60_000, { only: ["document-movements"] });
   }, [loadDocMoves]);
-  useWebSocketEvent("document_movement_updated", () => loadDocMoves());
 
   const canFixSentBack = isAdmin || isMaintenance;
   const loadSentBack = useCallback(() => {
@@ -510,7 +509,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
   }, [canFixSentBack]);
   useEffect(() => {
     loadSentBack();
-    return setVisibleInterval(loadSentBack, 60_000);
+    return setLiveRefresh(loadSentBack, 60_000, { only: ["maintenance-requests", "maintenance-jobs", "maintenance", "trips"] });
   }, [loadSentBack]);
 
   // In-trip repairs sent back from Verify Trip and sent again by Maintenance:
@@ -522,7 +521,7 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
   }, [canVerifyInTrip]);
   useEffect(() => {
     loadResent();
-    return setVisibleInterval(loadResent, 60_000);
+    return setLiveRefresh(loadResent, 60_000, { only: ["maintenance-requests", "maintenance-jobs", "maintenance", "trips"] });
   }, [loadResent]);
   useWebSocketEvent("trip_updated", () => { loadSentBack(); loadResent(); });
   useWebSocketEvent("in_trip_resent", (payload) => {
@@ -549,15 +548,17 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
   useEffect(() => {
     if (!isAdmin && !isFleetManager) return;
     if (isAdmin) {
-      attendanceApi.listLeaveRequests("Pending").then(setLeaveRequests).catch(() => {});
+      const loadLeaveRequests = () => { attendanceApi.listLeaveRequests("Pending").then(setLeaveRequests).catch(() => {}); };
+      loadLeaveRequests();
+      const stopLeave = setLiveRefresh(loadLeaveRequests, 20_000, { only: ["attendance"] });
       loadDeletionRequests();
-      const stopDel = setVisibleInterval(loadDeletionRequests, 5000);
+      const stopDel = setLiveRefresh(loadDeletionRequests, 5000, { only: ["deletion-approvals"] });
       loadEditRequests();
-      const stopEdit = setVisibleInterval(loadEditRequests, 5000);
-      return () => { stopDel(); stopEdit(); };
+      const stopEdit = setLiveRefresh(loadEditRequests, 5000, { only: ["edit-approvals"] });
+      return () => { stopLeave(); stopDel(); stopEdit(); };
     }
     loadEditRequests();
-    return setVisibleInterval(loadEditRequests, 5000);
+    return setLiveRefresh(loadEditRequests, 5000, { only: ["edit-approvals"] });
   }, [isAdmin, isFleetManager, loadEditRequests, loadDeletionRequests]);
 
   // New leave request submitted by any staff — add immediately

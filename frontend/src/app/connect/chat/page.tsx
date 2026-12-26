@@ -11,7 +11,7 @@ import { Avatar, getInitials, formatTime, senderColor } from "@/components/chat/
 import type { ChatConversation, ChatConversationDetail, ChatMember, ChatMessage } from "@/types/chat";
 import { useAuth } from "@/context/AuthContext";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
-import { useWebSocket } from "@/context/WebSocketContext";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { showError, confirmAction } from "@/lib/feedback";
 
@@ -1110,8 +1110,6 @@ export default function CanaanChatPage() {
   );
 
   // -- realtime -------------------------------------------------------------
-  const { isConnected: isWsConnected } = useWebSocket();
-
   useWebSocketEvent("chat_message", (payload) => {
     const incoming = toChatMessage(payload);
 
@@ -1216,27 +1214,14 @@ export default function CanaanChatPage() {
     if ((payload as { resource?: string }).resource === "staff") refreshContacts();
   });
 
-  // -- polling fallback ------------------------------------------------------
-  // Chat's live updates ride on WebSocket events, but this host (cPanel/
-  // Passenger) can't proxy WS upgrades, so without a fallback new messages
-  // never arrive until the page is reloaded. Poll every 4s — the same cadence
-  // as the rest of the app (useAutoRefresh) — reconciling by id so nothing
+  // -- catching up ----------------------------------------------------------
+  // Messages arrive as events (handlers above). This reads what they can't
+  // bring: what was missed while the live connection was down, and what this
+  // person did on another screen ("chat_synced"). It merges by id, so nothing
   // flickers, the scroll position isn't yanked, and the message input (which
-  // holds its own state) is never touched. Idempotent, so it's harmless if
-  // WebSockets are ever restored.
+  // holds its own state) is never touched. Every 2 s while the connection is down.
   useEffect(() => {
-    const POLL_MS = 2000;
-    // While the live connection is open, new / edited / deleted messages arrive
-    // as events (handlers above), so this is only a safety net: every 5th tick
-    // (10 s) instead of every 2 s. With no connection it polls every 2 s as before.
-    const CONNECTED_EVERY = 5;
-    let tick = 0;
-
-    const poll = () => {
-      if (typeof document !== "undefined" && document.hidden) return; // skip background tabs
-      tick += 1;
-      if (isWsConnected() && tick % CONNECTED_EVERY !== 0) return;
-
+    const catchUp = () => {
       // 1) Conversation list — new threads, unread counts, ordering.
       chatApi
         .listConversations()
@@ -1283,9 +1268,8 @@ export default function CanaanChatPage() {
         .catch(() => {});
     };
 
-    const id = setInterval(poll, POLL_MS);
-    return () => clearInterval(id);
-  }, [markMessageFresh, isWsConnected]);
+    return setLiveRefresh(catchUp, 2_000, { only: [], on: ["chat_synced"] });
+  }, [markMessageFresh]);
 
   // -- derived --------------------------------------------------------------
   // Group message avatars: sender staff id -> profile photo, from the contact

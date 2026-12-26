@@ -297,12 +297,12 @@ _admin_ids_at = 0.0
 
 def _notify_admins() -> None:
     """Tell open Activity Log pages (Admin only) that new events landed, so
-    they refetch right away instead of waiting for their fallback poll. Only
+    they refetch right away. Only
     sent when real events were written — GET read-counts tick constantly from
     background polling and would turn this into a 3-second heartbeat."""
     global _admin_ids, _admin_ids_at
     try:
-        from websocket_manager import emit_to_users
+        from websocket_manager import ADMIN_LOGIN, emit_to_users
         now = time.monotonic()
         if now - _admin_ids_at > 60:
             db = SessionLocal()
@@ -316,8 +316,7 @@ def _notify_admins() -> None:
                 _admin_ids_at = now
             finally:
                 db.close()
-        if _admin_ids:
-            emit_to_users(_admin_ids, "activity_updated", {})
+        emit_to_users([ADMIN_LOGIN, *_admin_ids], "activity_updated", {})
     except Exception:
         log.exception("activity admin notify failed")
 

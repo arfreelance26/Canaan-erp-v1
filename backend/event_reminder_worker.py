@@ -12,10 +12,13 @@ from datetime import datetime, timezone
 
 import models
 from database import SessionLocal
-from websocket_manager import emit_to_users
+from websocket_manager import announce, emit_to_users
 
 log = logging.getLogger("event_reminders")
 INTERVAL_SECONDS = 30
+# Pages reload what changes by the clock alone (a new day, a document now overdue)
+# when told that time has passed, instead of each asking again and again.
+CLOCK_SECONDS = 15 * 60
 _started_lock = threading.Lock()
 _thread: threading.Thread | None = None
 
@@ -63,10 +66,14 @@ def _tick() -> None:
 
 
 def _loop() -> None:
+    quarter = time.time() // CLOCK_SECONDS
     while True:
         time.sleep(INTERVAL_SECONDS)
         try:
             _tick()
+            if (now := time.time() // CLOCK_SECONDS) != quarter:
+                quarter = now
+                announce("clock")
         except Exception:
             log.exception("Event reminder loop failed; will retry")
 

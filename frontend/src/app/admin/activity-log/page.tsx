@@ -1,6 +1,6 @@
 "use client";
 
-import { setVisibleInterval } from "@/lib/visible-interval";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { sameOr } from "@/lib/same";
 import { useRouter } from "next/navigation";
@@ -419,7 +419,7 @@ export default function ActivityLogPage() {
 
   useEffect(() => {
     if (!liveActive) return;
-    return setVisibleInterval(() => liveRef.current.refreshLive(), FALLBACK_POLL_MS);
+    return setLiveRefresh(() => liveRef.current.refreshLive(), FALLBACK_POLL_MS, { only: [] });
   }, [liveActive]);
 
   useEffect(() => () => {

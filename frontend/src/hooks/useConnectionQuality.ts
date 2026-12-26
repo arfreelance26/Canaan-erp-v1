@@ -2,12 +2,13 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useNetwork } from "react-haiku";
+import { isRealtimeConnected, measureRealtime } from "@/lib/realtime";
 
 /**
  * Live connection quality for the Topbar's internet status pill.
  *
- * - Server reply: pings the API's public "/" health check (tiny JSON, no DB)
- *   every 10s, or every 3s while the details panel is open. Skipped while the
+ * - Server reply: a ping over the live connection, or while that is down the
+ *   API's public "/" health check (tiny JSON, no DB), every 10s, or every 3s while the details panel is open. Skipped while the
  *   tab is hidden; re-checked as soon as it's shown again or goes online.
  * - Download speed: fetches /speedtest.bin (256 KB of random bytes, so it
  *   can't be compressed) from the frontend host — ONLY while the panel is
@@ -76,10 +77,17 @@ export function useConnectionQuality(live = false) {
       if (!visible()) return;
       const t0 = performance.now();
       try {
-        const r = await fetch(HEALTH_URL, { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
-        if (!r.ok) throw new Error(String(r.status));
+        // Over the live connection when it's open: no request at all.
+        let ms: number;
+        if (isRealtimeConnected()) {
+          ms = await measureRealtime();
+        } else {
+          const r = await fetch(HEALTH_URL, { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
+          if (!r.ok) throw new Error(String(r.status));
+          ms = Math.round(performance.now() - t0);
+        }
         if (stopped) return;
-        setSamples((s) => [...s, Math.round(performance.now() - t0)].slice(-HISTORY));
+        setSamples((s) => [...s, ms].slice(-HISTORY));
         setFails(0);
       } catch {
         if (stopped) return;

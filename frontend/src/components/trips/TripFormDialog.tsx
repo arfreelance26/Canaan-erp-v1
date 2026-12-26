@@ -40,6 +40,7 @@ import { confirmJourneyBreak } from "@/lib/journey";
 import { todayIst } from "@/lib/format-date";
 import { useFormDraft, clearFormDraft } from "@/hooks/useFormDraft";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { onRevalidated } from "@/lib/api-cache";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { cn } from "@/lib/utils";
@@ -1258,10 +1259,10 @@ export function TripFormDialog({
   useEffect(() => {
     if (!open || !hasCustomer) return;
     const unsubscribe = onRevalidated(() => refreshPricingRef.current());
-    const timer = window.setInterval(() => refreshPricingRef.current(), 60_000);
+    const stop = setLiveRefresh(() => refreshPricingRef.current(), 60_000, { only: ["customers"] });
     return () => {
       unsubscribe();
-      window.clearInterval(timer);
+      stop();
     };
   }, [open, hasCustomer]);
 

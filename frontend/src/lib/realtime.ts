@@ -1,136 +1,188 @@
 "use client";
 
+import { cacheExpireAll, cacheInvalidate } from "@/lib/api-cache";
+
 /**
- * Singleton WebSocket client for realtime updates.
- * Gives up after MAX_RETRIES consecutive failures (e.g. hosting doesn't support WS).
- * Pages fall back to useAutoRefresh polling automatically.
+ * The one live connection (WebSocket) of this browser tab. Everything live goes
+ * through it: useWebSocketEvent, useAutoRefresh, setLiveRefresh.
+ *
+ * It never gives up: after a drop it tries again, soon at first and then at most
+ * once a minute, and at once when the network or the tab comes back. A line that
+ * died without closing (laptop sleep, Wi-Fi change) is found by a ping without an
+ * answer. After a drop, listeners get RECONNECTED, since what happened meanwhile
+ * was missed.
  */
 
-type RealtimeEvent = { type: string; payload: Record<string, unknown> };
+type Payload = Record<string, unknown>;
+type RealtimeEvent = { type: string; payload: Payload };
 type Listener = (event: RealtimeEvent) => void;
 
-const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
-const WS_URL = API_URL.replace(/^http/, "ws") + "/ws";
+/** Not from the server: the connection is back after a drop, so catch up. */
+export const RECONNECTED = "reconnected";
 
-const RECONNECT_MIN_MS = 1000;
-const RECONNECT_MAX_MS = 30000;
-const MAX_RETRIES = 5;
-const HEARTBEAT_MS = 30000;
+const WS_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "").replace(/^http/, "ws") + "/ws";
+const RETRY_MIN_MS = 1_000;
+const RETRY_MAX_MS = 60_000;
+/** Up for less than this, it wasn't really up: keep waiting longer between tries. */
+const STEADY_MS = 10_000;
+const OPEN_TIMEOUT_MS = 15_000;
+const PING_EVERY_MS = 25_000;
+const PONG_TIMEOUT_MS = 10_000;
 
+const listeners = new Set<Listener>();
 let socket: WebSocket | null = null;
-const listeners: Set<Listener> = new Set();
-let reconnectDelay = RECONNECT_MIN_MS;
-let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-let connected = false;
-let failCount = 0;
+let token: string | null = null;
+let tries = 0;
+let openedAt = 0;
+/** Something may have been missed: set by a drop, or when the first try failed. */
+let missed = false;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let openTimer: ReturnType<typeof setTimeout> | undefined;
+let pingTimer: ReturnType<typeof setInterval> | undefined;
+let pongTimer: ReturnType<typeof setTimeout> | undefined;
+let pingSentAt = 0;
+let pongWaiters: { resolve: (ms: number) => void; reject: (e: Error) => void }[] = [];
 
-function getToken(): string | null {
+function tell(event: RealtimeEvent) {
+  for (const fn of Array.from(listeners)) {
+    try {
+      fn(event);
+    } catch {
+      /* one bad listener shouldn't break the rest */
+    }
+  }
+}
+
+/** Lets go of the socket without waiting for its close: on a dead line that takes minutes. */
+function drop() {
+  clearTimeout(openTimer);
+  clearTimeout(pongTimer);
+  clearInterval(pingTimer);
+  pongTimer = undefined;
+  const old = socket;
+  socket = null;
+  if (old) {
+    old.onopen = old.onmessage = old.onclose = old.onerror = null;
+    old.close();
+  }
+  const waiting = pongWaiters;
+  pongWaiters = [];
+  waiting.forEach((w) => w.reject(new Error("The live connection dropped.")));
+}
+
+function lost() {
+  tries = openedAt && Date.now() - openedAt > STEADY_MS ? 0 : tries + 1;
+  openedAt = 0;
+  missed = true;
+  drop();
+  if (!token) return;
+  clearTimeout(retryTimer);
+  // Spread out, so a server restart isn't followed by everyone at the same moment.
+  const wait = Math.min(RETRY_MIN_MS * 2 ** tries, RETRY_MAX_MS);
+  retryTimer = setTimeout(connect, wait * (0.5 + Math.random() / 2));
+}
+
+function ping() {
+  if (socket?.readyState !== WebSocket.OPEN || pongTimer) return;
+  pingSentAt = performance.now();
+  pongTimer = setTimeout(lost, PONG_TIMEOUT_MS);
+  socket.send("ping");
+}
+
+function received(raw: string) {
+  let event: RealtimeEvent;
   try {
-    const stored = localStorage.getItem("canaan_erp_user");
-    return stored ? (JSON.parse(stored).token ?? null) : null;
+    event = JSON.parse(raw) as RealtimeEvent;
   } catch {
-    return null;
+    return;
   }
-}
-
-function cleanup() {
-  if (heartbeatTimer) {
-    clearInterval(heartbeatTimer);
-    heartbeatTimer = null;
+  if (event.type === "pong") {
+    clearTimeout(pongTimer);
+    pongTimer = undefined;
+    const ms = Math.round(performance.now() - pingSentAt);
+    const waiting = pongWaiters;
+    pongWaiters = [];
+    waiting.forEach((w) => w.resolve(ms));
+    return;
   }
-  connected = false;
-}
-
-function scheduleReconnect() {
-  if (reconnectTimer) return;
-  failCount += 1;
-  if (failCount > MAX_RETRIES) return; // server doesn't support WS — give up, polling takes over
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    connect();
-  }, reconnectDelay);
-  reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+  // Someone saved something. Forget this browser's copy of it, and have the rest
+  // checked again when next read (closing a trip also changes its truck), before
+  // any page reloads.
+  const resource = event.payload?.resource;
+  if (event.type === "data_changed" && typeof resource === "string" && resource) {
+    cacheInvalidate(`/${resource}`);
+    cacheExpireAll();
+  }
+  tell({ type: event.type, payload: event.payload ?? {} });
 }
 
 function connect() {
-  if (typeof window === "undefined") return;
-  if (process.env.NEXT_PUBLIC_DISABLE_WEBSOCKET === "true") return;
-  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
-  const token = getToken();
-  if (!token) {
-    // Not logged in yet — retry later (login page, or rehydration in flight)
-    scheduleReconnect();
-    return;
-  }
-
+  clearTimeout(retryTimer);
+  if (typeof window === "undefined" || !token || socket) return;
+  let ws: WebSocket;
   try {
-    socket = new WebSocket(`${WS_URL}?token=${encodeURIComponent(token)}`);
+    ws = new WebSocket(`${WS_URL}?token=${encodeURIComponent(token)}`);
   } catch {
-    scheduleReconnect();
+    lost();
     return;
   }
-
-  socket.onopen = () => {
-    connected = true;
-    reconnectDelay = RECONNECT_MIN_MS;
-    failCount = 0;
-    heartbeatTimer = setInterval(() => {
-      if (socket?.readyState === WebSocket.OPEN) socket.send("ping");
-    }, HEARTBEAT_MS);
+  socket = ws;
+  openTimer = setTimeout(lost, OPEN_TIMEOUT_MS);
+  ws.onopen = () => {
+    clearTimeout(openTimer);
+    openedAt = Date.now();
+    pingTimer = setInterval(ping, PING_EVERY_MS);
+    if (!missed) return;
+    missed = false;
+    cacheExpireAll();
+    tell({ type: RECONNECTED, payload: {} });
   };
-
-  socket.onmessage = (e) => {
-    try {
-      const event = JSON.parse(e.data) as RealtimeEvent;
-      if (event.type === "pong") return;
-      listeners.forEach((fn) => {
-        try {
-          fn(event);
-        } catch {
-          /* one bad listener shouldn't break the rest */
-        }
-      });
-    } catch {
-      /* ignore malformed frames */
-    }
-  };
-
-  socket.onclose = () => {
-    cleanup();
-    socket = null;
-    // 4001 = session expired (server-initiated); 1008 = bad token.
-    // Reconnect anyway — getToken() picks up a fresh token after re-login.
-    scheduleReconnect();
-  };
-
-  socket.onerror = () => {
-    socket?.close();
-  };
+  ws.onmessage = (e) => received(String(e.data));
+  ws.onclose = lost;
 }
 
-/** Subscribe to realtime events. Returns an unsubscribe function. */
+/** The network or the tab is back: check the line now, or try again without waiting. */
+function wake() {
+  if (!token || document.visibilityState === "hidden") return;
+  if (socket) ping();
+  else connect();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("online", wake);
+  document.addEventListener("visibilitychange", wake);
+}
+
+/** Connects as the signed-in person; null signs out. A renewed login replaces the
+ *  connection, because the server closes it when its token runs out. */
+export function setRealtimeToken(next: string | null): void {
+  if (next === token) return;
+  // Someone else's session has nothing to catch up on; a renewed one has the moment in between.
+  missed = !!token && !!next;
+  token = next;
+  tries = 0;
+  openedAt = 0;
+  clearTimeout(retryTimer);
+  drop();
+  connect();
+}
+
+/** Listen to every live event. Returns the function that stops it. */
 export function subscribeRealtime(listener: Listener): () => void {
   listeners.add(listener);
-  connect(); // lazy-connect on first subscriber
-  return () => {
-    listeners.delete(listener);
-  };
+  return () => { listeners.delete(listener); };
 }
 
-/** True when the socket is currently open. */
+/** True while the live connection is open. */
 export function isRealtimeConnected(): boolean {
-  return connected;
+  return socket?.readyState === WebSocket.OPEN;
 }
 
-/** Force-close (e.g. on logout) so the next login reconnects with the new token. */
-export function disconnectRealtime(): void {
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-  cleanup();
-  socket?.close();
-  socket = null;
-  reconnectDelay = RECONNECT_MIN_MS;
+/** How long the server takes to answer over the live connection, in ms. */
+export function measureRealtime(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    if (!isRealtimeConnected()) return reject(new Error("Not connected."));
+    pongWaiters.push({ resolve, reject });
+    ping();
+  });
 }

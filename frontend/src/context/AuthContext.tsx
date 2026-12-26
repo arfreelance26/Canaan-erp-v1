@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useRouter, usePathname } from "next/navigation";
-import { disconnectRealtime } from "@/lib/realtime";
+import { setRealtimeToken } from "@/lib/realtime";
 import { cacheClear } from "@/lib/api-cache";
 import { greetingUserKey, markLoginGreeting } from "@/lib/greetings";
 
@@ -231,7 +231,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     } catch {}
     localStorage.removeItem(STORAGE_KEY);
-    disconnectRealtime();
+    setRealtimeToken(null);
     cacheClear();
     setUser(null);
     router.replace("/login");

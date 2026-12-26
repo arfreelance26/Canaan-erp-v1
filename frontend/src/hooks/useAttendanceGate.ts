@@ -1,9 +1,8 @@
 "use client";
 
-import { setVisibleInterval } from "@/lib/visible-interval";
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
+import { useLiveRefresh } from "@/hooks/useAutoRefresh";
 import { securityApi, attendanceApi } from "@/lib/api";
 import { todayIst } from "@/lib/format-date";
 
@@ -61,19 +60,15 @@ export function useAttendanceGate() {
   // Marking attendance is a POST to /attendance/staff, which broadcasts
   // data_changed with resource "attendance" — refresh on it so the lock
   // lifts the instant they mark, no reload needed.
-  useWebSocketEvent("data_changed", (payload) => {
-    if ((payload as { resource?: string }).resource === "attendance") refreshMarked();
-  });
+  // While the live connection is down it re-checks every 10 s, so nobody stays
+  // locked after marking.
+  useLiveRefresh(refreshMarked, 10_000, { only: ["attendance"] });
 
-  // …but don't rely on the socket alone: if it's down (weak network, laptop
-  // woke from sleep) the person would stay locked after marking until a
-  // reload. While still unmarked, re-check every 10s and whenever the tab
-  // regains focus.
+  // While still unmarked, also re-check whenever the tab regains focus.
   useEffect(() => {
     if (marked !== false) return;
-    const stop = setVisibleInterval(refreshMarked, 10_000);
     window.addEventListener("focus", refreshMarked);
-    return () => { stop(); window.removeEventListener("focus", refreshMarked); };
+    return () => window.removeEventListener("focus", refreshMarked);
   }, [marked, refreshMarked]);
 
   const isAdmin = user?.softwareDesignation === "Admin";

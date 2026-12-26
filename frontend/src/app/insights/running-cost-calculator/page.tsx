@@ -10,7 +10,7 @@ import { tyreRangeConfigApi, tyreLayoutTypeConfigApi, tyreApi, trucksApi, runnin
 import { formatDate } from "@/lib/format-date";
 import { onRevalidated, COST_INPUT_RESOURCES } from "@/lib/api-cache";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
-import { usePollWhenOffline } from "@/hooks/usePollWhenOffline";
+import { useLiveRefresh } from "@/hooks/useAutoRefresh";
 import type { EmiRecord } from "@/types/finance";
 import { RiResetLeftLine as ReplayIcon, RiRecordCircleLine as CircleDot, RiArrowDownSLine as ChevronDown, RiDropLine as Droplets, RiGasStationLine as Fuel, RiDashboard3Line as Gauge, RiTruckLine as TruckIcon, RiInformationLine as Info, RiCloseLine as X, RiAddLine as Plus, RiBookOpenLine as BookOpen, RiCheckboxCircleLine as CheckCircle2, RiArrowRightLine as ArrowRight, RiEyeLine as Eye, RiLoader4Line as Loader2 } from "@remixicon/react";
 import type { Truck } from "@/types/truck";
@@ -2441,7 +2441,7 @@ export default function RunningCostCalculatorPage() {
     if (COST_INPUT_RESOURCES.has(String((payload as { resource?: unknown })?.resource ?? ""))) scheduleReload();
   });
   useEffect(() => onRevalidated(() => scheduleReload()), []);
-  usePollWhenOffline(() => scheduleReload());
+  useLiveRefresh(() => scheduleReload(), 30_000, { only: [], waitWhileEditing: true });
 
   // Persist per-mode data to localStorage immediately; debounce backend save (all modes).
   // Guard via ref (not state) so dep array size stays constant: skip until fetchAll sets the flag.

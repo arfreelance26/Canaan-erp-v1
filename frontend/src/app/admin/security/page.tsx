@@ -1,6 +1,6 @@
 "use client";
 
-import { setVisibleInterval } from "@/lib/visible-interval";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { useEffect, useState, useCallback } from "react";
 import { RiLockLine as Lock, RiShieldFlashLine as ShieldAlert, RiRefreshLine as RefreshCw, RiTimeLine as Clock, RiUserLine as User, RiGlobalLine as Globe, RiCheckboxCircleLine as CheckCircle2, RiCloseCircleLine as XCircle, RiAlertLine as AlertTriangle, RiArrowLeftSLine as ChevronLeft, RiArrowRightSLine as ChevronRight, RiInformationLine as Info, RiLockUnlockLine as Unlock, RiDownloadLine as Download, RiSearchLine as Search, RiCloseLine as X, RiEyeLine as Eye, RiSmartphoneLine as Smartphone, RiMessage3Line as MessageSquare } from "@remixicon/react";
 import { securityApi, fileUrl, chatOwnerApi, type AuditLogEntry, type LockoutEntry } from "@/lib/api";
@@ -159,7 +159,7 @@ export default function SecurityLogPage() {
     setOwnerViewChatId(null);
   }, [ownerToken]);
 
-  const REFRESH_INTERVAL = 30;
+  const OFFLINE_MS = 30_000;       // how often it checks while the live connection is down
 
   useEffect(() => {
     if (user && user.softwareDesignation !== "Admin") {
@@ -279,10 +279,10 @@ export default function SecurityLogPage() {
   // Auto-refresh every 30 s silently in the background (resting while the tab
   // is hidden; one refresh on coming back if one came due meanwhile).
   useEffect(() => {
-    return setVisibleInterval(() => {
+    return setLiveRefresh(() => {
       void fetchAuditLogs();
       void fetchLockouts();
-    }, REFRESH_INTERVAL * 1000);
+    }, OFFLINE_MS, { only: ["staff", "settings"], on: ["audit_updated"], gapMs: 3_000 });
   }, [fetchAuditLogs, fetchLockouts]);
 
   const totalPages = Math.ceil(auditTotal / PAGE_SIZE);

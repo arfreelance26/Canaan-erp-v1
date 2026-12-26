@@ -315,6 +315,17 @@ function dropWhere(seg: string, drop: (k: string) => boolean) {
   }
 }
 
+/** Nothing kept is trusted as current any more: it can still be shown at once, but
+ *  each value is checked with the server when next read. For a change that may
+ *  reach other records, and after the live connection was down. */
+export function cacheExpireAll() {
+  const old = Date.now() - FRESH_MS - 1;
+  for (const entry of mem.values()) entry.ts = Math.min(entry.ts, old);
+  // GETs under way started before the change: don't join them, nor keep their answer as fresh.
+  for (const seg of new Set(Array.from(inflight.keys(), resourceOf))) generations.set(seg, (generations.get(seg) ?? 0) + 1);
+  inflight.clear();
+}
+
 /** Wipe the entire cache (call on logout / user switch). */
 export function cacheClear() {
   mem.clear();

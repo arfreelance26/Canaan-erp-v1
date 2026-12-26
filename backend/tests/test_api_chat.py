@@ -122,7 +122,7 @@ def _react(api, mid, emoji, **kw):
 def test_reactions_set_change_and_clear(people, direct, monkeypatch):
     A, B = people["A"], people["B"]
     sent = []
-    monkeypatch.setattr("routers.chat.emit_to_users", lambda users, event, data: sent.append((users, event, data)))
+    monkeypatch.setattr("routers.chat.emit_to_users", lambda users, event, data: event == "chat_synced" or sent.append((users, event, data)))
     msg = A.post(f"/chat/conversations/{direct['id']}/messages", json={"text": "React to me"})
     assert msg["reactions"] == []
 

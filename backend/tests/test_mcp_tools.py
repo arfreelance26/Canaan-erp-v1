@@ -290,7 +290,7 @@ def test_nothing_is_written_and_calls_are_audited(claude, db, world, monkeypatch
     import main
     seen = []
     monkeypatch.setattr(activity_tracker, "record_request", lambda *a, **k: seen.append(a))
-    monkeypatch.setattr(main.ws_manager, "emit_soon", lambda *a, **k: seen.append(a))
+    monkeypatch.setattr(main.ws_manager, "emit_soon", lambda *a, **k: a[0] == "audit_updated" or seen.append(a))      # the call is audited
     claude.tool("list_trucks", search="audit-me")
     assert seen == []
     db.rollback()

@@ -1,6 +1,6 @@
 "use client";
 
-import { setVisibleInterval } from "@/lib/visible-interval";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { useAuth } from "@/context/AuthContext";
 import { useEffect, useState } from "react";
 import { trucksApi, fuelLogsApi, driverFuelApi, type FuelLogEditEventRow } from "@/lib/api";
@@ -110,7 +110,7 @@ export default function FuelHistoryPage() {
     fuelLogsApi.listFuelLogs().then(setFuelLogs).catch(() => {});
   }, [logsKey]);
   useEffect(() => {
-    return setVisibleInterval(() => setLogsKey((k) => k + 1), 60_000);
+    return setLiveRefresh(() => setLogsKey((k) => k + 1), 60_000, { only: ["maintenance", "trips", "driver-app", "deletion-approvals"], gapMs: 10_000 });
   }, []);
 
   useAutoRefresh(() => setRefreshKey(k => k + 1), 5000);

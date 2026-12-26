@@ -4,10 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { RiCalendarScheduleLine as CalendarClock } from "@remixicon/react";
 import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
+import { setLiveRefresh } from "@/lib/live-refresh";
 import { useAuth } from "@/context/AuthContext";
 import { eventsApi } from "@/lib/api";
 
-const POLL_MS = 30_000;
+/** How often upcoming meetings are checked while the live connection is down. */
+const OFFLINE_MS = 30_000;
 // A meeting that started longer ago than this isn't announced as "starting now".
 const START_WINDOW_MS = 10 * 60_000;
 const REMEMBER_MAX = 100;
@@ -20,10 +22,10 @@ type Reminder = { id: number; title: string; location: string | null };
  *
  * Two delivery paths, deduped by meeting id:
  * - the "event_starting" WebSocket push from event_reminder_worker.py
- *   (instant, but only where WebSockets work — local dev);
- * - checking the person's upcoming meetings every 30s for one whose start
- *   time has just passed, because production (cPanel/Passenger) can't carry
- *   WebSockets, so the push never arrives there.
+ *   (instant);
+ * - checking the person's upcoming meetings for one whose start time has just
+ *   passed: on opening the app, on coming back to the tab, and while the live
+ *   connection is or was down.
  * Meetings already announced are remembered per person in localStorage, so a
  * refresh never repeats a reminder.
  */
@@ -81,14 +83,14 @@ export function EventReminderListener() {
   useEffect(() => {
     if (userId == null) return;
     void check();
-    const id = window.setInterval(() => void check(), POLL_MS);
+    const stop = setLiveRefresh(() => void check(), OFFLINE_MS, { only: ["events"] });
     const onVisible = () => {
       if (!document.hidden) void check();
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
     return () => {
-      window.clearInterval(id);
+      stop();
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };

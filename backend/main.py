@@ -2582,8 +2582,9 @@ _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # worked time every 5 min) from every open tab. No page refreshes on them (the
 # Activity Log has its own "activity_updated" event), yet broadcasting them made
 # every open page in the company refetch and re-render about once a second.
-# /mcp and /oauth (Claude connector) change nothing a page shows.
-_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat", "/activity", "/usage", "/mcp", "/oauth")
+# /mcp and /oauth (Claude connector) change nothing a page shows, nor does /ai-chat:
+# what either saves goes through the ERP's own endpoints, which announce it.
+_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat", "/activity", "/usage", "/mcp", "/oauth", "/ai-chat")
 
 
 @app.middleware("http")
@@ -2961,13 +2962,17 @@ async def websocket_endpoint(websocket: WebSocket, token: str = ""):
             await websocket.close(code=1008)  # frozen / sessions ended
             return
 
+    # The built-in Admin login has no staff record: events for the Admins reach it as ADMIN_LOGIN.
+    from websocket_manager import ADMIN_LOGIN
+    address = ADMIN_LOGIN if _sub == "admin" else ws_user_id
+
     # Was this user already online (another tab/device) before this socket?
     # Only the *first* socket flips them online and the *last* one flips them
     # offline — so opening a second tab doesn't spam presence events.
     was_online = ws_user_id is not None and ws_manager.is_online(ws_user_id)
     # The loop serving this socket is the one pushes must be scheduled on.
     ensure_event_loop()
-    if not await ws_manager.connect(websocket, user_id=ws_user_id):
+    if not await ws_manager.connect(websocket, user_id=address):
         return  # server at connection capacity
     if ws_user_id is not None and not was_online:
         await ws_manager.broadcast(
