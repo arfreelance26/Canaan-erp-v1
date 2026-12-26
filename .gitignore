@@ -84,6 +84,8 @@ Canaan_mobile/
 # sensitive environment files (never commit real credentials)
 backend/.env
 frontend/.env.local
+backend/godaddy.env
+*.env
 
 # client data files (sensitive Excel imports)
 data/
