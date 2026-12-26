@@ -267,6 +267,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
     search: "Find a trip by truck number, driver or trip ID.",
     actions: [{ label: "Assign Trip", text: "Opens the booking form: customer, route, cargo, rates and the driver. A truck or container already on another trip is caught before you save." }],
     steps: [
+      { button: "Paste booking details", title: "Paste booking details", text: "Paste the message or a photo of it. The customer, route, truck and container are matched to our records for you to check, then the booking form opens filled in. For several containers, book one and the others wait under Still to book.", expression: "sparkle", side: "bottom", align: "end" },
       { target: "trip-category-filter", title: "Trip Category", text: "Show only Outstation, Local, Shifting, Local CFS or Return Load trips; each option shows how many there are. The Excel download follows it. Each trip's category shows under its Trip ID.", expression: "curious", side: "bottom", align: "start" },
       { button: "Edit History", roles: ["Admin"], title: "Edit History", text: "Every change made to any trip (created, edited, closed, verified, deleted, restored) and who made it.", expression: "curious", side: "bottom", align: "end" },
     ],

@@ -93,6 +93,14 @@ def pytest_configure(config):
     # empty, the distance lookups say "not set up". Tests that need Geoapify
     # fake it (tests/test_route_distance.py). load_dotenv never overrides this.
     os.environ["GEOAPIFY_API_KEY"] = ""
+    # Nor Gemini: tests/test_ai_fill.py switches it on with a faked answer.
+    os.environ["GEMINI_API_KEY"] = ""
+    # Same on every computer, whatever its .env says: tests that need the device lock switch it on.
+    os.environ["DEVICE_LOCK_ENABLED"] = "false"
+    # The Claude connector is off by default; its endpoints are tested switched on.
+    os.environ["MCP_ENABLED"] = "1"
+    os.environ["MCP_WRITE"] = "1"
+    os.environ["MCP_PUBLIC_URL"] = "https://erp-backend.test"
 
     import database
     from sqlalchemy import event

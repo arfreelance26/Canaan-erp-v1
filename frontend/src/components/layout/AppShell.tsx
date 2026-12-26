@@ -23,7 +23,7 @@ import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { cn } from "@/lib/utils";
 import { isSnapPage } from "@/lib/snap-phone";
 import { useEnter } from "@/lib/motion";
-// import { ERPChatWidget } from "@/components/ai/ERPChatWidget"; // Next phase
+import { AssistantChat } from "@/components/ai/AssistantChat";
 
 const IDLE_TIMEOUT_MS = 25 * 60 * 1000; // 25 minutes
 const SIDEBAR_AUTO_COLLAPSE_MS = 4000;
@@ -182,14 +182,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div ref={mainRef} className="h-full w-full">{children}</div>
         </main>
       </div>
-      {/* <ERPChatWidget /> */}{/* Next phase */}
+      {/* The assistant's chat, on the right; opened from the Topbar. */}
+      {!attendanceLocked && <AssistantChat />}
       {/* Daily Documents Expiring pop-up: on the Dashboard, once attendance is marked. */}
       <DocumentExpiryDialog enabled={attendanceSettled && (pathname === "/" || pathname === "")} />
       <RoomSummonListener />
       <EventReminderListener />
       {/* D dark mode, T to-do, N notes (lib/shortcuts.ts). */}
       <KeyboardShortcuts />
-      {/* Joshine, the assistant, in the bottom-right corner (AI to come). */}
+      {/* Joshine, the assistant, in the bottom-right corner; its chat is AssistantChat above. */}
       <JoshinePet />
     </div>
   );

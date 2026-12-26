@@ -985,6 +985,8 @@ def _run_schema_migrations():
         "ALTER TABLE tyre_inventory ADD COLUMN proof_file_name VARCHAR(255) NULL",
         "ALTER TABLE tyre_inventory ADD COLUMN proof_size_bytes INT NULL",
         "ALTER TABLE tyre_inventory ADD COLUMN proof_data LONGBLOB NULL",
+        # mcp_grants — connected with leave to change things (Claude connector)
+        "ALTER TABLE mcp_grants ADD COLUMN can_write TINYINT(1) NOT NULL DEFAULT 0",
     ]
     # Role rename detection must happen BEFORE the enum is expanded: if the column
     # definition already contains 'Yard Staff', the previous intermediate rename
@@ -2573,10 +2575,11 @@ class _CompressJson:
     The trip list alone is ~2.6 MB of JSON and pages fetch it on every refresh:
     compressed it's a tenth of that, which is seconds saved on a slow office or
     mobile link. Level 5: nearly the size of level 9 for far less CPU. Stored
-    files (photos, documents: already compressed, and may be fetched in ranges)
-    and the live socket are passed through untouched."""
+    files (photos, documents: already compressed, and may be fetched in ranges),
+    the live socket and the assistant's answer (compressing would hold its words
+    back until the end) are passed through untouched."""
 
-    _SKIP = ("/files", "/ws")
+    _SKIP = ("/files", "/ws", "/ai-chat/turn")
 
     def __init__(self, app):
         from starlette.middleware.gzip import GZipMiddleware
@@ -2624,7 +2627,8 @@ _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # Activity Log has its own "activity_updated" event), yet broadcasting them made
 # every open page in the company refetch and re-render about once a second.
 # /snap: a phone's photos are picked up by the one computer showing its QR code.
-_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat", "/activity", "/usage", "/snap")
+# /mcp and /oauth (Claude connector) change nothing a page shows.
+_REALTIME_EXEMPT_PREFIXES = ("/auth", "/ws", "/chat", "/activity", "/usage", "/snap", "/mcp", "/oauth")
 
 
 @app.middleware("http")
@@ -2680,7 +2684,8 @@ async def notes_request_size(request: Request, call_next):
 
 
 # /auth/refresh: the page quietly renewing a login, not something a person did.
-_ACTIVITY_SKIP = ("/usage/heartbeat", "/activity", "/ws", "/auth/refresh")
+# /mcp, /oauth, /.well-known: the Claude connector keeps its own record (audit_logs).
+_ACTIVITY_SKIP = ("/usage/heartbeat", "/activity", "/ws", "/auth/refresh", "/mcp", "/oauth", "/.well-known")
 
 
 @app.middleware("http")
@@ -2746,7 +2751,8 @@ async def activity_tracking(request: Request, call_next):
     # An emoji tap on a chat message isn't worth an Activity Log row.
     chat_reaction = request.method == "PUT" and path.startswith("/chat/messages/") and path.endswith("/reaction")
     if (request.method != "OPTIONS" and path != "/" and not files_get and not note_autosave
-            and not chat_reaction and not path.startswith(_ACTIVITY_SKIP)):
+            and not chat_reaction and not path.startswith(_ACTIVITY_SKIP)
+            and not request.scope.get(INTERNAL_CALL)):      # Claude reading, not the Admin opening pages
         try:
             import activity_tracker
             forwarded = request.headers.get("x-forwarded-for")
@@ -2830,6 +2836,9 @@ app.add_middleware(_CompressJson)
 app.include_router(auth.router)                              # public: /auth/login
 from routers import driver_app as _driver_app
 app.include_router(_driver_app.router)                       # driver app: own login, own token kind
+from routers import mcp as _mcp
+from mcp_server.erp import INTERNAL_CALL
+app.include_router(_mcp.router)                              # Claude connector: own Admin sign-in and tokens; 404 unless MCP_ENABLED=1
 app.include_router(files.router)                             # GET public (img tags), POST guarded inside
 from routers import compliance_records as _compliance_records
 app.include_router(_compliance_records.router, dependencies=AUTH)
@@ -2909,6 +2918,10 @@ from routers import quick_summary as _quick_summary_router
 app.include_router(_quick_summary_router.router, dependencies=AUTH)
 from routers import party_halt as _party_halt_router
 app.include_router(_party_halt_router.router, dependencies=AUTH)
+from routers import ai_fill as _ai_fill_router
+app.include_router(_ai_fill_router.router, dependencies=AUTH)
+from routers import ai_chat as _ai_chat_router
+app.include_router(_ai_chat_router.router, dependencies=AUTH)
 
 
 @app.exception_handler(IntegrityError)

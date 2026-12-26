@@ -6,7 +6,7 @@ import { useState, useRef, useEffect, useCallback, memo } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { RiGasStationLine as FuelIcon, RiFileTransferLine as DocMoveIcon } from "@remixicon/react";
-import { RiHome5Line as Home, RiArrowRightSLine as ChevronRight, RiNotification3Line as Bell, RiArrowDownSLine as ChevronDown, RiCalendarScheduleLine as CalendarClock, RiUserLine as User, RiAlertLine as AlertTriangle, RiMessage3Line as MessageSquare, RiMenuLine as Menu, RiToolsLine as Wrench, RiArrowGoBackLine as RotateCcw, RiSunFoggyLine as Sunrise, RiCloseLine as XIcon } from "@remixicon/react";
+import { RiHome5Line as Home, RiArrowRightSLine as ChevronRight, RiNotification3Line as Bell, RiArrowDownSLine as ChevronDown, RiCalendarScheduleLine as CalendarClock, RiUserLine as User, RiAlertLine as AlertTriangle, RiMenuLine as Menu, RiToolsLine as Wrench, RiArrowGoBackLine as RotateCcw, RiSunFoggyLine as Sunrise, RiCloseLine as XIcon } from "@remixicon/react";
 import { EXTRA_PAGE_LABELS, sidebarSections } from "@/lib/nav-config";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
@@ -14,6 +14,7 @@ import { DisplaySettings } from "./DisplaySettings";
 import { NetworkStatus } from "./NetworkStatus";
 import { CalculatorButton } from "./CalculatorButton";
 import { AlertsButton } from "./AlertsButton";
+import { AssistantButton } from "@/components/ai/AssistantButton";
 import { UniversalSearch } from "./UniversalSearch";
 import { PrivacyNoticeButton } from "./PrivacyNoticeButton";
 import { attendanceApi, documentMovementsApi, editApprovalsApi, deletionApprovalsApi, maintenanceRequestsApi, notificationsApi, type DocumentMovementAction, type ResentInTripSet, type SentBackSet } from "@/lib/api";
@@ -24,7 +25,6 @@ import { formatDate } from "@/lib/format-date";
 import { useNotifications, fuelAlertHref, maintenanceAlertHref, reverificationAlertHref } from "@/context/NotificationContext";
 import { useOpenShift } from "@/hooks/useOpenShift";
 import { CloseShiftBeforeLogoutDialog } from "./CloseShiftBeforeLogoutDialog";
-// import { useChat } from "@/context/ChatContext"; // Next phase
 import { showToast, showError, confirm } from "@/lib/feedback";
 
 
@@ -285,7 +285,6 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
   // Compliance Alerts and Renewals & Payments no longer come through here —
   // see the comment where their bell sections used to render, further down.
   const { sheetAlerts, kmVarianceAlerts, maintenanceAlerts, pushSheetAlert, dismissSheetAlert, pushKmVarianceAlert, dismissKmVarianceAlert, dismissMaintenanceAlert, reverificationAlerts, dismissReverificationAlert, summaryAlerts, dismissSummaryAlert } = useNotifications();
-  // const { isOpen: isChatOpen, toggle: toggleChat } = useChat(); // Next phase
 
   const [isProfileOpen, setIsProfileOpen]         = useState(false);
   const [isNotifOpen, setIsNotifOpen]             = useState(false);
@@ -927,25 +926,8 @@ export const Topbar = memo(function Topbar({ onMenuOpen, attendanceLocked }: { o
         {/* Privacy & monitoring notice — visible to every role */}
         <PrivacyNoticeButton />
 
-        {/* Next phase — AI Assistant button
-        {process.env.NEXT_PUBLIC_OR_API_KEY && (
-          <button
-            type="button"
-            aria-label="AI Assistant"
-            onClick={toggleChat}
-            title="AI Assistant"
-            className={[
-              "group relative flex h-10 w-10 items-center justify-center rounded-full border shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] transition duration-300",
-              "hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] focus:outline-none focus:ring-4",
-              isChatOpen
-                ? "border-gold-solid/60 bg-accent-solid text-gold-text focus:ring-gold-solid/20"
-                : "border-separator-border bg-background-primary-default text-text-secondary hover:border-accent-solid/30 hover:bg-accent-solid-hover/5 hover:text-accent-text-strong focus:ring-accent-solid/10",
-            ].join(" ")}
-          >
-            <MessageSquare className="h-5 w-5 transition-transform duration-300" />
-          </button>
-        )}
-        */}
+        {/* The assistant's chat */}
+        {!attendanceLocked && <AssistantButton />}
 
         {/* Notification bell — hidden for Yard Supervisor */}
         {user?.softwareDesignation !== "Yard Supervisor" && <div className="relative" ref={notifRef}>

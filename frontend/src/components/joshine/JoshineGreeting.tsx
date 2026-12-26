@@ -24,6 +24,9 @@ type Props = {
   onDone: () => void;
 };
 
+/** `right`, moved over while the assistant's chat is open (--chat-space, set by AssistantChat). */
+const besideChat = (px: number) => `calc(${px}px + var(--chat-space, 0px))`;
+
 // Joshine sits at right-5 (20px) / bottom-4 (16px), `petSize` square.
 const PET_RIGHT = 20;
 const PET_BOTTOM = 16;
@@ -109,7 +112,7 @@ export function JoshineGreeting({ greeting, name, color, petSize, tucked, onDone
   return (
     <>
       {/* The little bubbles rising from Joshine's head. */}
-      <div aria-hidden className="pointer-events-none fixed bottom-0 right-0 z-pet" style={{ width: cloudRight + 40, height: cloudBottom + 20, ...shadow }}>
+      <div aria-hidden className="pointer-events-none fixed bottom-0 right-[var(--chat-space,0px)] z-pet" style={{ width: cloudRight + 40, height: cloudBottom + 20, ...shadow }}>
         {dots.map((d, i) => (
           <span
             key={i}
@@ -123,7 +126,7 @@ export function JoshineGreeting({ greeting, name, color, petSize, tucked, onDone
       </div>
 
       {/* The thought itself. */}
-      <div role="status" aria-live="polite" className="fixed z-pet" style={{ right: cloudRight, bottom: cloudBottom, ...shadow }}>
+      <div role="status" aria-live="polite" className="fixed z-pet" style={{ right: besideChat(cloudRight), bottom: cloudBottom, ...shadow }}>
         <button
           type="button"
           onClick={leave}
@@ -182,7 +185,7 @@ export function JoshineGreeting({ greeting, name, color, petSize, tucked, onDone
 
       {/* Special days: a few sparkles around Joshine as the thought forms. */}
       {sparkles.length > 0 && !leaving && (
-        <div aria-hidden className="pointer-events-none fixed z-pet" style={{ right: PET_RIGHT, bottom: PET_BOTTOM, width: petSize, height: head - PET_BOTTOM + 24 }}>
+        <div aria-hidden className="pointer-events-none fixed z-pet" style={{ right: besideChat(PET_RIGHT), bottom: PET_BOTTOM, width: petSize, height: head - PET_BOTTOM + 24 }}>
           {sparkles.map((p, i) => (
             <svg
               key={i}

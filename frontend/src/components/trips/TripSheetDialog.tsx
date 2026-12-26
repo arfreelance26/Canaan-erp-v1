@@ -30,7 +30,10 @@ import { SheetPhotosPanel, SheetPhotosToggle, useTripPapers, type SheetPage } fr
 import { haltPayFromClosure } from "@/lib/halt-pay";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import { withTripOwn } from "@/lib/with-own-option";
+import type { SheetFill } from "@/components/ai-fill/SheetReader";
+import type { AiSheet } from "@/types/ai-fill";
 
+const SheetReader = dynamic(() => import("@/components/ai-fill/SheetReader").then((m) => m.SheetReader));
 const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
 const PaperEditor = dynamic(() => import("@/components/trips/PaperEditor").then((m) => m.PaperEditor));
 const SheetCamera = dynamic(() => import("@/components/trips/SheetCamera").then((m) => m.SheetCamera));
@@ -174,6 +177,8 @@ type Props = {
   trip: Trip | null;
   closure: TripClosureData | undefined;
   existingSheet?: TripSheetData;
+  /** Figures given to the assistant in its chat, to check and fill in. */
+  given?: AiSheet | null;
   readOnly?: boolean;
   /** Auto-fetched trip fields become editable (Admin, or approved TripData edit request) */
   autoEditable?: boolean;
@@ -232,7 +237,7 @@ function missingMessage(missing: SheetKmMissing[]): string {
     + `with no trip sheet, so this trip's km would include ${one ? "its" : "their"} distance.`;
 }
 
-export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, autoEditable, onRequestAutoEdit, drivers, trucks, onClose, onSubmit }: Props) {
+export function TripSheetDialog({ open, trip, closure, existingSheet, given, readOnly, autoEditable, onRequestAutoEdit, drivers, trucks, onClose, onSubmit }: Props) {
   const [form, setForm] = useState<TripSheetData>(emptySheet(""));
   // In-Trip Repairs: entered from Truck Maintenance; the sheet only shows the status.
   const [inTripStatus, setInTripStatus] = useState<InTripRepairStatus | null>(null);
@@ -572,6 +577,20 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
       const was = prev.kmAuto || "";
       const left = was === "both" ? (field === "start" ? "end" : "start") : was === field ? "" : was;
       return recalcDerived({ ...prev, [field === "start" ? "startKm" : "endKm"]: value, kmAuto: left }, haltPay);
+    });
+  }
+
+  /** "Upload trip sheet": the ticked figures go in as if typed. Fills are added
+   *  after the ones already there; empty fill rows are used up first. */
+  function fillFromPhotos({ values, diesel }: SheetFill) {
+    if (values.startKm) typeKm("start", values.startKm);
+    if (values.endKm) typeKm("end", values.endKm);
+    setForm((prev) => {
+      const typed = prev.dieselEntries.filter((e) => [e.odometer, e.litres, e.costPerLitre, e.totalCost, e.fuelStation].some((v) => v?.trim()));
+      return recalcDerived({
+        ...prev, ...values, startKm: prev.startKm, endKm: prev.endKm,
+        ...(diesel.length > 0 ? { dieselEntries: [...typed, ...diesel] } : {}),
+      }, haltPay);
     });
   }
 
@@ -1137,6 +1156,9 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, readOnly, 
           aria-hidden={!!missingFirst && !missingOverride}
           className={cn("flex flex-col gap-5 transition-[filter]", missingFirst && !missingOverride && "pointer-events-none select-none blur-sm")}
         >
+        {!ro && tripDbId && (
+          <SheetReader key={`${tripDbId}-${given ? JSON.stringify(given) : ""}`} given={given} tripId={tripDbId} form={form} hasDriverPhotos={!!driverEnd?.has_sheet || driverFills.length > 0} onFill={fillFromPhotos} />
+        )}
         {/* ── 1. Trip Information ── */}
         <p className={sh}>Trip Information</p>
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">

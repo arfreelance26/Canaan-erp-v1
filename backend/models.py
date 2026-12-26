@@ -3449,3 +3449,99 @@ class IdCardAsset(Base):
     value = Column(Text(length=5_000_000), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc),
                         onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# Claude connector (backend/mcp_server) — Admins who connected Claude
+# ---------------------------------------------------------------------------
+
+class McpGrant(Base):
+    """One Admin's connection to Claude. Tokens aren't kept here: they are signed,
+    and `generation` says which pair is current (mcp_server/grants.py)."""
+    __tablename__ = "mcp_grants"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    public_id = Column(String(32), nullable=False, unique=True)
+    # No foreign key: a staff row can be deleted for good, and the history stays.
+    staff_id = Column(Integer, nullable=False, index=True)
+    staff_name = Column(String(150), nullable=True)
+    login_kind = Column(String(10), nullable=False)              # staff / builtin (the .env login)
+    credential_fp = Column(String(64), nullable=False)           # changes with the password
+    token_version = Column(Integer, nullable=False)              # Staff.token_version when connected
+    client_id_hash = Column(String(64), nullable=False)
+    client_name = Column(String(60), nullable=False)
+    redirect_uri = Column(String(200), nullable=False)
+    code_hash = Column(String(64), nullable=False, unique=True)
+    code_challenge = Column(String(43), nullable=False)
+    code_expires_at = Column(DateTime, nullable=False)
+    generation = Column(Integer, nullable=False, default=0)      # 0: code not exchanged yet
+    can_write = Column(Boolean, nullable=False, default=False, server_default="0")   # agreed that Claude may change things
+    rotated_at = Column(DateTime, nullable=True)
+    access_expires_at = Column(DateTime, nullable=True)
+    refresh_expires_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=False, index=True)    # sign in again after this, whatever happens
+    created_at = Column(DateTime, nullable=False)
+    last_used_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    revoked_reason = Column(String(60), nullable=True)
+
+
+class McpChange(Base):
+    """A change Claude prepared for an Admin, and whether it was saved
+    (mcp_server/changes.py). `status` lets each one be saved only once."""
+    __tablename__ = "mcp_changes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    public_id = Column(String(16), nullable=False, unique=True)
+    grant_id = Column(Integer, nullable=False, index=True)       # mcp_grants.id (no foreign key, as above); 0 = the ERP's own chat
+    staff_id = Column(Integer, nullable=False)
+    staff_name = Column(String(150), nullable=True)
+    action = Column(String(200), nullable=False)                 # "PUT /trips/{trip_id}"
+    request = Column(Text, nullable=False)                       # path, query, body; without personal details once saved
+    status = Column(String(10), nullable=False)                  # prepared / saving / saved / failed / unsure
+    result = Column(String(1000), nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    applied_at = Column(DateTime, nullable=True)
+
+
+class AiRead(Base):
+    """One booking message, or one trip sheet's photos, read by AI (ai_fill/).
+    Kept as it was given, with what was read and which trips came of it, so a
+    disputed booking can be looked up. A 5 x 20 job stays "open" until all five
+    are booked or the rest is dropped. The assistant's chat leaves a row per request
+    too (kind "chat"), for the limits and the cost only: never what was asked."""
+    __tablename__ = "ai_reads"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    kind = Column(String(10), nullable=False, index=True)        # booking / sheet / chat
+    status = Column(String(10), nullable=False, index=True)      # reading / open / done / dropped / failed
+    staff_id = Column(Integer, nullable=True, index=True)
+    staff_name = Column(String(150), nullable=True)
+    staff_role = Column(String(100), nullable=True)
+    source_text = Column(Text, nullable=True)                    # the message as pasted
+    said = Column(JSON, nullable=True)                           # what the AI read
+    picked = Column(JSON, nullable=True)                         # what the person chose (customer, route...)
+    trip_id = Column(Integer, nullable=True, index=True)         # sheet: the trip it was read for
+    total = Column(Integer, nullable=False, default=1, server_default="1")   # booking: how many trips it asks for
+    booked = Column(JSON, nullable=True)                         # booking: [{id, code, n}], n = which truck of the message
+    model = Column(String(60), nullable=True)
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    millis = Column(Integer, nullable=True)
+    problem = Column(String(300), nullable=True)
+    created_at = Column(DateTime, nullable=False, index=True, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    closed_at = Column(DateTime, nullable=True)
+    closed_by = Column(String(150), nullable=True)
+
+
+class AiReadFile(Base):
+    """A picture given with an AiRead."""
+    __tablename__ = "ai_read_files"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    read_id = Column(Integer, ForeignKey("ai_reads.id", ondelete="CASCADE"), nullable=False, index=True)
+    file_name = Column(String(255), nullable=True)
+    mime = Column(String(40), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    data = deferred(Column(LargeBinary(length=26214400), nullable=False))

@@ -10,8 +10,7 @@ import pytest
 from endpoints import HITS, succeeded
 
 # Endpoints a test can't make succeed, and why. Keep this list short.
-CANNOT_SUCCEED = {
-}
+CANNOT_SUCCEED = set()
 
 
 def test_every_endpoint_succeeded_at_least_once(request, endpoints):

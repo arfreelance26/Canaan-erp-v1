@@ -2,6 +2,7 @@
  * Centralized API client — all calls to the FastAPI backend go through here.
  * Transforms snake_case backend responses to the camelCase frontend types.
  */
+import type { PreparedChange } from "@/lib/ai/erpAgent";
 import { previewQuery } from "@/lib/celebration-preview";import type { AdBlueLog } from "@/types/adblue-log";
 import type { Truck } from "@/types/truck";
 import type { TripOverview, TripOverviewHit } from "@/types/trip-overview";
@@ -37,6 +38,7 @@ import type { CfsYardEntry } from "@/types/cfs-yard";
 import type { MaintenanceCategory, MaintenanceCategoryRepair } from "@/types/maintenance-category";
 import type { ChatMember, ChatMessage, ChatConversation, ChatConversationDetail, ChatPresence, ChatOwnerConversation, ChatOwnerHistoryEntry } from "@/types/chat";
 import type { PaymentRequest } from "@/types/payment-request";
+import type { AiBooking, AiJob, AiPapers, AiPicked, AiRest, AiRestCheck, AiRestRow, AiSheet, AiSheetKey } from "@/types/ai-fill";
 
 import { cacheGet, cacheStore, cacheReuse, cacheGeneration, dedupe, cacheInvalidate, emitRevalidated, FRESH_MS, mapList, convert } from "./api-cache";
 import { DOWNLOAD_TIMEOUT_MESSAGE, UNREACHABLE_MESSAGE } from "./connection-problem";
@@ -8866,4 +8868,192 @@ export const eventsApi = {
     req<B>(`/events/${id}/complete`, { method: "POST" }).then((d) => convert(d, toEvent)),
 
   cancel: (id: number): Promise<void> => req<void>(`/events/${id}`, { method: "DELETE" }),
+};
+
+// ---------------------------------------------------------------------------
+// AI form filling (backend routers/ai_fill.py): Assign Trip's "Paste booking
+// details" and the Trip Sheet's "Upload trip sheet". It reads and offers; the
+// forms save as they always do.
+// ---------------------------------------------------------------------------
+
+const camelKey = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
+
+function toAiJob(r: any): AiJob {
+  return {
+    id: r.id, status: r.status, total: r.total, left: r.left, booked: r.booked ?? [], text: r.text ?? null, files: r.files ?? [],
+    customerSaid: r.customer_said ?? null, by: r.by ?? null, at: r.at, like: r.like ?? null,
+  };
+}
+
+function toAiBooking(r: any): AiBooking {
+  const prefill = Object.fromEntries(
+    Object.entries(r.values as Record<string, unknown>).filter(([, v]) => v !== null && v !== "")
+      .map(([k, v]) => [camelKey(k), typeof v === "boolean" ? v : String(v)]),
+  ) as Partial<Trip>;
+  return {
+    ...toAiJob(r), n: r.n, prefill, problems: r.problems, warnings: r.warnings, unclear: r.unclear, waitingFor: r.waiting_for,
+    lines: r.lines.map((l: any) => ({
+      key: l.key, label: l.label, status: l.status, said: l.said, shows: l.shows, note: l.note, addPrice: !!l.add_price,
+      options: l.options.map((o: any) => ({ value: String(o.value), label: o.label })),
+    })),
+    newCustomer: r.new_customer,
+    newRoute: r.new_route && {
+      customerId: String(r.new_route.customer_id), originAddress: r.new_route.origin_address, originState: r.new_route.origin_state,
+      destinationAddress: r.new_route.destination_address, cargoClassification: r.new_route.cargo_classification, containerType: r.new_route.container_type,
+    },
+  };
+}
+
+function toAiRest(r: any): AiRest {
+  return {
+    ...toAiJob(r), both: r.both, trucks: r.trucks,
+    rows: r.rows.map((x: any) => ({ n: x.n, vehicleId: x.vehicle_id ?? "", containerNumber: x.container_number ?? "", containerNumber2: x.container_number_2 ?? "", note: x.note })),
+  };
+}
+
+const fromAiRestRow = (r: AiRestRow) => ({
+  n: r.n, vehicle_id: r.vehicleId, container_number: r.containerNumber || null, container_number_2: r.containerNumber2 || null,
+});
+
+function toAiSheet(r: any): AiSheet {
+  return {
+    pictures: r.pictures, sameTrip: r.same_trip, wrongTrip: r.wrong_trip, notSureOfTrip: r.not_sure_of_trip, total: r.total, remarks: r.remarks, unclear: r.unclear, documents: r.documents ?? [],
+    fields: r.fields.map((f: any) => ({ ...f, key: camelKey(f.key) as AiSheetKey })), diesel: r.diesel, otherLines: r.other_lines,
+  };
+}
+
+function toAiPapers(r: any): AiPapers {
+  return {
+    readId: r.id, tripId: r.trip_id === null ? null : String(r.trip_id), sheet: r.sheet ? toAiSheet({ ...r.sheet, pictures: r.pictures }) : null, why: r.why,
+    maybe: r.maybe.map(({ trip_id, ...m }: any) => ({ ...m, tripCode: trip_id })),
+  };
+}
+
+/** Reading takes 10 to 60 seconds, and it isn't tried again by itself: each try is paid for. */
+async function readWithAi(path: string, files: File[], fields: Record<string, string>): Promise<any> {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) form.append(k, v);
+  for (const f of files) form.append("files", f, f.name);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 130_000);
+  try {
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}${path}`, { method: "POST", headers: authHeaders(), body: form, signal: controller.signal });
+    } catch {
+      throw controller.signal.aborted
+        ? new NetworkError("timeout", "Reading took too long. Try fewer pictures, or fill in the form by hand.")
+        : new NetworkError("unreachable", UNREACHABLE_MESSAGE);
+    }
+    if (res.status === 401) {
+      handleUnauthorized();
+      throw new Error("Session expired. Please log in again.");
+    }
+    if (!res.ok) throw new Error(await extractDetail(res, "Couldn't read this. Fill in the form by hand."));
+    return await res.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function toPreparedChange(r: any): PreparedChange {
+  return {
+    id: r.change_id, action: r.action, title: r.title, record: r.record,
+    values: r.changes.map((c: any) => ({ field: c.field, from: c.from, to: c.to, edit: "from" in c })),
+    doneFirst: r.done_first ?? [], leftEmpty: r.left_empty ?? [], warnings: r.warnings ?? [], status: "pending",
+  };
+}
+
+/** The assistant's chat (lib/ai/erpAgent.ts). */
+export const aiChatApi = {
+  /** `connector`: an Admin's chat, which can work in the ERP itself. */
+  status: () => req<{ enabled: boolean; connector?: boolean }>("/ai-chat/status"),
+  /** Runs one of the person's tools, as them. Saves nothing: a change comes back prepared. */
+  async tool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; failed: boolean; rows?: number; change?: PreparedChange; image?: string }> {
+    const { change, ...reply } = await req<any>("/ai-chat/tool", {
+      method: "POST", body: JSON.stringify({ name, arguments: args }), signal: AbortSignal.any([signal, AbortSignal.timeout(110_000)]) });
+    return { ...reply, change: change && toPreparedChange(change) };
+  },
+  /** Saves a prepared change, once. Resolves to the saved record's own fields. */
+  save: (changeId: string) =>
+    req<{ record?: Record<string, unknown> }>(`/ai-chat/changes/${changeId}/save`, { method: "POST", signal: AbortSignal.timeout(110_000) }),
+  /**
+   * One request to the AI: its answer, or look-ups to run first. `onText` gets each piece
+   * of the answer as it's written. Never repeated by itself: each request is paid for.
+   */
+  async turn<S>(body: { steps: S[]; pages: Record<string, string> }, signal: AbortSignal, onText: (piece: string) => void): Promise<S[]> {
+    let steps: S[] | null = null;
+    // A line each: {"text"} …, then {"steps"} or {"error"} (backend/routers/ai_chat.py).
+    const take = (line: string) => {
+      if (!line.trim()) return;
+      const said = JSON.parse(line) as { text?: string; steps?: S[]; error?: string };
+      if (said.error) throw new Error(said.error);
+      if (said.text) onText(said.text);
+      if (said.steps) steps = said.steps;
+    };
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}/ai-chat/turn`, {
+        method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify(body),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(110_000)]),
+      });
+    } catch {
+      throw new NetworkError("unreachable", UNREACHABLE_MESSAGE);
+    }
+    if (res.status === 401) {
+      handleUnauthorized();
+      throw new Error("Session expired. Please log in again.");
+    }
+    if (!res.ok || !res.body) throw new Error(await extractDetail(res, "The assistant couldn't answer. Try again."));
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let waiting = "";
+    for (;;) {
+      const { done, value } = await reader.read().catch(() => { throw new NetworkError("unreachable", "The answer broke off. Try asking again."); });
+      const parts = (waiting + (value ?? "")).split("\n");
+      waiting = done ? "" : parts.pop() ?? "";
+      parts.forEach(take);
+      if (done) break;
+    }
+    if (!steps) throw new Error("The answer broke off. Try asking again.");
+    return steps;
+  },
+  /** Reads an ERP list as the signed-in person, for filling in a form. */
+  lookUp: <T>(path: string) => req<T>(path),
+};
+
+export const aiFillApi = {
+  status: () => req<{ enabled: boolean }>("/ai-fill/status"),
+  readBooking: (text: string, files: File[]) =>
+    readWithAi("/ai-fill/bookings", files, { text })
+      .then((r) => ({ seenBefore: r.seen_before as string | null, bookings: r.bookings.map(toAiBooking) as AiBooking[] })),
+  openBookings: () => rawReq<any[]>("/ai-fill/bookings").then((rows) => rows.map(toAiJob)),
+  match: (id: number, picked: AiPicked) => {
+    const { customer_id, route_id, ...rest } = picked;
+    return rawReq<any>(`/ai-fill/bookings/${id}/match`, { method: "POST", body: JSON.stringify({
+      ...rest, ...(customer_id ? { customer_id: Number(customer_id) } : {}), ...(route_id ? { route_id: Number(route_id) } : {}) }) }).then(toAiBooking);
+  },
+  /** The form saved a trip of this message. */
+  booked: (id: number, tripId: string, n: number) =>
+    rawReq<any>(`/ai-fill/bookings/${id}/booked`, { method: "POST", body: JSON.stringify({ trip_id: Number(tripId), n }) }).then(toAiJob),
+  rest: (id: number) => rawReq<any>(`/ai-fill/bookings/${id}/rest`).then(toAiRest),
+  checkRest: (id: number, rows: AiRestRow[]) =>
+    rawReq<{ results: AiRestCheck[] }>(`/ai-fill/bookings/${id}/rest/check`, { method: "POST", body: JSON.stringify({ rows: rows.map(fromAiRestRow) }) }).then((r) => r.results),
+  /** Books one more trip like the first; its trip code comes back. */
+  bookSame: (id: number, row: AiRestRow) =>
+    rawReq<any>(`/ai-fill/bookings/${id}/rest`, { method: "POST", body: JSON.stringify(fromAiRestRow(row)) })
+      .then((r) => { cacheInvalidate("/trips"); return { job: toAiJob(r), tripCode: r.trip_id as string }; }),
+  drop: (id: number) => rawReq<any>(`/ai-fill/bookings/${id}/drop`, { method: "POST" }).then(toAiJob),
+  readSheet: (tripId: string, files: File[], driverPhotos: boolean) =>
+    readWithAi(`/ai-fill/sheets/${tripId}`, files, { driver_photos: String(driverPhotos) }).then(toAiSheet),
+  /** A trip sheet with its bills and other papers, from the chat. The trip is named in `words` or on the paper. */
+  readPapers: (files: File[], words: string) => readWithAi("/ai-fill/sheets", files, { words }).then(toAiPapers),
+  /** The same papers, now that the trip is known. */
+  matchPapers: (readId: number, trip: string) =>
+    rawReq<any>(`/ai-fill/sheets/reads/${readId}/match`, { method: "POST", body: JSON.stringify({ trip }) }).then(toAiPapers),
+  /** A picture that was given with a message. */
+  file: async (id: number): Promise<Blob> => {
+    const res = await fetch(`${BASE}/ai-fill/files/${id}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error("Couldn't open this picture.");
+    return res.blob();
+  },
 };

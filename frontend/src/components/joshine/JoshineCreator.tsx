@@ -86,7 +86,7 @@ export function JoshineCreator({ settings, onChange, onReset, onClose, onTuck, p
       aria-label={`Customise ${settings.name}`}
       onKeyDown={(e) => e.key === "Escape" && onClose()}
       style={{ bottom: petSize + 32, maxHeight: `calc(100dvh - ${petSize + 56}px)` }}
-      className="fixed right-5 z-pet flex w-[min(420px,calc(100vw-2.5rem))] origin-bottom-right flex-col overflow-hidden rounded-3xl border border-border-button-default bg-background-primary-default shadow-sidebar"
+      className="fixed right-[calc(1.25rem+var(--chat-space,0px))] z-pet flex w-[min(420px,calc(100vw-2.5rem))] origin-bottom-right flex-col overflow-hidden rounded-3xl border border-border-button-default bg-background-primary-default shadow-sidebar"
     >
       <header className="flex shrink-0 items-start justify-between gap-3 px-5 pb-2 pt-4">
         <div className="min-w-0">

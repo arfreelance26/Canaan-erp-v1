@@ -45,6 +45,7 @@ Work = namedtuple("Work", "label group rec field", defaults=(None, None))
 WORK = {
     # Trips
     "POST /trips": Work("Trip booked", "Trips", field="trip_id"),
+    "POST /ai-fill/bookings/{read_id}/rest": Work("Trip booked", "Trips", field="trip_id"),   # "book the others the same"
     "PUT /trips/{trip_id}": Work("Booking edited", "Trips", "trip"),
     "PATCH /trips/{trip_id}/status": Work("Trip status updated", "Trips", "trip"),
     "POST /trips/{trip_id}/close": Work("Booking sheet completed", "Trips", "trip"),
@@ -175,6 +176,11 @@ WORK = {
 NOT_WORK = frozenset({
     "POST /snap/links", "POST /snap/links/{link_id}/end",
     "POST /snap/open", "POST /snap/papers", "PUT /snap/papers/{paper_id}/image", "DELETE /snap/papers/{paper_id}", "POST /snap/end",
+    "POST /mcp",
+    "POST /oauth/authorize",
+    "POST /oauth/register",
+    "POST /oauth/revoke",
+    "POST /oauth/token",
     "POST /activity/batch",
     "POST /attendance/drivers/late-entry-log",
     "POST /attendance/drivers/remarks",
@@ -229,6 +235,20 @@ NOT_WORK = frozenset({
     "PUT /chat/messages/{message_id}/reaction",
     "POST /customers/routes/{dest_id}/distance",   # Assign Trip: a route's km (a lookup, saved on the route)
     "POST /trips/after-outstation-km",              # Assign Trip: the empty run after an Outstation trip (a lookup)
+    # AI form filling reads and offers; saving the form is the work.
+    "POST /ai-fill/bookings",
+    "POST /ai-fill/bookings/{read_id}/match",
+    "POST /ai-fill/bookings/{read_id}/booked",
+    "POST /ai-fill/bookings/{read_id}/rest/check",
+    "POST /ai-fill/bookings/{read_id}/drop",
+    "POST /ai-fill/sheets/{trip_id}",
+    "POST /ai-fill/sheets",
+    "POST /ai-fill/sheets/reads/{read_id}/match",
+    # Asking the assistant only looks things up. What it saves goes through the ERP's own
+    # endpoint, which is counted as the Admin's work there.
+    "POST /ai-chat/turn",
+    "POST /ai-chat/tool",
+    "POST /ai-chat/changes/{change_id}/save",
     "POST /trips/empty-run-km",                     # Assign Trip: a Return Load's empty run (a lookup)
     "POST /pl-summary/journeys/{trip_id}/measure",  # Journey Profitability: a route's one-way km (a lookup)
     "POST /customers/route-distance",   # a distance lookup (Calculate / Pick on map); the route save is the work
@@ -518,6 +538,17 @@ NOT_WORK_NAMES = {
     "PUT /trip-expense-rates": "Trip expense rates saved",
     "POST /trips/after-outstation-km": "Empty run after an Outstation trip looked up",
     "POST /trips/empty-run-km": "Empty run looked up",
+    "POST /ai-fill/bookings": "Booking message read with AI",
+    "POST /ai-fill/bookings/{read_id}/match": "Booking message matched to records",
+    "POST /ai-fill/bookings/{read_id}/booked": "Booking message's trip counted",
+    "POST /ai-fill/bookings/{read_id}/rest/check": "Rest of a booking message checked",
+    "POST /ai-fill/bookings/{read_id}/drop": "Booking message taken off the list",
+    "POST /ai-fill/sheets/{trip_id}": "Trip sheet photos read with AI",
+    "POST /ai-fill/sheets": "Trip sheet and bills read with AI",
+    "POST /ai-fill/sheets/reads/{read_id}/match": "Trip sheet reading matched to its trip",
+    "POST /ai-chat/turn": "Assistant asked",
+    "POST /ai-chat/tool": "Assistant looked something up",
+    "POST /ai-chat/changes/{change_id}/save": "Saved a change from the assistant",
     "DELETE /trips/{trip_id}": "Trip deleted",
     "DELETE /trips/{trip_id}/permanent": "Trip permanently deleted",
     "POST /trips/{trip_id}/restore": "Trip restored",
@@ -561,6 +592,8 @@ NEVER_LOGGED = frozenset({"POST /activity/batch", "POST /usage/heartbeat", "POST
                           "POST /driver-app/refresh",
                           # A phone with a trip's QR code has no login to log.
                           "POST /snap/open", "POST /snap/papers", "PUT /snap/papers/{paper_id}/image", "DELETE /snap/papers/{paper_id}", "POST /snap/end",
+                          # The Claude connector keeps its own record in audit_logs.
+                          "POST /mcp", "POST /oauth/authorize", "POST /oauth/register", "POST /oauth/revoke", "POST /oauth/token",
                           # Driver-app tokens never reach the activity tracker.
                           "POST /driver-app/fuel", "POST /driver-app/adblue", "POST /driver-app/attendance/today",
                           "POST /driver-app/trips/{trip_id}/start", "POST /driver-app/trips/{trip_id}/complete", "POST /driver-app/trips/{trip_id}/expenses", "DELETE /driver-app/trips/{trip_id}/expenses/{entry_id}", "PUT /driver-app/trips/{trip_id}/expenses/{entry_id}"})

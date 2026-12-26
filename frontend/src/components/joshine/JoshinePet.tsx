@@ -566,7 +566,7 @@ export function JoshinePet() {
           data-joshine-ui
           aria-label={`${settings.name || "Joshine"} offers a tour of ${offer.title}`}
           style={{ bottom: settings.size + 28 }}
-          className={cx("animate-pop-in fixed right-5", offer.id.startsWith("form:") ? "z-popover" : "z-pet",
+          className={cx("animate-pop-in fixed right-[calc(1.25rem+var(--chat-space,0px))]", offer.id.startsWith("form:") ? "z-popover" : "z-pet",
             " w-[min(300px,calc(100vw-2.5rem))] origin-bottom-right rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-sidebar")}
         >
           {offer.id === APP_TOUR_ID ? (
@@ -610,7 +610,7 @@ export function JoshinePet() {
         data-joshine
         data-joshine-ui
         className={cx(
-          "group fixed bottom-4 right-5 transition-transform ease-out",
+          "group fixed bottom-4 right-[calc(1.25rem+var(--chat-space,0px))] transition-transform ease-out",
           // A form's backdrop (z-[100] … z-overlay) would cover her — glasses and
           // all — so while one is open she sits above it, low in the corner
           // (head and glasses showing, clear of its Save / Cancel), and rises on hover.

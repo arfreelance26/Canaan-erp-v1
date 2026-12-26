@@ -101,24 +101,21 @@ def _activity_login(staff_id: int | None, name: str, role: str | None, request: 
         pass
 
 
-@router.post("/login", response_model=LoginResponse)
-def login(
-    payload: LoginRequest,
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db),
-    app_device: str | None = Cookie(default=None),
-):
+def check_credentials(db: Session, request: Request, username: str, password: str) -> tuple[models.Staff, bool]:
+    """(the staff member, is it the built-in .env admin). Raises 401 / 403 / 429.
+    The one password check, with its lockout and failure records: the ERP login
+    and the Claude connector's sign-in (routers/mcp.py) both use it."""
     from audit import client_ip
-    username = payload.username.strip()
+    username = username.strip()
     ip = client_ip(request) or "unknown"
     lockout_key = _lockout_key(ip, username)
     _check_lockout(lockout_key)
 
     # Constant-time comparison for both fields. ADMIN_PASSWORD may be unset in dev;
-    # `secrets.compare_digest` needs two non-empty strings, so guard on it.
-    admin_user_ok = secrets.compare_digest(username.lower(), ADMIN_USERNAME.lower())
-    admin_pass_ok = bool(ADMIN_PASSWORD) and secrets.compare_digest(payload.password, ADMIN_PASSWORD)
+    # `secrets.compare_digest` needs two non-empty strings, so guard on it. As bytes:
+    # it raises on text with letters outside ASCII (é, த), which made a login fail with a 500.
+    admin_user_ok = secrets.compare_digest(username.lower().encode(), ADMIN_USERNAME.lower().encode())
+    admin_pass_ok = bool(ADMIN_PASSWORD) and secrets.compare_digest(password.encode(), ADMIN_PASSWORD.encode())
     if admin_user_ok and admin_pass_ok:
         _clear_failures(lockout_key)
         # Find or auto-create the Admin Staff record so attendance self-marking works
@@ -145,22 +142,7 @@ def login(
                 db.add(admin_staff)
                 db.commit()
                 db.refresh(admin_staff)
-        token = create_access_token(user_id=admin_staff.id, name=admin_staff.name, role="Admin", staff_id=admin_staff.staff_id, token_version=admin_staff.token_version or 0)
-        record_audit("login.success", request=request, actor_id=admin_staff.id,
-                     actor_name=admin_staff.name, actor_role="Admin", detail="built-in admin")
-        _activity_login(admin_staff.id, admin_staff.name, "Admin", request, ok=True)
-        db.add(models.UsageSession(staff_id=admin_staff.id, staff_name=admin_staff.name, staff_role="Admin"))
-        db.commit()
-        return LoginResponse(
-            access_token=token,
-            id=admin_staff.id,
-            name=admin_staff.name,
-            email=ADMIN_USERNAME,
-            software_designation="Admin",
-            staff_id=admin_staff.staff_id,
-            photo_url=admin_staff.photo_url,
-            preferred_name=admin_staff.preferred_name,
-        )
+        return admin_staff, True
 
     member = (
         db.query(models.Staff)
@@ -171,7 +153,7 @@ def login(
     # could). Answered like a wrong password, so it doesn't reveal the account.
     if member is not None and member.deleted_at is not None:
         member = None
-    if not member or not member.password_hash or not pwd_ctx.verify(payload.password, member.password_hash):
+    if not member or not member.password_hash or not pwd_ctx.verify(password, member.password_hash):
         _record_failure(lockout_key)
         record_audit("login.failure", outcome="failure", request=request,
                      actor_name=username, detail="invalid credentials")
@@ -188,6 +170,37 @@ def login(
                      actor_id=member.id, actor_name=member.name, detail="account frozen")
         _activity_login(member.id, member.name, member.software_designation, request, ok=False)
         raise HTTPException(status_code=403, detail="Your account has been frozen. Please contact the Admin.")
+
+    return member, False
+
+
+@router.post("/login", response_model=LoginResponse)
+def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    app_device: str | None = Cookie(default=None),
+):
+    member, builtin = check_credentials(db, request, payload.username, payload.password)
+    if builtin:
+        admin_staff = member
+        token = create_access_token(user_id=admin_staff.id, name=admin_staff.name, role="Admin", staff_id=admin_staff.staff_id, token_version=admin_staff.token_version or 0)
+        record_audit("login.success", request=request, actor_id=admin_staff.id,
+                     actor_name=admin_staff.name, actor_role="Admin", detail="built-in admin")
+        _activity_login(admin_staff.id, admin_staff.name, "Admin", request, ok=True)
+        db.add(models.UsageSession(staff_id=admin_staff.id, staff_name=admin_staff.name, staff_role="Admin"))
+        db.commit()
+        return LoginResponse(
+            access_token=token,
+            id=admin_staff.id,
+            name=admin_staff.name,
+            email=ADMIN_USERNAME,
+            software_designation="Admin",
+            staff_id=admin_staff.staff_id,
+            photo_url=admin_staff.photo_url,
+            preferred_name=admin_staff.preferred_name,
+        )
 
     # ── Device lock (staff only; hardcoded admin returned earlier and skips this) ──
     # Gated by DEVICE_LOCK_ENABLED in .env — when off, no binding/cookie/lockout.
