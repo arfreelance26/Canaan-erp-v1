@@ -50,6 +50,9 @@ export function useFormCalculatorPanel(): { open: boolean; setOpen: (open: boole
   return ctx ? { open: ctx.open, setOpen: ctx.setOpen } : null;
 }
 
+/** Gives the docked calculator the keyboard once it's on screen, so a sum can be typed straight away. */
+const focusCalculator = () => requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-form-calculator]")?.focus({ preventScroll: true }));
+
 /** Holds the calculator for one open form. Rendered by Dialog only while the
  *  form is open, so a fresh form starts a fresh calculator. */
 export function FormCalculatorHost({ children }: { children: React.ReactNode }) {
@@ -71,6 +74,7 @@ export function FormCalculatorHost({ children }: { children: React.ReactNode }) 
   const add = useCallback((value: number, label?: string) => {
     dispatch({ type: "ADD", value, label });
     setOpen(true);
+    focusCalculator();
   }, []);
 
   const value = useMemo<Ctx>(() => ({ open, setOpen, state, dispatch, add, target }), [open, state, add, target]);
@@ -85,7 +89,7 @@ export function FormCalculatorToggle() {
     <button
       type="button"
       data-tour="form-calculator"
-      onClick={() => ctx.setOpen(!ctx.open)}
+      onClick={() => { ctx.setOpen(!ctx.open); if (!ctx.open) focusCalculator(); }}
       aria-label={ctx.open ? "Close calculator" : "Open calculator"}
       aria-pressed={ctx.open}
       title="Calculator"
@@ -136,7 +140,7 @@ export function FormCalculatorPanel() {
     flashTimer.current = setTimeout(() => setFlashKey(null), 120);
   }
 
-  // Keys work while the calculator has focus (a keypad button was used), so
+  // Keys work while the calculator has focus (just opened, or clicked), so
   // typing in the form never lands in the calculator. Esc closes only it.
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === "Escape") {
@@ -165,8 +169,10 @@ export function FormCalculatorPanel() {
   return (
     <div
       data-form-calculator=""
+      data-calculator=""
+      tabIndex={-1}
       onKeyDown={onKeyDown}
-      className="absolute inset-x-3 bottom-3 z-10 flex max-h-[80dvh] flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-xl animate-modal-in lg:relative lg:inset-auto lg:max-h-[92dvh] lg:w-[300px] lg:shrink-0"
+      className="outline-none absolute inset-x-3 bottom-3 z-10 flex max-h-[80dvh] flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-xl animate-modal-in lg:relative lg:inset-auto lg:max-h-[92dvh] lg:w-[300px] lg:shrink-0"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-separator-border px-4 py-3">
         <h3 className="flex items-center gap-2 text-headline-semibold text-text-primary">

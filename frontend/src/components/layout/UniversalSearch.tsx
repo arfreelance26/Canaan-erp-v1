@@ -34,6 +34,8 @@ export function UniversalSearch({ locked }: { locked?: boolean }) {
       const typing = target?.closest("input, textarea, select, [contenteditable='true']");
       // Autofill picks fire a keydown with no key.
       if (!e.key) return;
+      // With a calculator open, "/" is its divide key.
+      if (e.key === "/" && document.querySelector("[data-calculator]")) return;
       if ((e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey)) {
         e.preventDefault();
         setUsed(true);

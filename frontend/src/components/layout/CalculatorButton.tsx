@@ -96,7 +96,7 @@ export function CalculatorButton() {
       </button>
 
       {open && (
-        <div className="absolute right-0 z-[100] mt-3 w-[280px] origin-top-right rounded-2xl border border-separator-border bg-background-primary-default p-4 shadow-[0_10px_40px_rgba(0,0,0,0.12)]">
+        <div data-calculator="" className="absolute right-0 z-[100] mt-3 w-[280px] origin-top-right rounded-2xl border border-separator-border bg-background-primary-default p-4 shadow-[0_10px_40px_rgba(0,0,0,0.12)]">
           <CalculatorPad state={state} dispatch={dispatch} tab={tab} switchTab={switchTab} flashKey={flashKey} />
         </div>
       )}
