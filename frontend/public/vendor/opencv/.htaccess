@@ -1,0 +1,21 @@
+# Snap To Fill's paper finder (doc-detect.worker.js + OpenCV). OpenCV runs
+# WebAssembly and builds small functions at start-up, which the site-wide
+# Content-Security-Policy (public/.htaccess) rightly forbids. These files run
+# in their own worker, away from the ERP pages, so only they get these rules.
+# The pages themselves keep the strict policy.
+<IfModule mod_headers.c>
+    Header always set Content-Security-Policy "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self'; base-uri 'none'; form-action 'none';"
+    <FilesMatch "\.(js|wasm|onnx)$">
+        # OpenCV is about 8 MB: let browsers keep it (the worker asks for it with ?v=<version>).
+        Header set Cache-Control "public, max-age=2592000"
+    </FilesMatch>
+</IfModule>
+<IfModule mod_mime.c>
+    # Browsers compile it while it downloads only when it's called this.
+    AddType application/wasm .wasm
+    AddType application/octet-stream .onnx
+</IfModule>
+<IfModule mod_deflate.c>
+    # A third of the size to download.
+    AddOutputFilterByType DEFLATE application/wasm application/javascript text/javascript
+</IfModule>

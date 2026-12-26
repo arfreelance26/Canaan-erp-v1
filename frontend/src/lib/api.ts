@@ -275,12 +275,23 @@ export function fileUrl(entity: string, entityId: string, field: string): string
 }
 
 // Requests a server-generated .xlsx export and returns the file (not yet saved).
-export async function fetchExcel(path: string, fallbackFilename: string): Promise<{ blob: Blob; filename: string }> {
+/** Options for a long download (the Backup button). */
+export type DownloadOptions = {
+  /** How long to wait before giving up (default 2 minutes). */
+  timeoutMs?: number;
+  /** Shown when the server stops partway (a 502/503/504 from the hosting, or the
+   *  file cut off mid-download) instead of blaming the user's internet. */
+  serverStoppedMessage?: string;
+  /** Shown when the wait runs out (default: the shorter-date-range hint). */
+  timeoutMessage?: string;
+};
+
+export async function fetchExcel(path: string, fallbackFilename: string, opts: DownloadOptions = {}): Promise<{ blob: Blob; filename: string }> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? DOWNLOAD_TIMEOUT_MS);
   const failed = (err: unknown) =>
     err instanceof DOMException && err.name === "AbortError"
-      ? new NetworkError("timeout", DOWNLOAD_TIMEOUT_MESSAGE)
+      ? new NetworkError("timeout", opts.timeoutMessage ?? DOWNLOAD_TIMEOUT_MESSAGE)
       : new NetworkError("unreachable", UNREACHABLE_MESSAGE);
   try {
     let res: Response;
@@ -295,6 +306,7 @@ export async function fetchExcel(path: string, fallbackFilename: string): Promis
     }
     // The server itself is down or restarting, seen from the hosting in front of it.
     if (res.status === 502 || res.status === 503 || res.status === 504) {
+      if (opts.serverStoppedMessage) throw new Error(opts.serverStoppedMessage);
       throw new NetworkError("unreachable", UNREACHABLE_MESSAGE);
     }
     if (!res.ok) {
@@ -311,6 +323,10 @@ export async function fetchExcel(path: string, fallbackFilename: string): Promis
     try {
       return { blob: await res.blob(), filename };
     } catch (err) {
+      // Reached the server, then the file was cut off: the server stopped, not the internet.
+      if (opts.serverStoppedMessage && !(err instanceof DOMException && err.name === "AbortError")) {
+        throw new Error(opts.serverStoppedMessage);
+      }
       throw failed(err);
     }
   } finally {
@@ -331,8 +347,8 @@ export function saveBlob(blob: Blob, filename: string): void {
 }
 
 // Requests a server-generated .xlsx export and triggers a browser download.
-export async function downloadExcel(path: string, fallbackFilename: string): Promise<void> {
-  const { blob, filename } = await fetchExcel(path, fallbackFilename);
+export async function downloadExcel(path: string, fallbackFilename: string, opts?: DownloadOptions): Promise<void> {
+  const { blob, filename } = await fetchExcel(path, fallbackFilename, opts);
   saveBlob(blob, filename);
 }
 
@@ -1026,6 +1042,9 @@ function toTrip(b: B): Trip & { _dbId: number } {
     tripSheetRejectReason: b.trip_sheet_reject_reason ?? null,
     tripSheetRejectedBy: b.trip_sheet_rejected_by ?? null,
     tripSheetRejectedAt: b.trip_sheet_rejected_at ?? null,
+    returnedReason: b.returned_reason ?? null,
+    returnedBy: b.returned_by ?? null,
+    returnedAt: b.returned_at ?? null,
     tripSheetDate: b.trip_sheet_date ?? null,
     verificationStatus: b.verification_status ?? "pending",
     verificationRejectionReason: b.verification_rejection_reason ?? null,
@@ -2842,7 +2861,7 @@ export type TripEditEventType =
   | "Trip Deleted" | "Trip Restored"
   // Sheet Collection / Reconciliation steps
   | "Sheet Delivered" | "Sheet Delivery Undone" | "Sheet Received" | "Sheet Rejected" | "Sheet Not Received"
-  | "Sheet Reported Missing" | "Advance Checked" | "LR Saved" | "Resubmitted for Verification";
+  | "Sheet Reported Missing" | "Advance Checked" | "LR Saved" | "Resubmitted for Verification" | "Trip Returned";
 
 // One row in the page-wide "Edit History" log on the Trip History page —
 // who edited the Booking Sheet/Trip Sheet/Closure/Verification on a trip and
@@ -2974,6 +2993,67 @@ export type TripPricingCheck = {
   hasFinalPricing?: boolean | null;
 };
 
+/** The three kinds of trip paper Snap To Fill takes. */
+export type TripPaperKind = "sheet" | "diesel" | "other";
+/** A photo of one of a trip's papers, saved with the trip (Snap To Fill). */
+export type PaperCorners = [number, number][];
+export type TripPaper = {
+  id: number; kind: TripPaperKind; size: number; takenBy: string | null; takenAt: string | null;
+  /** The full picture it was cut from is kept (until the trip is verified), and where it was cut. */
+  hasOriginal: boolean; corners: PaperCorners | null;
+  editedBy: string | null; editedAt: string | null;
+};
+type B_TripPaper = {
+  id: number; kind: TripPaperKind; size: number; taken_by: string | null; taken_at: string | null;
+  has_original?: boolean; corners?: PaperCorners | null; edited_by?: string | null; edited_at?: string | null;
+};
+const toTripPaper = (b: B_TripPaper): TripPaper => ({
+  id: b.id, kind: b.kind, size: b.size, takenBy: b.taken_by, takenAt: b.taken_at,
+  hasOriginal: !!b.has_original, corners: b.corners ?? null, editedBy: b.edited_by ?? null, editedAt: b.edited_at ?? null,
+});
+/** A cut photo's full picture, and where in it the cut is (0..1): sent along so the cut can be changed later. */
+export type PaperSource = { original: Blob; corners: PaperCorners };
+/** The form fields for a paper photo, shared with the phone's page (lib/snap-phone.ts). */
+export function paperForm(photo: Blob, kind: TripPaperKind, source?: PaperSource): FormData {
+  const form = new FormData();
+  form.append("file", photo, "trip-paper.jpg");
+  form.append("kind", kind);
+  if (source) {
+    form.append("original", source.original, "original.jpg");
+    form.append("corners", JSON.stringify(source.corners));
+  }
+  return form;
+}
+
+/** Uploads one trip paper. Not through req(): a photo isn't a change to the
+ *  trip's figures, so the trip caches stay. */
+function uploadTripPaper(dbId: string, photo: Blob, kind: TripPaperKind, source?: PaperSource): Promise<TripPaper> {
+  return sendPaper(`/trips/${dbId}/papers`, "POST", paperForm(photo, kind, source));
+}
+
+/** Edit: the photo cut again by hand; corners are where, in its original. */
+function recutTripPaper(dbId: string, paperId: number, photo: Blob, corners: PaperCorners): Promise<TripPaper> {
+  const form = new FormData();
+  form.append("file", photo, "trip-paper.jpg");
+  form.append("corners", JSON.stringify(corners));
+  return sendPaper(`/trips/${dbId}/papers/${paperId}/image`, "PUT", form);
+}
+
+async function sendPaper(path: string, method: string, form: FormData): Promise<TripPaper> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { method, headers: authHeaders(), body: form });
+  } catch {
+    throw new NetworkError("unreachable", UNREACHABLE_MESSAGE);
+  }
+  if (res.status === 401) {
+    handleUnauthorized();
+    throw new Error("Session expired. Please log in again.");
+  }
+  if (!res.ok) throw new Error(await extractDetail(res, `Could not save the photo: HTTP ${res.status}`));
+  return toTripPaper(await res.json());
+}
+
 export const tripsApi = {
   list: (status?: string, opts?: { hasClosure?: boolean }) => {
     const qs = new URLSearchParams();
@@ -3102,6 +3182,26 @@ export const tripsApi = {
     req<{ km: number | null; has_photo: boolean; has_sheet: boolean; driver_name: string | null; taken_at: string | null; km_check: "low" | "high" | null; ref_km: number | null } | null>(`/trips/${dbId}/driver-end`),
   driverEndPhoto: (dbId: string): Promise<Blob> => tripPhoto(`/trips/${dbId}/driver-end/photo`),
   driverEndSheet: (dbId: string): Promise<Blob> => tripPhoto(`/trips/${dbId}/driver-end/sheet`),
+  /** The trip's papers taken with Snap To Fill (Actual Trip Sheet, diesel and other bills), oldest first. */
+  papers: (dbId: string) =>
+    rawReq<B_TripPaper[]>(`/trips/${dbId}/papers`).then((rows) => rows.map(toTripPaper)),
+  /** version: the photo's edited time, so an edited photo isn't shown from the browser's cache. */
+  paper: (dbId: string, paperId: number, version?: string | null): Promise<Blob> =>
+    tripPhoto(`/trips/${dbId}/papers/${paperId}${version ? `?v=${encodeURIComponent(version)}` : ""}`),
+  paperOriginal: (dbId: string, paperId: number): Promise<Blob> => tripPhoto(`/trips/${dbId}/papers/${paperId}/original`),
+  addPaper: uploadTripPaper,
+  recutPaper: recutTripPaper,
+  /** A phone as the Snap To Fill camera (2026-12-25): the QR code's link, for one trip. */
+  phoneLink: (dbId: string) =>
+    rawReq<{ id: number; code: string; expires_at: string }>("/snap/links", { method: "POST", body: JSON.stringify({ trip_id: Number(dbId) }) }),
+  phoneLinkStatus: (linkId: number) =>
+    rawReq<{ state: "waiting" | "connected" | "ended"; expires_at: string; added: number; papers: B_TripPaper[] }>(`/snap/links/${linkId}`)
+      .then((s) => ({ ...s, papers: s.papers.map(toTripPaper) })),
+  phoneLinkEnd: (linkId: number) => rawReq<{ ok: boolean }>(`/snap/links/${linkId}/end`, { method: "POST" }),
+  setPaperKind: (dbId: string, paperId: number, kind: TripPaperKind) =>
+    rawReq<B_TripPaper>(`/trips/${dbId}/papers/${paperId}`, { method: "PATCH", body: JSON.stringify({ kind }) }).then(toTripPaper),
+  removePaper: (dbId: string, paperId: number) =>
+    rawReq<void>(`/trips/${dbId}/papers/${paperId}`, { method: "DELETE" }),
   /** The driver's Update Expenses in the app, added up per expense (keys: port_pass, weight_sheet, mamol,
    *  traffic_rto, lift_on_off, crane_operator, parking, and Other Expenses: other_food, other_stay, other_personal). */
   driverExpenses: (dbId: string) =>
@@ -3228,6 +3328,9 @@ export const tripsApi = {
   receiveSheet: (dbId: string) =>
     req<B>(`/trips/${dbId}/receive-sheet`, { method: "POST" }).then((d) => convert(d, toTrip)),
   /** Reconciliation → Reject Sheet: back to Sheet Collection as Rejected, with the reason. */
+  /** Trip Reconciliation → Reject & Return: closing removed, back to Completed Trips. */
+  rejectReturn: (dbId: string, reason: string) =>
+    req<B>(`/trips/${dbId}/reject-return`, { method: "POST", body: JSON.stringify({ reason }) }).then((d) => convert(d, toTrip)),
   rejectSheet: (dbId: string, reason: string) =>
     req<B>(`/trips/${dbId}/reject-sheet`, { method: "POST", body: JSON.stringify({ reason }) }).then((d) => convert(d, toTrip)),
   unmarkSheet: (dbId: string) =>

@@ -23,6 +23,7 @@ CLOSED = {
     "auth": "signing in", "oauth": "signing in", "mcp": "this connector", "driver-app": "the drivers' own app",
     "chat": "private messages", "notes": "private notes", "files": "file uploads", "activity": "page tracking",
     "usage": "page tracking", "notifications": "each person's own bell", "room-summon": "calling people to a room",
+    "snap": "a phone photographing a trip's papers",
     "ai-fill": "the staff's own form filling", "ai-chat": "the staff's own assistant",
 }
 # Security switches, and a way round SIGN_IN_FIELDS (a request carries free-form changes; an Admin edits directly).

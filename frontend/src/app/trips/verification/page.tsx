@@ -68,6 +68,7 @@ const EDIT_EVENT_ICON: Record<TripEditEventRow["event"], typeof Plus> = {
   "Advance Checked": CheckCircle2,
   "LR Saved": ClipboardList,
   "Resubmitted for Verification": RotateCcw,
+  "Trip Returned": RotateCcw,
 };
 
 const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
@@ -89,6 +90,7 @@ const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
   "Advance Checked": "bg-accent-surface-strong text-accent-text",
   "LR Saved": "bg-purple-surface-strong text-purple-text",
   "Resubmitted for Verification": "bg-accent-surface-strong text-accent-text",
+  "Trip Returned": "bg-danger-surface-strong text-danger-text",
 };
 type SheetDialogMode = "view" | "edit";
 
@@ -219,7 +221,9 @@ export default function TripVerificationPage() {
 
     if (allTrips.status === "fulfilled") {
       // All trips with a sheet — covers verification + finalization in one list
-      const sheettedTrips = allTrips.value.filter((t) => (t as any).hasSheet === true);
+      // A trip returned to Completed Trips (Reject & Return) keeps its sheet but
+      // has no closing: it waits there until it is closed again.
+      const sheettedTrips = allTrips.value.filter((t) => (t as any).hasSheet === true && (t as any).hasClosure !== false);
       setTrips(sheettedTrips);
 
       const verified  = new Set<string>(allTrips.value.filter((t) => (t as any).verificationStatus === "verified").map((t) => t.id));

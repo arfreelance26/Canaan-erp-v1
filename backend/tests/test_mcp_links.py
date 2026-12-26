@@ -22,7 +22,7 @@ NOT_LINKS = {
 OWN_ROWS = {
     "origin_id", "price_id", "pricing_id", "vendor_category_id", "record_id", "remark_id", "holiday_id", "request_id", "proof_id", "log_id", "manufacturer_id",
     "event_id", "fitment_id", "preset_id", "fill_id", "emi_id", "payment_id", "tx_id", "repair_type_id", "sac_code_id", "req_id", "message_id", "category_id",
-    "repair_id", "notice_id", "image_id", "todo_id",
+    "repair_id", "notice_id", "image_id", "todo_id", "paper_id",
 }
 
 

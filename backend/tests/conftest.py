@@ -95,6 +95,8 @@ def pytest_configure(config):
     os.environ["GEOAPIFY_API_KEY"] = ""
     # Nor Gemini: tests/test_ai_fill.py switches it on with a faked answer.
     os.environ["GEMINI_API_KEY"] = ""
+    # Same on every computer, whatever its .env says: tests that need the device lock switch it on.
+    os.environ["DEVICE_LOCK_ENABLED"] = "false"
     # The Claude connector is off by default; its endpoints are tested switched on.
     os.environ["MCP_ENABLED"] = "1"
     os.environ["MCP_WRITE"] = "1"

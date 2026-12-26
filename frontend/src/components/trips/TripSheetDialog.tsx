@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useMemo, type FormEvent } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback, type FormEvent } from "react";
 import dynamic from "next/dynamic";
 import { Dialog } from "@/components/ui/Dialog";
 import { Field, inputClass } from "@/components/ui/Field";
@@ -10,20 +10,23 @@ import type { Trip } from "@/types/trip";
 import type { TripClosureData } from "@/types/trip-closure";
 import type { Driver } from "@/types/driver";
 import type { Truck } from "@/types/truck";
-import { driverFuelApi, type DriverFuelFill, type DriverFuelPhoto } from "@/lib/api";
+import { driverFuelApi, type DriverFuelFill, type DriverFuelPhoto, type PaperCorners, type PaperSource, type TripPaperKind } from "@/lib/api";
 import { DriverFillPhotos, driverKmNote, driverFillRupees } from "@/components/maintenance/DriverFuelFillsDialog";
 import { fuelLogsApi, tripsApi, tripExpenseRatesApi, maintenanceRequestsApi, type InTripRepairStatus, type InTripRepairSoFar, type TripExpenseRate, type SheetKmCheck, type SheetKmMissing, type SheetKmExpected } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import type { FuelLog } from "@/types/fuel-log";
 import { askMileageReason, FillMileageNote, calcFillMileage, mileageCheck, FUEL_KML_MIN, FUEL_KML_MAX, type FillPoint, type MileageCheck } from "@/components/fleet/FillMileageNote";
-import { showError, showSuccess, confirmAction, prompt } from "@/lib/feedback";
+import { showError, showSuccess, confirmAction, confirm, prompt } from "@/lib/feedback";
 import { todayIst, formatDate, formatDateTime } from "@/lib/format-date";
 import { DecimalInput } from "@/components/ui/DecimalInput";
 import { GlassCombobox } from "@/components/ui/GlassCombobox";
-import { RiDeleteBinLine as Trash2, RiAddCircleLine as PlusCircle, RiErrorWarningLine as WarnIcon, RiMagicLine as AutoIcon, RiLinksLine as LinkIcon, RiTruckLine as TruckIcon, RiMapPin2Line as MapPin, RiToolsLine as RepairIcon, RiInformationLine as Info, RiSmartphoneLine as PhoneIcon, RiImageLine as ImageIcon, RiFileTextLine as SheetIcon, RiCheckLine as UseIcon } from "@remixicon/react";
+import { RiDeleteBinLine as Trash2, RiAddCircleLine as PlusCircle, RiErrorWarningLine as WarnIcon, RiMagicLine as AutoIcon, RiLinksLine as LinkIcon, RiTruckLine as TruckIcon, RiMapPin2Line as MapPin, RiToolsLine as RepairIcon, RiInformationLine as Info, RiSmartphoneLine as PhoneIcon, RiImageLine as ImageIcon, RiFileTextLine as SheetIcon, RiCheckLine as UseIcon, RiCameraLine as CameraIcon } from "@remixicon/react";
 import { emptyKmNote } from "@/lib/approx-km";
 import { cn } from "@/lib/utils";
 import { TypedSoFarPanel, TypedSoFarToggle, type TypedRow, type TypedSection } from "@/components/trips/TypedSoFarPanel";
+import type { EditSource } from "@/components/trips/PaperEditor";
+import { PhoneLinkChip, usePhoneLink } from "@/components/trips/PhoneLink";
+import { SheetPhotosPanel, SheetPhotosToggle, useTripPapers, type SheetPage } from "@/components/trips/SheetPhotosPanel";
 import { haltPayFromClosure } from "@/lib/halt-pay";
 import { GlassSelect } from "@/components/ui/GlassSelect";
 import { withTripOwn } from "@/lib/with-own-option";
@@ -32,6 +35,8 @@ import type { AiSheet } from "@/types/ai-fill";
 
 const SheetReader = dynamic(() => import("@/components/ai-fill/SheetReader").then((m) => m.SheetReader));
 const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
+const PaperEditor = dynamic(() => import("@/components/trips/PaperEditor").then((m) => m.PaperEditor));
+const SheetCamera = dynamic(() => import("@/components/trips/SheetCamera").then((m) => m.SheetCamera));
 
 /** The driver's typed km looked wrong and the driver said it was correct in the app. */
 function DriverKmCheck({ check, refKm, against }: { check: "low" | "high" | null; refKm: number | null; against: string }) {
@@ -406,10 +411,35 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, given, rea
   // until that sheet is in. Admin may go on (saving still asks for a reason).
   const [missingFirst, setMissingFirst] = useState<SheetKmMissing[] | null>(null);
   const [missingOverride, setMissingOverride] = useState(false);
-  // "What you've typed" beside the form (header button left of the Calculator).
-  const [typedOpen, setTypedOpen] = useState(false);
+  // Beside the form (computer screens): "What you've typed" or the Trip Sheet
+  // photos, one at a time (header buttons left of the Calculator).
+  const [side, setSide] = useState<"typed" | "photos" | null>(null);
+  const typedOpen = side === "typed";
+  const photosOpen = side === "photos";
+  const setTypedOpen = useCallback((o: boolean) => setSide((s) => (o ? "typed" : s === "typed" ? null : s)), []);
+  const setPhotosOpen = useCallback((o: boolean) => setSide((s) => (o ? "photos" : s === "photos" ? null : s)), []);
   const formRef = useRef<HTMLFormElement>(null);
-  useEffect(() => { if (!open) setTypedOpen(false); }, [open]);
+  useEffect(() => { if (!open) setSide(null); }, [open]);
+  // Snap To Fill (2026-12-25): photos of the trip papers (sheet, diesel and other bills), saved with the trip.
+  const { papers, setPapers, pages: paperPages, loading: papersLoading } = useTripPapers(open, tripDbId);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [fullPage, setFullPage] = useState<SheetPage | null>(null);
+  const [editPage, setEditPage] = useState<SheetPage | null>(null);
+  useEffect(() => { if (!open) setEditPage(null); }, [open]);
+  useEffect(() => { if (!open) setCameraOpen(false); }, [open]);
+  // No webcam: a phone takes the photos (QR code). They come in while the form is typed.
+  const phoneAdded = useRef(0);
+  const phone = usePhoneLink(tripDbId, open && !readOnly, (rows, added) => {
+    setPapers((list) => (list.length === rows.length && list.every((p, i) => p.id === rows[i].id && p.kind === rows[i].kind && p.editedAt === rows[i].editedAt) ? list : rows));
+    if (added > phoneAdded.current && window.matchMedia("(min-width: 1024px)").matches) setPhotosOpen(true);
+    phoneAdded.current = added;
+  });
+  const PAPERS_LIMIT = 30;
+  const paperCounts: Record<TripPaperKind, number> = {
+    sheet: papers.filter((p) => p.kind === "sheet").length,
+    diesel: papers.filter((p) => p.kind === "diesel").length,
+    other: papers.filter((p) => p.kind === "other").length,
+  };
   useEffect(() => {
     setMissingOverride(false);
     if (!open || !trip || readOnly || existingSheet || !/^\d+$/.test(trip.id)) { setMissingFirst(null); return; }
@@ -1012,11 +1042,87 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, given, rea
     ];
   })();
 
+  async function savePaper(photo: Blob, kind: TripPaperKind, source?: PaperSource) {
+    if (!tripDbId) throw new Error("This trip isn't saved yet.");
+    const saved = await tripsApi.addPaper(tripDbId, photo, kind, source);
+    setPapers((list) => [...list, saved]);
+    // Show it beside the form straight away (computer screens).
+    if (window.matchMedia("(min-width: 1024px)").matches) setPhotosOpen(true);
+    return saved.id;
+  }
+
+  /** Edit: the photo cut again by hand. */
+  async function recutPaper(id: number, photo: Blob, corners: PaperCorners) {
+    if (!tripDbId) return;
+    const updated = await tripsApi.recutPaper(tripDbId, id, photo, corners);
+    setPapers((list) => list.map((p) => (p.id === updated.id ? updated : p)));
+  }
+
+  /** From the camera: a photo just taken, not wanted after all. */
+  async function takeBackPaper(id: number) {
+    if (!tripDbId) return;
+    await tripsApi.removePaper(tripDbId, id);
+    setPapers((list) => list.filter((p) => p.id !== id));
+  }
+
+  async function changePaperKind(page: SheetPage, kind: TripPaperKind) {
+    if (page.photoId == null || !tripDbId) return;
+    try {
+      const updated = await tripsApi.setPaperKind(tripDbId, page.photoId, kind);
+      setPapers((list) => list.map((p) => (p.id === updated.id ? updated : p)));
+    } catch (e) {
+      showError(e instanceof Error ? e.message : "The type couldn't be changed.", "Not changed");
+    }
+  }
+
+  async function removePaper(page: SheetPage) {
+    if (page.photoId == null || !tripDbId) return;
+    const ok = await confirm({
+      title: `Remove ${page.label}?`,
+      description: "This photo will be deleted from the trip. The form isn't changed.",
+      confirmLabel: "Remove", tone: "danger",
+    });
+    if (!ok) return;
+    try {
+      await tripsApi.removePaper(tripDbId, page.photoId);
+      setPapers((list) => list.filter((p) => p.id !== page.photoId));
+      showSuccess("Photo removed");
+    } catch (e) {
+      showError(e instanceof Error ? e.message : "The photo couldn't be removed.", "Not removed");
+    }
+  }
+
   return (
     <>
     <Dialog open={open} onClose={onClose} title={ro ? `View Trip Sheet — ${trip.tripId}` : `Trip Sheet — ${trip.tripId}`} className="max-w-4xl" tour={ro ? undefined : "trip-sheet"} calculator
-      headerRight={<TypedSoFarToggle open={typedOpen} onOpenChange={setTypedOpen} />}
-      sidePanel={typedOpen ? <TypedSoFarPanel sections={typedSections} formRoot={formRef} onClose={() => setTypedOpen(false)} /> : undefined}>
+      headerRight={
+        <div className="flex items-center gap-1">
+          {!ro && (
+            <button
+              type="button"
+              onClick={() => setCameraOpen(true)}
+              disabled={!tripDbId || papers.length >= PAPERS_LIMIT}
+              title={papers.length >= PAPERS_LIMIT ? `This trip already has ${PAPERS_LIMIT} papers. Remove one to add another.` : "Photograph the trip sheet, diesel bills and other bills"}
+              data-tour="snap-to-fill"
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-border-button-default px-2.5 text-xs font-medium text-text-secondary outline-none transition-colors hover:border-border-button-hover hover:bg-fill-2 hover:text-text-primary focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+            >
+              <CameraIcon className="size-4" />
+              Snap To Fill
+            </button>
+          )}
+          {!ro && <PhoneLinkChip phone={phone} onOpen={() => setCameraOpen(true)} />}
+          {paperPages.length > 0 && (
+            <SheetPhotosToggle open={photosOpen} onOpenChange={setPhotosOpen} count={paperPages.length}
+              onSmallScreen={() => setFullPage(paperPages[0])} />
+          )}
+          <TypedSoFarToggle open={typedOpen} onOpenChange={setTypedOpen} />
+        </div>
+      }
+      sidePanel={typedOpen ? <TypedSoFarPanel sections={typedSections} formRoot={formRef} onClose={() => setTypedOpen(false)} />
+        : photosOpen ? (
+          <SheetPhotosPanel pages={paperPages} loading={papersLoading} readOnly={!!ro} onClose={() => setPhotosOpen(false)}
+            onSnap={() => setCameraOpen(true)} onRemove={removePaper} onEdit={setEditPage} onChangeKind={changePaperKind} onFullScreen={setFullPage} />
+        ) : undefined}>
       <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-5">
         {/* An earlier trip of this truck has no sheet: say so on top, blur the form. */}
         {missingFirst && !missingOverride && (
@@ -2354,6 +2460,23 @@ export function TripSheetDialog({ open, trip, closure, existingSheet, given, rea
       filename={viewingEnd === "sheet" ? `${trip.tripId}-trip-sheet.jpg` : `${trip.tripId}-odometer-end.jpg`}
       load={() => (viewingEnd === "sheet" ? tripsApi.driverEndSheet(tripDbId!) : tripsApi.driverEndPhoto(tripDbId!))}
     />
+    <FileViewer
+      open={fullPage != null}
+      onClose={() => setFullPage(null)}
+      url={fullPage ? `trip-sheet-photo:${tripDbId}:${fullPage.key}` : ""}
+      title={fullPage ? `${fullPage.label} · ${trip.tripId}` : ""}
+      kind="image"
+      filename={`${trip.tripId}-${fullPage?.label.replace(/\s+/g, "-").toLowerCase() ?? ""}.jpg`}
+      load={fullPage?.load}
+    />
+    {!ro && editPage?.editFrom && editPage.photoId != null && (
+      <PaperEditor key={editPage.key} title={editPage.label} kind={editPage.kind} load={editPage.editFrom as () => Promise<EditSource>}
+        onSave={(photo, corners) => recutPaper(editPage.photoId!, photo, corners)} onClose={() => setEditPage(null)} />
+    )}
+    {!ro && (
+      <SheetCamera open={cameraOpen} onClose={() => setCameraOpen(false)} onPhoto={savePaper} onRemove={takeBackPaper} onEdit={recutPaper}
+        counts={paperCounts} room={PAPERS_LIMIT - papers.length} phone={phone} />
+    )}
     </>
   );
 }

@@ -124,3 +124,11 @@ quotation3.js
 
 # Driver app (Flutter, Canaan Captain): kept out of this repo
 /Driver/
+
+# Snap To Fill trip paper photos (files on the server, not in git)
+backend/storage/
+# OpenCV copied from node_modules on npm install (scripts/copy-opencv.mjs)
+frontend/public/vendor/opencv/opencv.js
+frontend/public/vendor/opencv/opencv.wasm
+# Real camera pictures for the paper finder check (show people's rooms)
+frontend/scripts/doc-detect-photos/

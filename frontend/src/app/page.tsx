@@ -197,7 +197,13 @@ function AdminDashboard() {
     const extMap = { excel: "xlsx", sql: "sql", files: "zip" } as const;
     const fallbackName = type === "files" ? "canaan_erp_files.zip" : `canaan_erp_backup.${extMap[type]}`;
     try {
-      await downloadExcel(`/backup/${type}`, fallbackName);
+      // A backup can take a few minutes on the live server: wait up to 10, and if the
+      // server stops partway, say so instead of blaming the internet (2026-12-25).
+      await downloadExcel(`/backup/${type}`, fallbackName, {
+        timeoutMs: 10 * 60_000,
+        timeoutMessage: "The backup took longer than 10 minutes, so it was stopped. Try again when fewer people are using the ERP.",
+        serverStoppedMessage: "The server stopped before the backup was ready (it may have taken too long or run out of memory). Your internet is fine. Wait a minute and try again.",
+      });
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err), "Backup failed");
     } finally {

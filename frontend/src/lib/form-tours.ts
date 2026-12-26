@@ -35,10 +35,10 @@ export const FORM_TOURS: Record<string, FormTour> = {
     title: "closing a trip",
     steps: [
       { title: "Closing a trip", text: "This is the booking sheet: the final figures for a finished trip. Most of it is filled in from the trip already.", expression: "happy" },
-      { field: "1. Shipment Information", title: "Shipment", text: "Booking, container and release order details, as booked. Check them against the paperwork.", expression: "focused", side: "right" },
-      { field: "2. Assignment", title: "Truck and driver", text: "The truck, driver and date the trip actually ran with.", expression: "curious", side: "right" },
-      { field: "4. Billing", title: "Billing", text: "Who's billed and the amounts. Accounts invoices from these figures.", expression: "determined", side: "right" },
-      { field: "5. Halt Information", title: "Halt", text: "Days the truck waited at the customer. Halt paid to the driver can be recovered from the customer (Customer Detention).", expression: "focused", side: "right" },
+      { field: "1. Booking Information", title: "The whole booking", text: "Everything on the booking sheet, as booked, from the booking to the notes. Check it against the paperwork; to correct something, use Edit on the Booking Sheet.", expression: "focused", side: "right" },
+      { field: "5. Assignment", title: "Truck and driver", text: "The truck, driver and date the trip actually ran with.", expression: "curious", side: "right" },
+      { field: "7. Payment & Advances", title: "Billing", text: "Who's billed, the payment type and the advances. Accounts invoices from these figures.", expression: "determined", side: "right" },
+      { field: "10. Halt Information", title: "Halt", text: "Days the truck waited at the customer. Halt paid to the driver can be recovered from the customer (Customer Detention).", expression: "focused", side: "right" },
       { title: "After you save", text: "The trip is closed and waits for its trip sheet: the yard collects it next.", expression: "wink" },
     ],
   },
@@ -46,6 +46,7 @@ export const FORM_TOURS: Record<string, FormTour> = {
     title: "the trip sheet",
     steps: [
       { title: "Entering a trip sheet", text: "Copy the driver's trip sheet in, section by section. Trip details already known are filled in for you. With Upload trip sheet on top, photos of the paper are read and the figures offered for you to check.", expression: "happy" },
+      { target: "snap-to-fill", title: "Snap To Fill", text: "Photograph the trip papers in order: the Actual Trip Sheet, the diesel bills, then the other bills. Hold each paper up to the camera: it finds the corners and takes the photo by itself once you hold still. Prefer to press the button yourself? Turn Auto capture off: Auto lock still finds the paper. Each photo is saved with the trip and shows beside this form, so you can zoom in and type while you look at it. No camera on this computer? It shows a QR code: scan it with a phone, and the phone takes the photos while you type. Choose photo takes them from the computer. A photo cut wrongly? Press Edit under it and drag the corners onto the paper.", expression: "curious", side: "bottom", align: "end" },
       { field: "Trip Information", title: "Trip details", text: "Filled in from the booking. Admin can change them directly.", roles: ["Admin"], expression: "focused", side: "right" },
       { field: "Trip Information", title: "Trip details", text: "Filled in from the booking and locked. If one is wrong, ask for an edit; once Admin approves, you can change it.", notRoles: NOT_ADMIN, expression: "focused", side: "right" },
       { field: "Approx Distance for this Trip", title: "Approx distance", text: "The km this trip's route should take, from the booking. Profitability counts the trip on it; what the sheet runs beyond it is empty running.", expression: "curious", side: "right" },

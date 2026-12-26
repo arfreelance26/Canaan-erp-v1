@@ -52,6 +52,7 @@ const EDIT_EVENT_ICON: Record<TripEditEventRow["event"], typeof Plus> = {
   "Advance Checked": CheckCircle2,
   "LR Saved": ClipboardList,
   "Resubmitted for Verification": RotateCcw,
+  "Trip Returned": RotateCcw,
 };
 
 const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
@@ -73,6 +74,7 @@ const EDIT_EVENT_COLOR: Record<TripEditEventRow["event"], string> = {
   "Advance Checked": "bg-accent-surface-strong text-accent-text",
   "LR Saved": "bg-purple-surface-strong text-purple-text",
   "Resubmitted for Verification": "bg-accent-surface-strong text-accent-text",
+  "Trip Returned": "bg-danger-surface-strong text-danger-text",
 };
 
 export default function CompletedTripsPage() {
@@ -255,6 +257,8 @@ export default function CompletedTripsPage() {
         trip={selectedTrip}
         driver={selectedTrip ? driverById.get(selectedTrip.driverId) : undefined}
         truck={selectedTrip ? truckById.get(selectedTrip.vehicleId) : undefined}
+        drivers={drivers}
+        trucks={trucks}
         onClose={() => setSelectedTrip(null)}
         onSubmit={handleSubmitClosure}
       />

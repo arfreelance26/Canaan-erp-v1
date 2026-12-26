@@ -11,12 +11,33 @@ from routers import backup as B
 
 
 def test_every_table_is_in_both_backups(api):
-    names = {t.name for t in models.Base.metadata.sorted_tables}
+    # Every table but the saved map lookups (geo_cache, left out 2026-12-25).
+    names = {t.name for t in models.Base.metadata.sorted_tables} - B.SKIP_TABLES
     sql = api.get("/backup/sql").content.decode("utf-8")
     for n in names:
-        assert f"-- Table: {n} (" in sql or f"-- Table `{n}`: (empty)" in sql, n
+        assert f"-- Table: {n}\n" in sql, n
+    assert "-- Table: geo_cache" not in sql
+    assert sql.rstrip().endswith("SET FOREIGN_KEY_CHECKS = 1;")
     sheets = load_workbook(io.BytesIO(api.get("/backup/excel").content), read_only=True).sheetnames
     assert len(sheets) == len(set(s.lower() for s in sheets)) == len(names)
+    assert "geo_cache" not in sheets
+
+
+def test_sql_rows_are_written(api, db, truck):
+    """Rows come out batch by batch, one INSERT each, with the row count after."""
+    sql = api.get("/backup/sql").content.decode("utf-8")
+    block = sql.split("-- Table: trucks\n", 1)[1].split("\n\n", 1)[0]
+    inserts = [l for l in block.splitlines() if l.startswith("INSERT INTO `trucks`")]
+    assert inserts and block.splitlines()[-1] == f"-- ({len(inserts)} rows)"
+    assert truck.truck_id in block
+
+
+def test_excel_cell_never_too_long():
+    long = "x" * 40000
+    out = B._serialize_xlsx(long)
+    assert len(out) == B.EXCEL_CELL_MAX and out.endswith("\u2026")
+    assert B._serialize_xlsx("a\x01b") == "ab"   # a character Excel refuses is dropped
+    assert B._serialize_xlsx({"k": 1}) == '{"k": 1}'
 
 
 def test_parents_come_before_children():

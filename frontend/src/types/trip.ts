@@ -190,6 +190,10 @@ export type Trip = {
   tripSheetRejectReason?: string | null;
   tripSheetRejectedBy?: string | null;
   tripSheetRejectedAt?: string | null;
+  /** Reject & Return from Trip Reconciliation: why, by whom, when (until closed again). */
+  returnedReason?: string | null;
+  returnedBy?: string | null;
+  returnedAt?: string | null;
   tripSheetDate: string | null;
   verificationStatus: "pending" | "verified" | "flagged" | "rejected";
   verificationRejectionReason: string | null;

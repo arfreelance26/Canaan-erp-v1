@@ -276,6 +276,8 @@ def approve_edit_request(
         if trip:
             db.delete(trip)
             db.commit()
+            import trip_papers
+            trip_papers.remove_trip(req.resource_id)
             emit("trip_deleted", {"trip_id": req.resource_id, "trip_id_str": req.resource_name})
         req.expires_at = None
     elif req.action == "Edit" and req.resource_type == "FuelLog":

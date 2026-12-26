@@ -2,6 +2,7 @@
 import { approxKmText, cargoLabel } from "@/lib/trip-data";
 
 import { useState, useEffect } from "react";
+import dynamic from "next/dynamic";
 import { Dialog } from "@/components/ui/Dialog";
 import type { Trip } from "@/types/trip";
 import type { TripClosureData } from "@/types/trip-closure";
@@ -10,6 +11,7 @@ import type { Customer } from "@/types/customer";
 import { n, calcTripExpenses } from "@/types/trip-sheet";
 import { haltPayFromClosure } from "@/lib/halt-pay";
 import { BattaPricingPanel } from "@/components/trips/BattaPricingPanel";
+import { SheetPhotosPanel, SheetPhotosToggle, useTripPapers, type SheetPage } from "@/components/trips/SheetPhotosPanel";
 import { AddToCalculator } from "@/components/ui/AddToCalculator";
 import { containerRef as containerRefOf } from "@/lib/trip-search";
 import { maintenanceRequestsApi, tripsApi, type InTripRepairStatus, type InTripRepairSoFar, type TripPricingCheck } from "@/lib/api";
@@ -18,6 +20,8 @@ import { useWebSocketEvent } from "@/hooks/useWebSocketEvent";
 import { formatDate, formatDateTime } from "@/lib/format-date";
 
 import { RiCheckLine as OkIcon, RiCloseLine as NoIcon, RiErrorWarningLine as WarnIcon } from "@remixicon/react";
+
+const FileViewer = dynamic(() => import("@/components/ui/FileViewer").then((m) => m.FileViewer));
 const DRIVER_BATTA = "Driver Batta";
 export type InvoiceHint = { label: string; value: number };
 export const INVOICE_HINTS_KEY = (tripId: string) => `erp_invoice_hints_${tripId}`;
@@ -81,6 +85,12 @@ export function VerifyTripDialog({
   const [inTripKey, setInTripKey] = useState(0);
   // New customer / new route / no Final Customer Pricing: a small alert at the top (information only).
   const [priceCheck, setPriceCheck] = useState<TripPricingCheck | null>(null);
+  // The trip papers photographed with Snap To Fill, beside this window to check
+  // the bills against the amounts (view only).
+  const { pages: paperPages, loading: papersLoading } = useTripPapers(open, trip?.id);
+  const [papersOpen, setPapersOpen] = useState(false);
+  const [fullPage, setFullPage] = useState<SheetPage | null>(null);
+  useEffect(() => { if (!open) setPapersOpen(false); }, [open]);
 
   useEffect(() => {
     if (!open || !trip) return;
@@ -434,7 +444,15 @@ export function VerifyTripDialog({
   }
 
   return (
-    <Dialog open={open} onClose={onClose} title={`Verify Trip — ${trip.tripId}`} className="max-w-4xl" tour={readOnly ? undefined : "verify-trip"} sidePanel={battaPanel} calculator>
+    <>
+    <Dialog open={open} onClose={onClose} title={`Verify Trip — ${trip.tripId}`} className="max-w-4xl" tour={readOnly ? undefined : "verify-trip"} calculator
+      headerRight={paperPages.length > 0 ? (
+        <SheetPhotosToggle open={papersOpen} onOpenChange={setPapersOpen} count={paperPages.length}
+          onSmallScreen={() => setFullPage(paperPages[0])} />
+      ) : undefined}
+      sidePanel={papersOpen ? (
+        <SheetPhotosPanel pages={paperPages} loading={papersLoading} readOnly onClose={() => setPapersOpen(false)} onFullScreen={setFullPage} />
+      ) : battaPanel}>
       <div className="flex flex-col gap-4">
 
         {/* Status banner */}
@@ -921,5 +939,15 @@ export function VerifyTripDialog({
 
       </div>
     </Dialog>
+    <FileViewer
+      open={fullPage != null}
+      onClose={() => setFullPage(null)}
+      url={fullPage ? `trip-paper:${trip.id}:${fullPage.key}` : ""}
+      title={fullPage ? `${fullPage.label} · ${trip.tripId}` : ""}
+      kind="image"
+      filename={`${trip.tripId}-${fullPage?.label.replace(/\s+/g, "-").toLowerCase() ?? ""}.jpg`}
+      load={fullPage?.load}
+    />
+    </>
   );
 }

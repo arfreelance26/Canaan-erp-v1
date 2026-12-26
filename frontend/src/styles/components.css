@@ -66,3 +66,7 @@ body.is-dragging,
 body.is-dragging * {
   cursor: grabbing !important;
 }
+/* Snap To Fill camera (trips/SheetCamera.tsx): Joshine steps aside while it's open. */
+body.snap-camera-open [data-joshine-ui] {
+  display: none !important;
+}

@@ -65,7 +65,7 @@ def test_unknown_versions_and_missing_details(claude):
 
 
 @pytest.mark.parametrize("body", [b"", b"{", b"[]", b'"x"', b'{"jsonrpc":"2.0","id":1}', b'{"jsonrpc":"2.0","id":true,"method":"ping"}',
-                                  b'{"jsonrpc":"2.0","id":1,"method":"ping","params":[]}', b"[" * 50_000])
+                                  b'{"jsonrpc":"2.0","id":1,"method":"ping","params":[]}', b"[" * 50_000], ids=lambda v: str(v)[:40])
 def test_malformed_messages(claude, body):
     res = claude.http.post("/mcp", content=body, headers={"Authorization": f"Bearer {claude.access}"})
     assert res.status_code == 400 and "error" in res.json()

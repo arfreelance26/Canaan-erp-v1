@@ -702,6 +702,9 @@ class TripOut(TripBase):
     trip_sheet_reject_reason: Optional[str] = None
     trip_sheet_rejected_by: Optional[str] = None
     trip_sheet_rejected_at: Optional[datetime] = None
+    returned_reason: Optional[str] = None
+    returned_by: Optional[str] = None
+    returned_at: Optional[datetime] = None
     trip_sheet_date: Optional[date] = None
     sheet_hire_amount: Optional[float] = None
     created_at: Optional[datetime] = None

@@ -3,7 +3,7 @@ import json
 from decimal import Decimal
 from datetime import date as date_type, datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func, text, or_, inspect as sa_inspect
 from sqlalchemy.orm import Session, joinedload, selectinload
@@ -2576,6 +2576,8 @@ def permanently_delete_trip(trip_id: int, db: Session = Depends(get_db), current
     auto_reject_stale_requests(db, "Trip", trip_id, current_user.name)
     db.delete(trip)
     db.commit()
+    import trip_papers
+    trip_papers.remove_trip(trip_id)
     emit("trip_deleted", {"trip_db_id": trip_id, "trip_id_str": trip_id_str})
 
 
@@ -2669,6 +2671,8 @@ def close_trip(
     # New closure — UNIQUE constraint on trip_id is the final safety net
     # (global IntegrityError handler converts duplicates to 409)
     closure = models.TripClosure(trip_id=trip_id, **data)
+    # Closed again after a Reject & Return: no longer waiting on Completed Trips.
+    trip.returned_reason = trip.returned_by = trip.returned_at = None
     db.add(closure)
     _mark_edit_approval_used(db, ["BookingSheet"], trip_id, current_user.id)
     db.add(models.TripEditEvent(
@@ -2698,6 +2702,63 @@ def close_trip(
     ))
     db.commit()
     return closure
+
+
+class RejectReturnBody(BaseModel):
+    reason: str
+
+
+# A returned trip keeps "Delivered by Yard" (it skips Sheet Collection when closed
+# again, user 2026-12-25) but is received again in Reconciliation.
+_SHEET_STEP_RESET = {
+    "trip_sheet_received": False, "trip_sheet_received_at": None, "trip_sheet_received_by": None,
+    "trip_sheet_rejected": False, "trip_sheet_reject_reason": None, "trip_sheet_rejected_by": None,
+    "trip_sheet_rejected_at": None,
+}
+
+
+@router.post("/{trip_id}/reject-return", response_model=schemas.TripOut)
+def reject_and_return(
+    trip_id: int,
+    body: RejectReturnBody,
+    db: Session = Depends(get_db),
+    current_user: TokenUser = Depends(get_current_user),
+):
+    """Trip Reconciliation → Reject & Return (2026-12-24): the trip's closing is
+    removed so it is back on Completed Trips, to be closed again. Any trip not yet
+    verified; a trip sheet already entered is kept and comes back with it. The
+    sheet stays delivered by the yard (no Sheet Collection again) but is marked
+    received again in Reconciliation. The reason and the removed closing figures
+    go into the trip's Edit History."""
+    reason = (body.reason or "").strip()
+    if not reason:
+        raise HTTPException(400, "Say why the trip is rejected and returned.")
+    trip = db.query(models.Trip).with_for_update().filter(models.Trip.id == trip_id).first()
+    if not trip or trip.deleted_at is not None:
+        raise HTTPException(404, "Trip not found")
+    if trip.closure is None:
+        raise HTTPException(400, "This trip isn't closed, so there's nothing to return.")
+    if trip.verification_status == "verified" or trip.is_invoiced:
+        raise HTTPException(400, "This trip is already verified, so it can't be returned.")
+    closure = trip.closure
+    kept = {c.name for c in closure.__table__.columns} - {"id", "trip_id", "version", "created_at", "updated_at"}
+    removed = _changes(closure, {name: None for name in kept}) or []
+    steps = _changes(trip, _SHEET_STEP_RESET) or []
+    for field, value in _SHEET_STEP_RESET.items():
+        setattr(trip, field, value)
+    trip.returned_reason = reason
+    trip.returned_by = current_user.name
+    trip.returned_at = datetime.now(timezone.utc)
+    db.delete(closure)
+    db.add(models.TripEditEvent(
+        trip_id=trip_id, event="Trip Returned",
+        actor_name=current_user.name, actor_role=current_user.role,
+        remark=reason[:300], changes=(removed + steps) or None,
+    ))
+    db.commit()
+    db.refresh(trip)
+    emit("trip_updated", {"id": trip_id})
+    return _enrich(trip)
 
 
 @router.get("/{trip_id}/closure", response_model=schemas.TripClosureOut)
@@ -3146,6 +3207,266 @@ def get_driver_end_sheet(trip_id: int, db: Session = Depends(get_db)):
     return _reading_photo(_driver_end_reading(db, trip_id, "sheet"), "No Trip Sheet photo for this trip", "trip-sheet.jpg")
 
 
+# ── Trip papers (Snap To Fill, 2026-12-25) ──────────────────────────────────
+# The office photographs a trip's papers from the Trip Sheet form: the Actual
+# Trip Sheet, diesel bills and other bills. Each photo is saved with the trip at
+# once, as a file on the server (trip_papers.py), and shown beside the Trip
+# Sheet and Verify Trip forms. A verified or invoiced trip's papers are proof
+# and can no longer change.
+
+PAPER_MAX = 10 * 1024 * 1024
+PAPERS_PER_TRIP = 30
+SHEET_PAGES_MAX = 2          # the Actual Trip Sheet: front, and back if written on
+
+
+class PaperKindBody(BaseModel):
+    kind: str
+
+
+def _paper_out(p: models.TripPaper) -> dict:
+    return {"id": p.id, "kind": p.kind, "size": p.file_size, "taken_by": p.taken_by,
+            "taken_at": p.created_at.replace(tzinfo=timezone.utc).isoformat() if p.created_at else None,
+            "has_original": bool(p.original_path), "corners": json.loads(p.corners) if p.corners else None,
+            "edited_by": p.edited_by,
+            "edited_at": p.edited_at.replace(tzinfo=timezone.utc).isoformat() if p.edited_at else None}
+
+
+def _read_photo(file: UploadFile) -> tuple[bytes, str]:
+    import trip_papers
+    from routers.files import _sniff_mime
+    data = file.file.read(PAPER_MAX + 1)
+    if len(data) > PAPER_MAX:
+        raise HTTPException(413, "The photo is too big (10 MB at most).")
+    mime = _sniff_mime(data) if data else None
+    if mime not in trip_papers.EXT:
+        raise HTTPException(415, "The photo must be a JPEG, PNG or WebP picture.")
+    return data, mime
+
+
+def _check_corners(text_: str | None) -> str | None:
+    """Where a photo was cut from its original: 4 points, 0..1. None when not given."""
+    if not text_:
+        return None
+    try:
+        pts = [[round(float(x), 5), round(float(y), 5)] for x, y in json.loads(text_)]
+    except (ValueError, TypeError):
+        pts = []
+    if len(pts) != 4 or not all(0 <= v <= 1 for p in pts for v in p):
+        raise HTTPException(422, "The four corners of the cut aren't right.")
+    return json.dumps(pts)
+
+
+def _papers_locked(trip: models.Trip):
+    if trip.verification_status == "verified" or trip.is_invoiced:
+        raise HTTPException(409, "This trip is verified, so its trip papers can't be changed.")
+
+
+def _check_kind(kind: str) -> str:
+    import trip_papers
+    kind = (kind or "").strip().lower()
+    if kind not in trip_papers.KINDS:
+        raise HTTPException(422, "The paper must be the Actual Trip Sheet, a diesel bill or another bill.")
+    return kind
+
+
+def _sheet_room(db: Session, trip_id: int, kind: str, moving: int | None = None):
+    if kind != "sheet":
+        return
+    P = models.TripPaper
+    q = db.query(func.count(P.id)).filter(P.trip_id == trip_id, P.kind == "sheet")
+    if moving is not None:
+        q = q.filter(P.id != moving)
+    if q.scalar() >= SHEET_PAGES_MAX:
+        raise HTTPException(409, f"The Actual Trip Sheet already has {SHEET_PAGES_MAX} photos (front and back).")
+
+
+@router.get("/{trip_id}/papers")
+def list_trip_papers(trip_id: int, db: Session = Depends(get_db)):
+    P = models.TripPaper
+    rows = db.query(P).filter(P.trip_id == trip_id).order_by(P.created_at, P.id).all()
+    return [_paper_out(p) for p in rows]
+
+
+@router.post("/{trip_id}/papers", status_code=201)
+def add_trip_paper(trip_id: int, file: UploadFile = File(...), kind: str = Form("sheet"),
+                   original: Optional[UploadFile] = File(None), corners: Optional[str] = Form(None),
+                   db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
+    return store_trip_paper(db, trip_id, file, kind, current_user.name, original, corners)
+
+
+def store_trip_paper(db: Session, trip_id: int, file: UploadFile, kind: str, taken_by: str | None,
+                     original: UploadFile | None = None, corners: str | None = None) -> dict:
+    """Checks and saves one paper photo (from the office, or a phone: routers/snap.py).
+    original + corners: the full picture it was cut from, and where, for Edit."""
+    import trip_papers
+
+    kind = _check_kind(kind)
+    trip = db.query(models.Trip).with_for_update().filter(models.Trip.id == trip_id, models.Trip.deleted_at.is_(None)).first()
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    _papers_locked(trip)
+    P = models.TripPaper
+    if db.query(func.count(P.id)).filter(P.trip_id == trip_id).scalar() >= PAPERS_PER_TRIP:
+        raise HTTPException(409, f"This trip already has {PAPERS_PER_TRIP} papers. Remove one first.")
+    _sheet_room(db, trip_id, kind)
+    data, mime = _read_photo(file)
+    cut = _check_corners(corners) if original is not None else None
+    full = _read_photo(original) if cut else None
+    rel = trip_papers.save(trip_id, data, mime)
+    full_rel = trip_papers.save(trip_id, *full) if full else None
+    p = P(trip_id=trip_id, kind=kind, file_path=rel, file_size=len(data), mime=mime, taken_by=taken_by,
+          original_path=full_rel, corners=cut)
+    db.add(p)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        trip_papers.remove(rel)
+        if full_rel:
+            trip_papers.remove(full_rel)
+        raise
+    db.refresh(p)
+    return _paper_out(p)
+
+
+@router.put("/{trip_id}/papers/{paper_id}/image")
+def edit_trip_paper(trip_id: int, paper_id: int, file: UploadFile = File(...), corners: str = Form(...),
+                    db: Session = Depends(get_db), current_user: TokenUser = Depends(get_current_user)):
+    return recut_trip_paper(db, trip_id, paper_id, file, corners, current_user.name)
+
+
+def recut_trip_paper(db: Session, trip_id: int, paper_id: int, file: UploadFile, corners: str, by: str | None) -> dict:
+    """Edit: the photo cut again by hand. corners are where, in its original.
+    A photo without an original (saved whole) becomes the original of its cut."""
+    import trip_papers
+
+    trip = db.query(models.Trip).with_for_update().filter(models.Trip.id == trip_id).first()
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    _papers_locked(trip)
+    P = models.TripPaper
+    p = db.query(P).filter(P.id == paper_id, P.trip_id == trip_id).first()
+    if not p:
+        raise HTTPException(404, "Trip paper not found")
+    cut = _check_corners(corners)
+    if not cut:
+        raise HTTPException(422, "The four corners of the cut aren't right.")
+    data, mime = _read_photo(file)
+    rel, old = trip_papers.save(trip_id, data, mime), p.file_path
+    if not p.original_path:
+        p.original_path, old = old, None
+    p.file_path, p.file_size, p.mime, p.corners = rel, len(data), mime, cut
+    p.edited_by, p.edited_at = by, datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        trip_papers.remove(rel)
+        raise
+    if old:
+        trip_papers.remove(old)
+    db.refresh(p)
+    return _paper_out(p)
+
+
+@router.get("/{trip_id}/papers/{paper_id}/original")
+def get_trip_paper_original(trip_id: int, paper_id: int, db: Session = Depends(get_db)):
+    """The full picture a cut photo came from (until the trip is verified)."""
+    from fastapi import Response
+    import trip_papers
+
+    P = models.TripPaper
+    p = db.query(P).filter(P.id == paper_id, P.trip_id == trip_id).first()
+    data = trip_papers.read(p.original_path) if p and p.original_path else None
+    if not data:
+        raise HTTPException(404, "The original picture isn't kept any more.")
+    from routers.files import _sniff_mime
+    return Response(content=data, media_type=_sniff_mime(data) or "image/jpeg",
+                    headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
+def drop_paper_originals(db: Session, trip_id: int) -> None:
+    """The trip is verified: its photos can't change any more, so the full
+    pictures behind the cut ones go. A failure here never undoes the verifying."""
+    import trip_papers
+
+    P = models.TripPaper
+    try:
+        rows = db.query(P).filter(P.trip_id == trip_id, P.original_path.isnot(None)).all()
+        paths = [p.original_path for p in rows]
+        for p in rows:
+            p.original_path = p.corners = None
+        db.commit()
+    except Exception:
+        db.rollback()
+        return
+    for path in paths:
+        trip_papers.remove(path)
+
+
+@router.get("/{trip_id}/papers/{paper_id}")
+def get_trip_paper(trip_id: int, paper_id: int, db: Session = Depends(get_db)):
+    from fastapi import Response
+    import trip_papers
+
+    P = models.TripPaper
+    p = db.query(P).filter(P.id == paper_id, P.trip_id == trip_id).first()
+    data = trip_papers.read(p.file_path) if p else None
+    if not data:
+        raise HTTPException(404, "Trip paper not found")
+    return Response(content=data, media_type=p.mime or "image/jpeg", headers={
+        "Content-Disposition": f'inline; filename="trip-paper-{paper_id}{trip_papers.EXT.get(p.mime, ".jpg")}"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=86400",
+    })
+
+
+@router.patch("/{trip_id}/papers/{paper_id}")
+def set_trip_paper_kind(trip_id: int, paper_id: int, body: PaperKindBody, db: Session = Depends(get_db),
+                        current_user: TokenUser = Depends(get_current_user)):
+    """Picked the wrong type when taking it: Actual Trip Sheet, diesel or other bill."""
+    kind = _check_kind(body.kind)
+    trip = db.query(models.Trip).with_for_update().filter(models.Trip.id == trip_id).first()
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    _papers_locked(trip)
+    P = models.TripPaper
+    p = db.query(P).filter(P.id == paper_id, P.trip_id == trip_id).first()
+    if not p:
+        raise HTTPException(404, "Trip paper not found")
+    if p.kind != kind:
+        _sheet_room(db, trip_id, kind, moving=p.id)
+        p.kind = kind
+        db.commit()
+        db.refresh(p)
+    return _paper_out(p)
+
+
+@router.delete("/{trip_id}/papers/{paper_id}", status_code=204)
+def delete_trip_paper(trip_id: int, paper_id: int, db: Session = Depends(get_db),
+                      current_user: TokenUser = Depends(get_current_user)):
+    drop_trip_paper(db, trip_id, paper_id)
+
+
+def drop_trip_paper(db: Session, trip_id: int, paper_id: int) -> None:
+    import trip_papers
+
+    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    _papers_locked(trip)
+    P = models.TripPaper
+    p = db.query(P).filter(P.id == paper_id, P.trip_id == trip_id).first()
+    if not p:
+        raise HTTPException(404, "Trip paper not found")
+    paths = [p.file_path, p.original_path]
+    db.delete(p)
+    db.commit()
+    for path in paths:
+        if path:
+            trip_papers.remove(path)
+
+
 @router.get("/{trip_id}/sheet", response_model=Optional[schemas.TripSheetOut])
 def get_trip_sheet(trip_id: int, db: Session = Depends(get_db)):
     trip = db.query(models.Trip).options(
@@ -3222,6 +3543,7 @@ def verify_trip(
         actor_name=current_user.name, actor_role=current_user.role,
     ))
     db.commit()
+    drop_paper_originals(db, trip_id)
     db.refresh(trip)
     if in_trip_verified:
         emit("maintenance_request_updated", {})
